@@ -80,3 +80,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           PUBLIC_TOKEN: ${{ steps.public.outputs.token }}
+
+  # The npm installer, published with npm's trusted publishing (a short-lived token from GitHub's OIDC, none stored),
+  # apart from the release job and its secrets. No package is installed here: Node strips the installer's types itself,
+  # so no third-party code runs where a publish can be made. The `release` environment (main only) is the one npm's
+  # trust names; this job reads none of its secrets.
+  npm:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Publish the installer to npm
+        run: node src/version/main.ts npm-release

@@ -13,11 +13,17 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkTag, copyRelease, signTag } from '../update/release.ts';
 import { SIGNERS } from '../update/update.ts';
+import { NPM_MIN, onNpm, PACKAGE, publishable, publishInstaller } from './npm.ts';
 import { type Gh, releasePages } from './pages.ts';
-import { declared, next, type Part, problems, section, withSection, withVersion } from './version.ts';
+import { compare, declared, next, type Part, problems, section, withSection, withVersion } from './version.ts';
 
 const root = new URL('../../', import.meta.url);
-const FILES = { packageJson: 'package.json', manifest: 'extension/manifest.json', changelog: 'CHANGELOG.md' } as const;
+const FILES = {
+  packageJson: 'package.json',
+  manifest: 'extension/manifest.json',
+  installer: 'installer/package.json',
+  changelog: 'CHANGELOG.md',
+} as const;
 
 const read = (file: string): string => readFileSync(new URL(file, root), 'utf8');
 const write = (file: string, text: string): void => writeFileSync(new URL(file, root), text);
@@ -30,7 +36,12 @@ function run(command: string, args: string[]): string {
 }
 
 function tree() {
-  return { packageJson: read(FILES.packageJson), manifest: read(FILES.manifest), changelog: read(FILES.changelog) };
+  return {
+    packageJson: read(FILES.packageJson),
+    manifest: read(FILES.manifest),
+    installer: read(FILES.installer),
+    changelog: read(FILES.changelog),
+  };
 }
 
 function check(base: string | undefined): number {
@@ -47,7 +58,7 @@ function check(base: string | undefined): number {
 }
 
 function bump(part: Part): number {
-  const { packageJson, manifest, changelog } = tree();
+  const { packageJson, manifest, installer, changelog } = tree();
   const version = next(declared(packageJson), part);
   const last = spawnSync('git', ['describe', '--tags', '--abbrev=0', '--match', 'v*'], { cwd: root, encoding: 'utf8' });
   const range = last.status === 0 ? [`${last.stdout.trim()}..HEAD`] : [];
@@ -57,8 +68,11 @@ function bump(part: Part): number {
   const date = new Date().toISOString().slice(0, 10);
   write(FILES.packageJson, withVersion(packageJson, version));
   write(FILES.manifest, withVersion(manifest, version));
+  write(FILES.installer, withVersion(installer, version));
   write(FILES.changelog, withSection(changelog, version, date, subjects));
-  console.log(`version ${version}: package.json, the manifest and CHANGELOG.md. Read the new section, then commit.`);
+  console.log(
+    `version ${version}: package.json, the manifest, the installer and CHANGELOG.md. Read the new section, then commit.`,
+  );
   return 0;
 }
 
@@ -77,6 +91,73 @@ function publicPages(remote: string, token: string, changelog: string): number {
   if (problem === undefined) return 0;
   console.error(`${slug}: ${problem}`);
   return 1;
+}
+
+/** The `npm` job: publishes the installer for main's version with trusted publishing, once the package is on npm
+ * (its first version is published by hand: `pnpm run publish-installer`). It runs apart from the release job, with no
+ * secret, after that job made and checked the tag. */
+function npmRelease(): number {
+  const dir = fileURLToPath(root);
+  const version = declared(read(FILES.packageJson));
+  const npm = spawnSync('npm', ['--version'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+  if (!/^\d+\.\d+\.\d+$/.test(npm) || compare(npm, NPM_MIN) < 0) {
+    console.error(`npm ${npm || 'not found'}: trusted publishing needs ${NPM_MIN} or later`);
+    return 1;
+  }
+  const where = onNpm(dir, version);
+  if (where === 'there') return say(`${PACKAGE}@${version} is on npm already`);
+  if (where === 'absent')
+    return say(`${PACKAGE}: not on npm yet; its first version is published by hand (pnpm run publish-installer)`);
+  if (where === 'unknown') {
+    console.error(`${PACKAGE}: npm did not answer; this job can be run again`);
+    return 1;
+  }
+  const refused = publishable(dir, version);
+  if (refused !== undefined) {
+    console.error(
+      `${PACKAGE}@${version}: not published: ${refused}. Run again the jobs of the merge that made v${version}, or let the next release publish its own version.`,
+    );
+    return 1;
+  }
+  const { done, problem } = publishInstaller(dir, version);
+  if (problem !== undefined) {
+    console.error(`${PACKAGE}@${version}: ${problem}`);
+    return 1;
+  }
+  return say(done ?? '');
+}
+
+function say(line: string): number {
+  console.log(line);
+  return 0;
+}
+
+/** The first publish of the installer, by a person signed in with `npm login`: from a clean checkout of the signed tag
+ * of its version, npm's prompts (the two-factor code) shown. */
+function publishByHand(): number {
+  const dir = fileURLToPath(root);
+  const who = spawnSync('npm', ['whoami'], { cwd: dir, encoding: 'utf8' });
+  if (who.status !== 0) {
+    console.error('npm: not signed in. Run `npm login` first, then this again.');
+    return 1;
+  }
+  const version = declared(read(FILES.packageJson));
+  const refused = publishable(dir, version);
+  if (refused !== undefined) {
+    console.error(`${PACKAGE}@${version}: not published: ${refused}`);
+    return 1;
+  }
+  if (onNpm(dir, version) === 'there') return say(`${PACKAGE}@${version} is on npm already`);
+  const { done, problem } = publishInstaller(dir, version, undefined, true);
+  if (problem !== undefined) {
+    console.error(`${PACKAGE}@${version}: ${problem}`);
+    return 1;
+  }
+  console.log(`${done}, as ${who.stdout.trim()}.`);
+  console.log(
+    `Then link it to the npm job: npm trust github ${PACKAGE} --file ci.yml --repo Spice-Finance/tabrika --env release --allow-publish --yes`,
+  );
+  return 0;
 }
 
 /** Signs the version's tag, releases it here, then copies it to the public repository (each step skipped when done). */
@@ -145,11 +226,14 @@ function release(): number {
 }
 
 const [command, ...args] = process.argv.slice(2);
-const usage = 'usage: node src/version/main.ts check [--base <ref>] | bump <major|minor|patch> | release';
+const usage =
+  'usage: node src/version/main.ts check [--base <ref>] | bump <major|minor|patch> | release | publish-installer | npm-release';
 if (command === 'check') process.exitCode = check(args[0] === '--base' ? args[1] : undefined);
 else if (command === 'bump' && (args[0] === 'major' || args[0] === 'minor' || args[0] === 'patch')) {
   process.exitCode = bump(args[0]);
 } else if (command === 'release') process.exitCode = release();
+else if (command === 'publish-installer') process.exitCode = publishByHand();
+else if (command === 'npm-release') process.exitCode = npmRelease();
 else {
   console.error(usage);
   process.exitCode = 2;

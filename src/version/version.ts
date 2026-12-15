@@ -10,7 +10,7 @@ export const VERSION: string = (
 export type Part = 'major' | 'minor' | 'patch';
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 /** The files that ship (the code, the extension and the skill): a change to one needs a new version. */
-const SHIPPED = /^(src|extension|skills)\//;
+const SHIPPED = /^(src|extension|skills|installer)\//;
 /** The commit subjects a changelog lists: features, fixes and speed. */
 const LISTED = /^(feat|fix|perf)(\([^)]*\))?!?: (.+)$/;
 
@@ -81,19 +81,26 @@ export function withSection(changelog: string, version: string, date: string, su
 export interface Release {
   packageJson: string;
   manifest: string;
+  /** installer/package.json, when there is one. */
+  installer?: string;
   changelog: string;
   /** The branch this change merges into: its version and the files the change touches. */
   base?: { packageJson: string; changed: string[] };
 }
 
 /** What stops this tree from being a release: each line says what to do. */
-export function problems({ packageJson, manifest, changelog, base }: Release): string[] {
+export function problems({ packageJson, manifest, installer, changelog, base }: Release): string[] {
   const version = declared(packageJson);
   const found: string[] = [];
   if (!SEMVER.test(version)) found.push(`package.json's version "${version}" is not major.minor.patch.`);
   if (declared(manifest) !== version) {
     found.push(
       `extension/manifest.json says ${declared(manifest)} and package.json ${version}: run \`pnpm run bump\`.`,
+    );
+  }
+  if (installer !== undefined && declared(installer) !== version) {
+    found.push(
+      `installer/package.json says ${declared(installer)} and package.json ${version}: run \`pnpm run bump\`.`,
     );
   }
   const notes = section(changelog, version);

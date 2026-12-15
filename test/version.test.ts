@@ -137,3 +137,21 @@ describe('the release job makes the public release pages', () => {
     });
   });
 });
+
+describe('the installer moves with the version', () => {
+  const json = (version: string) => `{\n  "version": "${version}"\n}\n`;
+  const changelog = '# Changelog\n\n## 1.0.1 (2026-12-15)\n\n- fixed\n';
+  it('refuses an installer/package.json of another version, and counts installer/ as shipped code', () => {
+    const release = { packageJson: json('1.0.1'), manifest: json('1.0.1'), changelog };
+    assert.deepEqual(problems({ ...release, installer: json('1.0.1') }), []);
+    assert.match(
+      problems({ ...release, installer: json('1.0.0') }).join('\n'),
+      /installer\/package\.json says 1\.0\.0/,
+    );
+    const base = { packageJson: json('1.0.1'), changed: ['installer/src/main.ts'] };
+    assert.match(
+      problems({ ...release, installer: json('1.0.1'), base }).join('\n'),
+      /ships code and keeps version 1\.0\.1/,
+    );
+  });
+});

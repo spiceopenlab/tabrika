@@ -5,6 +5,18 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.6.0 (2026-12-15)
+
+- An npm installer, `tabrika` (`installer/`, no dependencies): `npx tabrika install chrome` checks the Mac's tools
+  (and says the `brew install` line for what is missing), then clones the public repository beside `~/.tabrika/app`
+  with no checkout and no git hooks, checks that its newest commit on main is a release signed by a key the package
+  carries and not older than the installer, and only then checks it out and moves it in: a copy that fails is removed,
+  none of its code run. Then it runs Tabrika's own install. Updates stay the signed releases of the folder.
+- A new `npm` job publishes the installer with npm's trusted publishing (a short-lived token from GitHub, none stored),
+  apart from the release job and its secrets, with no package installed: Node strips the installer's types itself and
+  npm publishes with its scripts off. Only a clean tree at the signed tag of its version is published. Its first
+  version is published by hand with `pnpm run publish-installer`; its version moves with Tabrika's (`pnpm run bump`).
+
 ## 0.5.2 (2026-12-15)
 
 - The release pages of the public repository are made at last: `gh api` takes no `--repo` (0.5.1's run stopped

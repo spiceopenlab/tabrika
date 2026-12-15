@@ -1,6 +1,6 @@
 {
   "name": "tabrika",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
   "description": "Let AI agents use your own browser, with your sign-ins, in background tabs.",
   "license": "MIT",
@@ -14,8 +14,9 @@
     "setup": "node scripts/build-id.ts && tsc -p extension && tsc -p extension/page && node scripts/build-id.ts --built && node src/setup/main.ts",
     "relay": "node src/relay/main.ts",
     "build": "node scripts/build-id.ts && tsc -p extension && tsc -p extension/page && node scripts/build-id.ts --built",
-    "check": "node scripts/build-id.ts && tsc -p . && tsc -p extension --noEmit && tsc -p extension/page --noEmit && biome check . && node src/version/main.ts check",
+    "check": "node scripts/build-id.ts && tsc -p . && tsc -p extension --noEmit && tsc -p extension/page --noEmit && tsc -p installer --noEmit && biome check . && node src/version/main.ts check",
     "bump": "node src/version/main.ts bump",
+    "publish-installer": "node src/version/main.ts publish-installer",
     "test": "node --test 'test/**/*.test.ts'",
     "icons": "node scripts/icons.ts",
     "smoke": "node scripts/smoke.ts"

@@ -1,0 +1,37 @@
+{
+  "name": "tabrika",
+  "version": "0.6.0",
+  "description": "Installs Tabrika: AI agents use your own browser, with your sign-ins, in background tabs. macOS.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "tabrika": "dist/main.js"
+  },
+  "files": [
+    "dist",
+    "release-signers.txt",
+    "README.md",
+    "LICENSE.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "os": [
+    "darwin"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spiceopenlab/tabrika.git",
+    "directory": "installer"
+  },
+  "homepage": "https://github.com/spiceopenlab/tabrika#readme",
+  "keywords": [
+    "browser",
+    "agent",
+    "chrome",
+    "brave",
+    "mcp",
+    "claude-code",
+    "codex"
+  ]
+}
