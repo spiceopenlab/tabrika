@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkTag, copyRelease, signTag } from '../update/release.ts';
 import { SIGNERS } from '../update/update.ts';
-import { declared, next, type Part, problems, section, withSection, withVersion } from './version.ts';
+import { declared, next, type Part, problems, section, withoutPage, withSection, withVersion } from './version.ts';
 
 const root = new URL('../../', import.meta.url);
 const FILES = { packageJson: 'package.json', manifest: 'extension/manifest.json', changelog: 'CHANGELOG.md' } as const;
@@ -62,6 +62,42 @@ function bump(part: Part): number {
 }
 
 const PUBLIC_REPOSITORY = 'https://github.com/spiceopenlab/tabrika.git';
+
+/** A release page in the public repository for each of its release tags that has none, with that version's notes. */
+function publicPages(remote: string, token: string, changelog: string): number {
+  const slug = /github\.com\/([^/]+\/[^/.]+)/.exec(remote)?.[1];
+  if (slug === undefined) return 0;
+  const gh = (args: string[]) =>
+    spawnSync('gh', [...args, '--repo', slug], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, GH_TOKEN: token },
+    });
+  const listed = gh(['release', 'list', '--json', 'tagName', '--jq', '.[].tagName', '--limit', '1000']);
+  if (listed.status !== 0) {
+    console.error(`${slug}: cannot list its releases: ${listed.stderr.trim()}`);
+    return 1;
+  }
+  for (const tag of withoutPage(run('git', ['ls-remote', '--tags', remote]), listed.stdout.split('\n'))) {
+    const version = tag.slice(1);
+    const made = gh([
+      'release',
+      'create',
+      tag,
+      '--verify-tag',
+      '--title',
+      `Tabrika ${version}`,
+      '--notes',
+      section(changelog, version) ?? '',
+    ]);
+    if (made.status !== 0) {
+      console.error(`${slug}: no release page for ${tag}: ${made.stderr.trim()}`);
+      return 1;
+    }
+    console.log(`${slug}: release page for ${tag}`);
+  }
+  return 0;
+}
 
 /** Signs the version's tag, releases it here, then copies it to the public repository (each step skipped when done). */
 function release(): number {
@@ -122,7 +158,7 @@ function release(): number {
       return 1;
     }
     console.log(copied.already ? `${tag} is in ${remote} already` : `${tag}: copied to ${remote} as ${copied.commit}`);
-    return 0;
+    return publicPages(remote, token, changelog);
   } finally {
     rmSync(keys, { recursive: true, force: true });
   }

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { agentBrowserProblem, atLeast, pathAdvice } from '../src/cli/prerequisites.ts';
 import { CdpError, parseRequest, toCdpError } from '../src/relay/cdp.ts';
 import { loadConfig } from '../src/relay/config.ts';
 import { encodeFrame, FrameReader, MAX_TO_EXTENSION } from '../src/relay/frames.ts';
@@ -217,5 +218,23 @@ describe('cookies in network events', () => {
     const text = 'HTTP/1.1 200 OK\r\nSet-Cookie: sid=secret; HttpOnly\r\nX-Next: kept\r\n\r\n';
     const cleaned = eventWithoutCookies('Network.responseReceivedExtraInfo', { headersText: text });
     assert.equal(cleaned.headersText, 'HTTP/1.1 200 OK\r\nX-Next: kept\r\n\r\n');
+  });
+});
+
+describe('what a Mac needs first', () => {
+  it('says how to install agent-browser when none runs, or to upgrade one older than the allow list', () => {
+    assert.match(agentBrowserProblem(undefined) ?? '', /not installed: brew install agent-browser/);
+    assert.match(agentBrowserProblem('agent-browser 0.44.9\n') ?? '', /0\.44\.9 is older than 0\.45\.0/);
+    assert.equal(agentBrowserProblem('agent-browser 0.45.0\n'), undefined);
+    assert.equal(agentBrowserProblem('agent-browser 1.2.0'), undefined);
+    assert.equal(atLeast('0.45.10', '0.45.9'), true);
+    assert.equal(atLeast('0.9.0', '0.45.0'), false);
+  });
+
+  it('says how to put the tabrika command on the PATH only when its folder is not there', () => {
+    const advice = pathAdvice('/usr/bin:/bin:/opt/homebrew/bin', '/Users/someone') ?? '';
+    assert.match(advice, /\/Users\/someone\/\.local\/bin, which is not on your PATH/);
+    assert.match(advice, /export PATH="\$HOME\/\.local\/bin:\$PATH"' >> ~\/\.zprofile/);
+    assert.equal(pathAdvice('/usr/bin:/Users/someone/.local/bin/:/bin', '/Users/someone'), undefined);
   });
 });

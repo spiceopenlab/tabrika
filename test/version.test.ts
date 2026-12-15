@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { compare, next, problems, section, VERSION, withSection, withVersion } from '../src/version/version.ts';
+import {
+  compare,
+  next,
+  problems,
+  section,
+  VERSION,
+  withoutPage,
+  withSection,
+  withVersion,
+} from '../src/version/version.ts';
 
 const pkg = (version: string) => `{\n  "name": "tabrika",\n  "version": "${version}",\n  "private": true\n}\n`;
 const manifest = (version: string) =>
@@ -67,5 +76,20 @@ describe('versions', () => {
 
   it("is package.json's at run time", () => {
     assert.match(VERSION, /^\d+\.\d+\.\d+$/);
+  });
+});
+
+describe('release pages of the public repository', () => {
+  it('lists the release tags with no page yet, oldest first, and leaves other refs alone', () => {
+    const lsRemote = [
+      'aaa\trefs/tags/v0.4.2',
+      'bbb\trefs/tags/v0.4.10',
+      'ccc\trefs/tags/v0.4.3',
+      'ddd\trefs/tags/v0.4.3^{}',
+      'eee\trefs/tags/other',
+      'fff\trefs/heads/main',
+    ].join('\n');
+    assert.deepEqual(withoutPage(lsRemote, ['v0.4.3', '']), ['v0.4.2', 'v0.4.10']);
+    assert.deepEqual(withoutPage(lsRemote, ['v0.4.2', 'v0.4.3', 'v0.4.10']), []);
   });
 });

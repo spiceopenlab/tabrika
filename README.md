@@ -39,19 +39,64 @@ agent-browser ──WebSocket, 127.0.0.1, token──▶ relay ──Unix socket
 
 ## Install (macOS)
 
-Needs macOS, git, Node 24 or later, pnpm, [agent-browser](https://github.com/vercel-labs/agent-browser), and Chrome,
-Brave or Edge 125 or later. One line, then one click per browser (the first install trusts GitHub's `main`; from then
-on, only signed releases, as [SECURITY.md](SECURITY.md) says):
+**1. What the Mac needs.** macOS, Chrome, Brave or Edge 125 or later, git, Node 24 or later, pnpm, and
+[agent-browser](https://github.com/vercel-labs/agent-browser) 0.45 or later. With [Homebrew](https://brew.sh):
+
+```sh
+brew install git node pnpm agent-browser
+```
+
+**2. Install, one line.** It clones Tabrika into `~/.tabrika/app`, sets it up and opens the browser's extensions page:
 
 ```sh
 git clone https://github.com/spiceopenlab/tabrika.git ~/.tabrika/app && cd ~/.tabrika/app && pnpm install && node src/cli/main.ts install chrome
 ```
+
+**3. One click per browser, by the person.** On the extensions page it opened: turn on **Developer mode** (top right),
+click **Load unpacked**, press Cmd+Shift+G and paste the folder it put on the clipboard (`~/.tabrika/app/extension`),
+then on Tabrika's card click **Details** and turn on **Allow access to file URLs**. The command waits until the extension connects and says
+`✓ Tabrika <version> works in Google Chrome.` For another browser: `tabrika install brave` (or `edge`).
+
+**4. The command on the PATH.** The `tabrika` command is linked into `~/.local/bin`. If that folder is not on your PATH
+(a new Mac's is not), the install says so and gives the line to add:
+`echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`, then open a new terminal.
+
+**5. Check.** `tabrika status` lists the connected browsers. `cd ~/.tabrika/app && pnpm smoke chrome` drives a small
+page in a background tab (open, read, click, type, phone format, screenshot) and checks that your screen never changed.
+Agents see the `tabrika` skill from their next session (a session already running loads skills only when it starts).
+
+**Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
+2, 4 and 5, and tells you the clicks of step 3:
+
+> Install Tabrika on this Mac, following https://github.com/spiceopenlab/tabrika#install-macos . Install what is
+> missing with Homebrew, run the install line, tell me the clicks to make in the browser and wait for them, add
+> `~/.local/bin` to my PATH if the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
+
+The first install trusts GitHub's `main`, which holds signed releases only; from then on, the copy moves only to a
+release signed with a key it already holds, as [SECURITY.md](SECURITY.md) says.
 
 `tabrika install <browser>` (`chrome`, `brave` or `edge`) sets Tabrika up on the Mac (the relay job, the native host,
 the `tabrika` command and the agents' skill), opens the browser's extensions page with the extension's folder on your
 clipboard, says the three clicks a browser keeps for itself (Developer mode, Load unpacked, Allow access to file URLs),
 and waits until the extension connects. Chrome refuses an extension added by a script, a flag or a policy on a Mac no
 company manages, so this click is the one step left to you, once per browser. Run it again for each other browser.
+
+**If the install stops.**
+
+| It says                                             | Do                                                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `agent-browser is not installed` or `is older than` | `brew install agent-browser` (or `brew upgrade agent-browser`), then the install line again |
+| `Google Chrome is not installed on this Mac`        | Install the browser, or name one you have: `tabrika install brave`                          |
+| `tabrika: command not found` after the install      | `~/.local/bin` is not on the PATH: add the line of step 4 and open a new terminal           |
+| It waits, and the extension never connects          | Check the three clicks of step 3, Allow access to file URLs included; it waits 10 minutes   |
+| `no browser is connected` later                     | Open the browser; Tabrika connects when it starts                                           |
+
+**Remove.** `tabrika uninstall` lists what Tabrika put on the Mac (the relay job, the native host's entries, the
+command, the skill's links, the files it writes in `~/.tabrika`, its logs); `tabrika uninstall --yes` removes them, and
+the MCP server `tabrika mcp add` gave Claude Code or Codex. It waits while agents work (`--now` cuts them off), keeps
+the relay job when the relay will not stop, and leaves anything else: a link or a file of another program, the code
+folder, and the extension in each browser, as a browser lets only you remove an extension (Remove, on Tabrika's card).
+It says what is left.
 
 **Updates are automatic, and signed.** When an agent uses `tabrika`, at most every 6 hours, a folder that is a clean
 checkout of `main` fetches the release tags and moves to the highest one above its own version that it can trust: its

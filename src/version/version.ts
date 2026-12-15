@@ -45,6 +45,13 @@ export function withVersion(json: string, version: string): string {
   return replaced;
 }
 
+/** The release tags (`v<x.y.z>`, from `git ls-remote --tags`) that have no release page yet, oldest first. */
+export function withoutPage(lsRemote: string, pages: string[]): string[] {
+  const have = new Set(pages);
+  const tags = [...lsRemote.matchAll(/\trefs\/tags\/(v\d+\.\d+\.\d+)$/gm)].map((match) => match[1] ?? '');
+  return [...new Set(tags)].filter((tag) => !have.has(tag)).sort((a, b) => compare(a.slice(1), b.slice(1)));
+}
+
 /** The changelog's lines for a version: the list under its `## <version>` heading, or undefined without a heading. */
 export function section(changelog: string, version: string): string | undefined {
   const lines = changelog.split('\n');

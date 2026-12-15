@@ -31,6 +31,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
   in a loop.
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
+- **A Mac without Tabrika** (or a person who asks to install it): follow the README's "Install (macOS)", in the code
+  folder or at https://github.com/spiceopenlab/tabrika#install-macos . Ask before installing anything with Homebrew;
+  the clicks on the extensions page are the person's.
 
 ## The loop
 
@@ -101,6 +104,7 @@ tab you did not open. Do not try another way round: say what you needed.
 - Personal data you see stays out of what you write (issues, logs, messages, files in a repo) unless the person asks:
   count it, name the screen, never quote it.
 - `tabrika done` when the task ends.
+- `tabrika uninstall` only lists; run `tabrika uninstall --yes` only when the person asks for Tabrika to be removed.
 
 ## When something goes wrong
 
@@ -111,6 +115,8 @@ tab you did not open. Do not try another way round: say what you needed.
 | `no browser is connected`                                 | Ask the person to open the browser; if it is new, `tabrika install <browser>`                                         |
 | A pause, then the answer                                  | Nothing: a lost connection reconnects by itself, up to 10 tries (about 30 s), on the same tabs in the same format     |
 | `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                   |
+| `tabrika: command not found`                              | Run `~/.local/bin/tabrika` instead, and tell the person the PATH line the README's install step 4 gives               |
+| `agent-browser is not installed` (or `is older than`)     | Ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again                  |
 | `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                          |
 | `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                             |
 | `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                   |

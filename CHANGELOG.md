@@ -5,6 +5,19 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.5.0 (2026-12-15)
+
+- A new Mac installs from the README alone, by a person or by a coding agent given the README's prompt: numbered
+  steps, what to do when the install stops, and removal.
+- `tabrika install` checks agent-browser first (missing, or older than 0.45) and says how to get it; any command says
+  the same instead of a bare error when agent-browser is missing. The install and setup say how to put `~/.local/bin`
+  on the PATH when it is not there.
+- `tabrika uninstall` lists what Tabrika put on the Mac; `--yes` removes it, once no agent works (`--now` cuts them
+  off): the relay stopped first (its job kept when it will not stop), only the files Tabrika writes in its state
+  folder, only links into this code folder, and the MCP server `tabrika mcp add` made. The code folder and each
+  browser's extension stay, and it says how to remove them.
+- Each release also gets its release page in the public repository, and a release tag there without one gets it.
+
 ## 0.4.2 (2026-12-15)
 
 - Each release is copied to the public repository, `spiceopenlab/tabrika`: one commit of the release's tree on top of

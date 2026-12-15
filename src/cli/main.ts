@@ -18,13 +18,16 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Download } from '../relay/browser.ts';
-import { type Config, loadConfig, proofOf } from '../relay/config.ts';
+import { type Config, homeOf, loadConfig, proofOf } from '../relay/config.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import { reloadAsk } from '../relay/reload-ask.ts';
+import { agentsAtWork } from '../setup/relay-busy.ts';
+import { installedParts, leftToPerson, removeParts, stateProblem } from '../setup/uninstall.ts';
 import { due } from '../update/update.ts';
 import { VERSION } from '../version/version.ts';
 import { agentName } from './agent-name.ts';
 import { INSTALLABLE, isInstalled, openExtensionsPage, setup } from './install.ts';
+import { agentBrowserProblem, pathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
 
 const USAGE = `tabrika: drive your own browser (your sign-ins) in background tabs, with agent-browser.
@@ -40,6 +43,8 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
   tabrika update                           bring Tabrika to the newest version now (it also does so by itself)
   tabrika mcp [add claude|codex]           serve the same tools over MCP, or add that server to Claude Code or Codex
   tabrika done                             close your tabs and end your browser session
+  tabrika uninstall [--yes [--now]]        list what Tabrika put on this Mac; with --yes, remove it (--now: even
+                                           while agents work)
   tabrika name                             your agent name
 
 An agent sees only the tabs it opened. TABRIKA_TABS=all lets it see and use the person's open tabs too.
@@ -185,7 +190,13 @@ class AgentBrowser {
       env: this.env,
       maxBuffer: 256 * 1024 * 1024,
     });
-    if (result.error) return fail(5, `tabrika: cannot run agent-browser: ${result.error.message}`);
+    if (result.error) {
+      const missing = (result.error as NodeJS.ErrnoException).code === 'ENOENT';
+      return fail(
+        5,
+        `tabrika: ${missing ? agentBrowserProblem(undefined) : `cannot run agent-browser: ${result.error.message}`}`,
+      );
+    }
     return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
   }
 
@@ -312,6 +323,43 @@ function outOfStep({ relay, browsers }: RelayStatus): string[] {
   return lines;
 }
 
+/** `tabrika uninstall` lists what Tabrika put on this Mac; with --yes it takes it away, once no agent works (or with
+ * --now). It runs before anything else, so a Mac without Tabrika gets no token from it. */
+async function uninstall(argv: string[]): Promise<number> {
+  const root = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/+$/, '');
+  const state = homeOf();
+  const where = { user: homedir(), state, root };
+  const parts = installedParts(where);
+  const problem = stateProblem(where);
+  // the relay is asked only when it can be: its token is there
+  const working = existsSync(join(state, 'token')) ? await agentsAtWork(loadConfig()) : undefined;
+  if (!argv.includes('--yes')) {
+    console.log(parts.length === 0 ? 'Nothing of Tabrika is set up on this Mac.' : 'Tabrika put these on this Mac:');
+    for (const { what, path } of parts) console.log(`  ${what}: ${path}`);
+    if (problem !== undefined) console.log(`Its state folder is left alone: ${problem}.`);
+    if (working) console.log(`${working} agent(s) work in the browser now: removing Tabrika cuts them off.`);
+    if (parts.length > 0) {
+      console.log(
+        'Run `tabrika uninstall --yes` to remove them (and its MCP server from Claude Code or Codex, if added).',
+      );
+    }
+    return 0;
+  }
+  if (working && !argv.includes('--now')) {
+    return fail(
+      3,
+      `tabrika: ${working} agent(s) work in the browser now. Run it again once they are done, or with --yes --now to cut them off.`,
+    );
+  }
+  const { done, failed } = removeParts(parts, { uid: process.getuid?.() ?? 0, state, root });
+  for (const line of done) console.log(line);
+  for (const line of failed) console.error(`tabrika: ${line}`);
+  if (problem !== undefined) console.log(`Its state folder was left alone: ${problem}.`);
+  console.log('\nLeft to you:');
+  for (const line of leftToPerson(root)) console.log(`  - ${line}`);
+  return failed.length === 0 ? 0 : 1;
+}
+
 /** How long `tabrika install` waits for the person to load the extension. */
 const INSTALL_WAIT_MS = 10 * 60_000;
 
@@ -322,6 +370,9 @@ async function install(relay: RelayClient, key: string, profile?: string): Promi
     return fail(2, `usage: tabrika install [${Object.keys(INSTALLABLE).join('|')}] [--profile "Profile 1"]`);
   }
   if (!isInstalled(target.app)) return fail(3, `tabrika: ${target.app} is not installed on this Mac.`);
+  const versionRun = spawnSync('agent-browser', ['--version'], { encoding: 'utf8' });
+  const problem = agentBrowserProblem(versionRun.error ? undefined : versionRun.stdout);
+  if (problem !== undefined) return fail(3, `tabrika: ${problem}`);
   if (!setup()) return fail(5, 'tabrika: setup failed; its output is above.');
   const ofBrowser = (name: string) => name.toLowerCase().includes(key === 'chrome' ? 'chrome' : key);
   const named = async () => (await relay.start()).browsers.filter(({ name }) => ofBrowser(name));
@@ -342,6 +393,9 @@ async function install(relay: RelayClient, key: string, profile?: string): Promi
   }
   const use = key === 'chrome' ? 'tabrika <command>' : `TABRIKA_BROWSER=${key} tabrika <command>`;
   console.log(`✓ Tabrika ${VERSION} works in ${target.app}. Agents use it with \`${use}\`.`);
+  const advice = pathAdvice(process.env.PATH ?? '', homedir());
+  if (advice !== undefined) console.log(advice);
+  console.log('Agents already running see the tabrika skill in their next session.');
   return 0;
 }
 
@@ -364,6 +418,7 @@ const NO_BROWSER =
   'tabrika: no browser is connected. Open Chrome, Brave or Edge with the Tabrika extension on (chrome://extensions).';
 
 async function main(argv: string[]): Promise<number> {
+  if (argv[0] === 'uninstall') return uninstall(argv.slice(1));
   const config = loadConfig();
   const agent = agentName(process.env, process.cwd());
   const relay = new RelayClient(config, agent, process.env.TABRIKA_BROWSER || undefined);

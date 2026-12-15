@@ -18,6 +18,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { pathAdvice } from '../cli/prerequisites.ts';
 import { homeOf, loadConfig } from '../relay/config.ts';
 import { SIGNERS } from '../update/update.ts';
 import {
@@ -122,3 +123,5 @@ console.log(`Tabrika is set up.
   skill:    ${skills.join(', ') || 'no coding agent found'}
 
 Once per browser, \`tabrika install chrome\` (or brave, edge) loads the extension, id ${id}; it updates itself after.`);
+const advice = pathAdvice(process.env.PATH ?? '', homedir());
+if (advice !== undefined) console.log(`\n${advice}`);
