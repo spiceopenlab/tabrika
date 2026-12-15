@@ -5,6 +5,11 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.5.1 (2026-12-15)
+
+- The release job reads the public repository's tags through the API, so its release pages are made (0.5.0's run
+  stopped there: git sent two sign-in headers). The pages of v0.4.2, v0.5.0 and v0.5.1 come with this release.
+
 ## 0.5.0 (2026-12-15)
 
 - A new Mac installs from the README alone, by a person or by a coding agent given the README's prompt: numbered

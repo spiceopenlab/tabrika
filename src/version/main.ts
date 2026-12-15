@@ -78,7 +78,13 @@ function publicPages(remote: string, token: string, changelog: string): number {
     console.error(`${slug}: cannot list its releases: ${listed.stderr.trim()}`);
     return 1;
   }
-  for (const tag of withoutPage(run('git', ['ls-remote', '--tags', remote]), listed.stdout.split('\n'))) {
+  // the tags through the API, as the pages: git in this checkout already sends the job's own token for github.com
+  const tags = gh(['api', `repos/${slug}/git/matching-refs/tags/v`, '--paginate', '--jq', '.[].ref']);
+  if (tags.status !== 0) {
+    console.error(`${slug}: cannot list its tags: ${tags.stderr.trim()}`);
+    return 1;
+  }
+  for (const tag of withoutPage(tags.stdout, listed.stdout.split('\n'))) {
     const version = tag.slice(1);
     const made = gh([
       'release',

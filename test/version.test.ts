@@ -91,5 +91,7 @@ describe('release pages of the public repository', () => {
     ].join('\n');
     assert.deepEqual(withoutPage(lsRemote, ['v0.4.3', '']), ['v0.4.2', 'v0.4.10']);
     assert.deepEqual(withoutPage(lsRemote, ['v0.4.2', 'v0.4.3', 'v0.4.10']), []);
+    // the API's refs, one per line
+    assert.deepEqual(withoutPage('refs/tags/v0.5.0\nrefs/tags/v0.4.2\n', ['v0.4.2']), ['v0.5.0']);
   });
 });
