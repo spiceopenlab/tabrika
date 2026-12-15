@@ -5,6 +5,13 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.6.3 (2026-12-15)
+
+- Updates no longer wait on an agent that stays connected and sends nothing: once every connected agent has been silent
+  for 10 minutes and the folder holds newer code, the relay closes their connections (code 1012), then restarts on the
+  newer code and the extensions reload, as when the last agent leaves. Each reconnects and resumes on its next command.
+  A daemon left connected had held the relay and Chrome's extension on 0.5.2 for hours.
+
 ## 0.6.2 (2026-12-15)
 
 - Tabrika's logo is a window and a cursor (Gabriel's pick, 15 Dec: "Window + cursor everywhere"), in the extension's

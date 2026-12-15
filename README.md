@@ -123,8 +123,9 @@ for any release left aside; `touch ~/.tabrika/no-auto-update` turns it off.
 
 **What reaches the browser, and the one click that may be left.** The build gives the extension's code a fingerprint
 (`scripts/build-id.ts`), and the relay keeps the one of its own code. Whenever the folder holds other code than runs,
-the same version or a newer one, the relay restarts on it once no agent is connected, and then each browser's extension
-reloads itself from the folder, also only once no agent is connected (`chrome.runtime.reload`, the same as its Reload button; a restart of the browser is
+the same version or a newer one, the relay restarts on it once no agent is at work (none connected, or every one
+connected but silent for 10 minutes: its connection is closed and it reconnects on its next command), and then each
+browser's extension reloads itself from the folder, also only then (`chrome.runtime.reload`, the same as its Reload button; a restart of the browser is
 not enough, as a browser keeps running an extension's cached code). An extension too old to reload itself (before
 0.2.0, or the first 0.2.0 builds) cannot be updated from outside: the relay refuses agents in that browser, says so to
 each agent, and shows a notification on the Mac (at most hourly) with the one click to make on the browser's extensions
@@ -186,7 +187,8 @@ left to the other extension (above), and a reload or another page starts the cou
 command reconnects, up to ten times (about 30 s), to the browser it works in; the relay gives its tabs back the look
 it set (phone or desktop format, colours, user agent), kept in `~/.tabrika/memory.json`, and runs again a command that
 only reads or never reached the page. A click or a key that may have reached the page is never repeated: the agent is
-told to check the page. An update restarts the relay only once no agent is connected.
+told to check the page. An update restarts the relay only once no agent is at work (none connected, or all silent for
+10 minutes).
 
 ## Security model
 

@@ -2,7 +2,8 @@
 // the `tabrika` command and the agents' skill. Run it again after moving this folder or changing Node.
 //   pnpm run setup [--port 9340] [--keep-relay]
 // --keep-relay (the automatic update's): a relay whose job is unchanged keeps running; it restarts itself on the new
-// code once no agent is connected (Relay's `onStale`), so an update never cuts an agent off mid-task.
+// code once no agent is at work (Relay's `onStale`: none connected, or all silent for 10 minutes with no command
+// waiting), so an update never cuts a command off.
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,

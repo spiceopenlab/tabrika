@@ -108,17 +108,17 @@ tab you did not open. Do not try another way round: say what you needed.
 
 ## When something goes wrong
 
-| You see                                                   | Do                                                                                                                    |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `tabrika status` says the extension or the relay is older | Nothing: it updates itself once no agent works; `tabrika update` to force it                                          |
-| `runs old code that cannot update itself`                 | Tell the person the one click it names (Reload on Tabrika, on the browser's extensions page); never click it yourself |
-| `no browser is connected`                                 | Ask the person to open the browser; if it is new, `tabrika install <browser>`                                         |
-| A pause, then the answer                                  | Nothing: a lost connection reconnects by itself, up to 10 tries (about 30 s), on the same tabs in the same format     |
-| `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                   |
-| `tabrika: command not found`                              | Run `~/.local/bin/tabrika` instead, and tell the person the PATH line the README's install step 4 gives               |
-| `agent-browser is not installed` (or `is older than`)     | Ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again                  |
-| `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                          |
-| `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                             |
-| `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                   |
-| A sign-in page where the person is normally signed in     | Stop and ask the person to sign in; never type their password                                                         |
-| `the connection dropped during the command and is back`   | Check the page (`snapshot -i`) before you repeat an action that changes something                                     |
+| You see                                                   | Do                                                                                                                          |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `tabrika status` says the extension or the relay is older | Nothing: it updates itself once no agent works (an agent silent 10 min counts as not working); `tabrika update` to force it |
+| `runs old code that cannot update itself`                 | Tell the person the one click it names (Reload on Tabrika, on the browser's extensions page); never click it yourself       |
+| `no browser is connected`                                 | Ask the person to open the browser; if it is new, `tabrika install <browser>`                                               |
+| A pause, then the answer                                  | Nothing: a lost connection reconnects by itself, up to 10 tries (about 30 s), on the same tabs in the same format           |
+| `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                         |
+| `tabrika: command not found`                              | Run `~/.local/bin/tabrika` instead, and tell the person the PATH line the README's install step 4 gives                     |
+| `agent-browser is not installed` (or `is older than`)     | Ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again                        |
+| `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                                |
+| `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                                   |
+| `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                         |
+| A sign-in page where the person is normally signed in     | Stop and ask the person to sign in; never type their password                                                               |
+| `the connection dropped during the command and is back`   | Check the page (`snapshot -i`) before you repeat an action that changes something                                           |

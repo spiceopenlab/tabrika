@@ -24,6 +24,10 @@ export class Agent implements Client {
   readonly webOnly: boolean;
   private readonly socket: WebSocket;
   private readonly browser: Browser;
+  /** Commands of this agent waiting for their answer. */
+  private inFlight = 0;
+  /** When this agent's last command got its answer (a monotonic clock): it was at work until then. */
+  settledAt = performance.now();
 
   constructor(
     name: string,
@@ -53,16 +57,25 @@ export class Agent implements Client {
     this.socket.close(1011, reason);
   }
 
+  /** Whether a command of this agent waits for its answer: it is at work, however long since it sent anything. */
+  get busy(): boolean {
+    return this.inFlight > 0;
+  }
+
   private async receive(data: RawData): Promise<void> {
     const request = parseRequest(data);
     if (!request) return;
     const { id, method, sessionId } = request;
     debug(this.name, method, sessionId === undefined ? '(browser)' : '(tab)');
     const session = sessionId === undefined ? {} : { sessionId };
+    this.inFlight++;
     try {
       this.send({ id, ...session, result: (await this.run(request)) ?? {} });
     } catch (error) {
       this.send({ id, ...session, error: toCdpError(error) });
+    } finally {
+      this.inFlight--;
+      this.settledAt = performance.now();
     }
   }
 

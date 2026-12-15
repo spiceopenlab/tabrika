@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { WebSocket } from 'ws';
 import { proofOf } from '../src/relay/config.ts';
 import { GUARD_BINDING } from '../src/relay/guard.ts';
 import { isLook } from '../src/relay/memory.ts';
@@ -659,6 +660,93 @@ describe('newer code in the folder', () => {
     } finally {
       browser.close();
       await stale.stop();
+    }
+  });
+
+  it('takes newer code under agents silent for the idle time, never under one at work, and holds reconnects back', async () => {
+    let restarts = 0;
+    const stale = await startRelay({
+      folderVersion: () => '99.0.0',
+      onStale: () => restarts++,
+      idleMs: 1500,
+      quietMs: 1500, // the update's window, wide enough to try a reconnect in it
+    });
+    const browser = await FakeExtension.connect(stale.config.socketPath);
+    try {
+      await until(() => stale.relay.browserNames().length > 0, 'the extension to connect');
+      const url = `ws://127.0.0.1:${stale.config.port}/devtools/browser/a`;
+      const agent = await AgentClient.connect(url);
+      const closed = new Promise<number>((done) => agent.ws.once('close', (code) => done(code)));
+      for (let i = 0; i < 20; i++) {
+        await agent.call('Browser.getVersion'); // at work: a command every 100 ms, for longer than the idle time
+        await new Promise((done) => setTimeout(done, 100));
+      }
+      assert.equal(restarts, 0);
+      assert.equal(agent.ws.readyState, WebSocket.OPEN);
+      assert.equal(await closed, 1012); // then silent: its connection closes
+      assert.equal(await refusal(url), 503); // a reconnect waits for the update
+      await until(() => restarts === 1, 'the restart once the silent agent is gone', 8000);
+    } finally {
+      browser.close();
+      await stale.stop();
+    }
+  });
+
+  it('never closes an agent whose command waits for its answer, however long', async () => {
+    let restarts = 0;
+    const stale = await startRelay({ folderVersion: () => '99.0.0', onStale: () => restarts++, idleMs: 200 });
+    const extension = await FakeExtension.connect(stale.config.socketPath);
+    try {
+      await until(() => stale.relay.browserNames().length > 0, 'the extension to connect');
+      const tab = extension.addTab('https://a.example', 'a');
+      const agent = await AgentClient.connect(`ws://127.0.0.1:${stale.config.port}/devtools/browser/a`);
+      const release = extension.hold('attach');
+      const attached = agent.call('Target.attachToTarget', { targetId: tab.targetId, flatten: true });
+      await until(() => extension.sent('attach').length > 0, 'the attach');
+      await new Promise((done) => setTimeout(done, 800)); // four times the idle time, the command still waiting
+      assert.equal(agent.ws.readyState, WebSocket.OPEN);
+      assert.equal(restarts, 0);
+      release();
+      await attached;
+      await until(() => restarts === 1, 'the restart once it is silent', 4000);
+    } finally {
+      extension.close();
+      await stale.stop();
+    }
+  });
+
+  it('closes no agent for an extension that cannot take the newer code', async () => {
+    const folder = await startRelay({ folderBuild: () => 'b2', idleMs: 200 });
+    const early = await FakeExtension.connect(folder.config.socketPath, 'Google Chrome', VERSION, undefined, 'b1');
+    early.reloadAnswer = undefined; // an early 0.2.0 build that does not know the request: marked, never reloaded
+    const current = await FakeExtension.connect(folder.config.socketPath, 'Brave', VERSION, undefined, 'b2');
+    try {
+      await until(() => folder.relay.browserNames().length === 2, 'both browsers');
+      const agent = await AgentClient.connect(`ws://127.0.0.1:${folder.config.port}/devtools/browser/a?browser=brave`);
+      await new Promise((done) => setTimeout(done, 800));
+      assert.equal(agent.ws.readyState, WebSocket.OPEN);
+      agent.close();
+    } finally {
+      early.close();
+      current.close();
+      await folder.stop();
+    }
+  });
+
+  it('leaves silent agents alone when the folder holds no newer code', async () => {
+    let restarts = 0;
+    const current = await startRelay({ folderVersion: () => VERSION, onStale: () => restarts++, idleMs: 100 });
+    const browser = await FakeExtension.connect(current.config.socketPath);
+    try {
+      await until(() => current.relay.browserNames().length > 0, 'the extension to connect');
+      const agent = await AgentClient.connect(`ws://127.0.0.1:${current.config.port}/devtools/browser/a`);
+      await new Promise((done) => setTimeout(done, 400));
+      assert.equal(agent.ws.readyState, WebSocket.OPEN);
+      assert.equal(restarts, 0);
+      agent.close();
+    } finally {
+      browser.close();
+      await current.stop();
     }
   });
 
