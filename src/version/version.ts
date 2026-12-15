@@ -1,0 +1,107 @@
+// Tabrika's version: package.json's, which the extension's manifest repeats and CHANGELOG.md describes. The relay, the
+// CLI and the extension each report theirs, so `tabrika status` can tell a browser running an older extension, or a
+// relay started from older code, apart from the code on disk (src/cli/main.ts).
+import { readFileSync } from 'node:fs';
+
+export const VERSION: string = (
+  JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
+).version;
+
+export type Part = 'major' | 'minor' | 'patch';
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+/** The files that ship (the code, the extension and the skill): a change to one needs a new version. */
+const SHIPPED = /^(src|extension|skills)\//;
+/** The commit subjects a changelog lists: features, fixes and speed. */
+const LISTED = /^(feat|fix|perf)(\([^)]*\))?!?: (.+)$/;
+
+function parts(version: string): [number, number, number] {
+  const match = SEMVER.exec(version);
+  if (!match) throw new Error(`not a version: ${version}`);
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+/** Compares two versions: negative when `a` is older. */
+export function compare(a: string, b: string): number {
+  const [x, y] = [parts(a), parts(b)];
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+}
+
+export function next(version: string, part: Part): string {
+  const [major, minor, patch] = parts(version);
+  if (part === 'major') return `${major + 1}.0.0`;
+  if (part === 'minor') return `${major}.${minor + 1}.0`;
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+/** The version a JSON file's text declares. */
+export function declared(json: string): string {
+  return (JSON.parse(json) as { version?: string }).version ?? '';
+}
+
+/** The JSON text with its version replaced, everything else as written. */
+export function withVersion(json: string, version: string): string {
+  const replaced = json.replace(/("version"\s*:\s*)"[^"]*"/, `$1"${version}"`);
+  if (declared(replaced) !== version) throw new Error('no "version" field to set');
+  return replaced;
+}
+
+/** The changelog's lines for a version: the list under its `## <version>` heading, or undefined without a heading. */
+export function section(changelog: string, version: string): string | undefined {
+  const lines = changelog.split('\n');
+  const start = lines.findIndex((line) => line === `## ${version}` || line.startsWith(`## ${version} `));
+  if (start < 0) return undefined;
+  const end = lines.findIndex((line, at) => at > start && line.startsWith('## '));
+  return lines
+    .slice(start + 1, end < 0 ? undefined : end)
+    .join('\n')
+    .trim();
+}
+
+/** The changelog with a new version's section on top: one line per feature, fix or speed commit since the last one. */
+export function withSection(changelog: string, version: string, date: string, subjects: string[]): string {
+  const items = subjects.flatMap((subject) => {
+    const text = LISTED.exec(subject)?.[3];
+    return text === undefined ? [] : [`- ${text.charAt(0).toUpperCase()}${text.slice(1)}`];
+  });
+  const block = `## ${version} (${date})\n\n${items.join('\n')}\n\n`;
+  const first = changelog.indexOf('\n## ');
+  return first < 0
+    ? `${changelog.trimEnd()}\n\n${block}`
+    : `${changelog.slice(0, first + 1)}${block}${changelog.slice(first + 1)}`;
+}
+
+export interface Release {
+  packageJson: string;
+  manifest: string;
+  changelog: string;
+  /** The branch this change merges into: its version and the files the change touches. */
+  base?: { packageJson: string; changed: string[] };
+}
+
+/** What stops this tree from being a release: each line says what to do. */
+export function problems({ packageJson, manifest, changelog, base }: Release): string[] {
+  const version = declared(packageJson);
+  const found: string[] = [];
+  if (!SEMVER.test(version)) found.push(`package.json's version "${version}" is not major.minor.patch.`);
+  if (declared(manifest) !== version) {
+    found.push(
+      `extension/manifest.json says ${declared(manifest)} and package.json ${version}: run \`pnpm run bump\`.`,
+    );
+  }
+  const notes = section(changelog, version);
+  if (notes === undefined) found.push(`CHANGELOG.md has no "## ${version}" section.`);
+  else if (!notes.split('\n').some((line) => line.startsWith('- '))) {
+    found.push(`CHANGELOG.md's ${version} section lists no change: write one "- " line per change.`);
+  }
+  if (base !== undefined && found.length === 0) {
+    const was = declared(base.packageJson);
+    const ships = base.changed.some((file) => SHIPPED.test(file));
+    if (compare(version, was) < 0) found.push(`the version went back, from ${was} to ${version}.`);
+    else if (ships && version === was) {
+      found.push(
+        `this change ships code and keeps version ${was}: run \`pnpm run bump patch\` (a fix), minor (a feature) or major.`,
+      );
+    }
+  }
+  return found;
+}

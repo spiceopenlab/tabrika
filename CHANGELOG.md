@@ -1,0 +1,111 @@
+# Changelog
+
+Each version of Tabrika, newest first. A change that ships code (`src`, `extension`, `skills`) comes with a new version:
+`pnpm run bump patch` (a fix), `minor` (a feature) or `major` (a change that breaks how agents use it), then read the
+section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
+its signed tag and its GitHub release.
+
+## 0.4.2 (2026-12-15)
+
+- Each release is copied to the public repository, `spiceopenlab/tabrika`: one commit of the release's tree on top of
+  the last public release (none of the private history), with its own signed tag, checked as an install checks it and
+  pushed with the release in one step. The release job pushes it with a short-lived token of
+  `spiceopenlab-tabrika-release`, a GitHub App installed on that repository alone (contents and workflow files), whose
+  key is held in the main-only `release` environment.
+
+## 0.4.1 (2026-12-15)
+
+- An update takes effect at once when no agent is connected: setup restarts an idle relay on the new code, instead of
+  waiting for an agent to connect and leave (the next agent then worked on the old relay). A relay with agents at work
+  still keeps running and takes the new code once they leave.
+- `pnpm smoke` passes: it no longer blocks the page it serves while a command runs (every step timed out), its page has a
+  phone viewport, and it reads `eval`'s JSON output.
+
+## 0.4.0 (2026-12-15)
+
+- Updates come from signed releases only. An install moves to the highest release tag above its own version whose
+  signature `git verify-tag` finds made by a key in the `release-signers.txt` the installed copy already holds (setup
+  keeps it in `~/.tabrika`), and whose commit is on main; each tag left aside is logged with why. The release job signs
+  each tag with a key that only main may use, and checks the tag the same way before it pushes it. A merge reaches no
+  one until its release is signed.
+- The relay runs only the DevTools methods on its allow list, the ones agent-browser sends for its commands, and
+  refuses any other by name. Writing a site's stored data (`DOMStorage.setDOMStorageItem`) joins the cookies and site
+  data it always refuses.
+- `pnpm smoke <browser>`: a smoke test a person runs against a connected browser (open, read, click, type, phone
+  format, screenshot, done), which also checks that the app at the front stays the same.
+- Ready to be open: an MIT licence, a security policy, a README for anyone (installed with git, no GitHub CLI), and CI
+  on GitHub's own runners.
+- From the security review before opening it:
+  - an agent named like a property every object has (`constructor`, `__proto__`) is refused; such a name could stop
+    the relay, and with it every agent's session;
+  - the person's cookies, HttpOnly ones included, are taken out of the network events an agent gets, and cookie
+    headers out of those it sets;
+  - the MCP server's agents are held to the web by the relay too (web addresses only, no file of the Mac in a form),
+    run each command only with its own flags (no `click --new-tab`, which opened a link outside the address check, no
+    `wait --download`, which could write anywhere), never see the person's tabs whatever their environment says, and
+    get none of the person's agent-browser settings;
+  - a tab is sent no browser-wide `Target` or `Browser` method;
+  - an update checks a tag's own name, its signature kind (SSH only, never the person's gpg keys), and the version its
+    commit declares, and moves only forward, to the commit it checked;
+  - SECURITY.md says what the token, a command-line agent and the release key can and cannot be held to.
+
+## 0.3.3 (2026-12-15)
+
+- No step can hold an agent's tab forever. The relay waits at most 10 s for its own work on a tab (readying it, giving
+  an agent its look back: that work still lands when it answers late) and cuts after 10 s a command that sets an
+  agent's state again after a reattach. The extension's script injections stop waiting after 5 s and its debugger
+  attaches and detaches after 10 s; an attach that answers later is ended, and a debugger of its own left on a tab
+  that way is ended and attached again. Each wait past its limit is logged with its operation, method and tab. Two
+  phone-format runs after a relay restart had waited 90 s with nothing in the log.
+
+## 0.3.2 (2026-12-15)
+
+- A page where another extension keeps putting its frame back (a password manager on a sign-in or confirm page) is
+  left to that extension and to the person after 20 drops in 60 s, instead of a fight that could keep them from
+  using it; the agent is told which extension it is and to let the person do that step in a tab of their own. Drops
+  count per page, so an agent going through many pages is never given up on. A command that fails there prints why.
+
+## 0.3.1 (2026-12-15)
+
+- Newer code waits until no agent has been connected for 10 seconds: one command connects several times in a row,
+  and an update no longer lands between two of its connections.
+
+## 0.3.0 (2026-12-15)
+
+- Newer code reaches every browser by itself: the extension's build carries a fingerprint of its code, and any other
+  code in the folder, at the same version too, makes it reload itself once no agent works; the relay restarts on newer
+  code of its own the same way.
+- An extension too old to reload itself (before 0.2.0, or the first 0.2.0 builds), or one that reloaded and came back
+  still running other code, is refused for agents, and a notification on the Mac (at most hourly) says the one click to
+  make: Reload on Tabrika, on the browser's extensions page.
+- An update never cuts an agent off: an extension is asked to reload only once no agent is connected, and a relay
+  that restarts for newer code of its own leaves the asks to the new one. A new agent goes to a browser it can work in.
+- A browser with no identity API (Brave, with no Google sign-in) still connects.
+
+## 0.2.0 (2026-12-14)
+
+- The pepper logo, and the agents' tab group titled 🌶️.
+- Agents keep working on pages where another extension puts its own frame (most https pages when a grammar checker or a
+  password manager is on): the extension keeps such frames out of the agents' tabs and attaches again if one slips in.
+- A tab that a page opens waits for its first real page before the agent attaches to it.
+- `tabrika download` and `tabrika downloads`, for a download the agent's own tab starts. A download no longer brings
+  the browser to the front: while an agent works and you are in another app, the browser's downloads bubble stays
+  quiet, and it is back the moment you return to the browser.
+- `tabrika version`, and `tabrika status` says when the relay or a browser's extension runs other code than the folder.
+- `tabrika install <browser>`: sets Tabrika up and walks you through loading the extension, once per browser.
+- Automatic updates: the folder follows main (at most every 6 hours, when an agent uses Tabrika), and the extension in
+  each browser reloads itself for the newer code. `tabrika update` updates now.
+- The `tabrika` skill, linked for Claude Code, Codex and other agents by setup, with a QA recipe for phone and desktop.
+- All TypeScript: the command and the icon renderer are TypeScript too.
+- Agents resume by themselves: the extension attaches again up to ten times after a drop and never gives up on a living
+  tab of an agent's; a command reconnects up to ten times to the agent's own browser; the relay keeps each agent's look
+  of its tabs and its browser across reconnects and its own restarts; an update restarts the relay only when no agent
+  works.
+- Modes: `tabrika mcp` (a local MCP server, `tabrika mcp add claude|codex`), screenshot-then-act with numbered labels,
+  browser profiles as browsers of their own (`tabrika install chrome --profile ...`), and `TABRIKA_PACE=polite`; every
+  agent leaves a site alone when it says "too many requests".
+
+## 0.1.0 (2026-12-14)
+
+- First version: agents use your own Chrome, Brave or Edge, with your sign-ins, in background tabs, through an
+  extension, a native host and a local relay, with the `tabrika` command over agent-browser.

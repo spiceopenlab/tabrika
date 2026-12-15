@@ -1,0 +1,224 @@
+<p align="center"><img src="extension/icons/tabrika.svg" width="112" alt="Tabrika: a pepper"></p>
+
+<h1 align="center">Tabrika</h1>
+
+<p align="center">Let AI agents use your own browser, with your sign-ins, in background tabs.</p>
+
+Agents drive it with [agent-browser](https://github.com/vercel-labs/agent-browser). Tabrika gives them your running
+Chrome, Brave or Edge instead of a fresh browser, and keeps their work out of your way.
+
+- **Your environment:** your cookies and sessions, in your own browser profile. Nothing is copied.
+- **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled 🌶️ per window, a
+  pepper's width in your tab strip. Nothing comes to the front, and links a page opens in a new tab open behind your work.
+  Drag a tab out of the group and it is yours again: no agent sees it.
+- **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
+  Chrome gives a hidden tab. The page believes it has focus; your own tabs are never touched.
+- **No prompt per run:** you load the extension once. Agents never need you to click Allow.
+- **Many agents at once:** each agent has its own tabs and its own session.
+
+## How it works
+
+```
+agent-browser ──WebSocket, 127.0.0.1, token──▶ relay ──Unix socket──▶ native host ──▶ extension ──chrome.debugger──▶ tab
+```
+
+- The **extension** attaches Chrome's debugger to tabs and runs Chrome DevTools Protocol commands in them. It opens no
+  network port: it talks only to its native messaging host, which only this extension may start.
+- **Other extensions' frames:** Chrome lets no extension debug a page that holds another extension's frame, and many
+  extensions put one in every page (a grammar checker, a password manager). So in the agents' own tabs, never yours,
+  the extension takes such frames out and keeps them out while the page lives (its `scripting` permission on every
+  site), and attaches again when one slipped in; the relay then sets the agent's settings again (enabled domains,
+  overrides, bindings, scripts for new documents), so the agent goes on. Those other extensions lack their frame in
+  the agents' tabs only. A page that keeps putting the frame back (a password manager on a sign-in or confirm page) is
+  left to that extension and to you after 20 drops in a minute, and the agent is told which extension it is and to
+  ask you to do that step in a tab of your own.
+- The **native host** pipes bytes between the extension and the relay's socket.
+- The **relay** runs in the background (a launchd job). Agents connect to it as if it were the browser itself: it
+  answers the browser-wide commands and sends each tab's commands to the extension.
+- The **`tabrika` command** runs agent-browser with the right connection, one session per agent.
+
+## Install (macOS)
+
+Needs macOS, git, Node 24 or later, pnpm, [agent-browser](https://github.com/vercel-labs/agent-browser), and Chrome,
+Brave or Edge 125 or later. One line, then one click per browser (the first install trusts GitHub's `main`; from then
+on, only signed releases, as [SECURITY.md](SECURITY.md) says):
+
+```sh
+git clone https://github.com/spiceopenlab/tabrika.git ~/.tabrika/app && cd ~/.tabrika/app && pnpm install && node src/cli/main.ts install chrome
+```
+
+`tabrika install <browser>` (`chrome`, `brave` or `edge`) sets Tabrika up on the Mac (the relay job, the native host,
+the `tabrika` command and the agents' skill), opens the browser's extensions page with the extension's folder on your
+clipboard, says the three clicks a browser keeps for itself (Developer mode, Load unpacked, Allow access to file URLs),
+and waits until the extension connects. Chrome refuses an extension added by a script, a flag or a policy on a Mac no
+company manages, so this click is the one step left to you, once per browser. Run it again for each other browser.
+
+**Updates are automatic, and signed.** When an agent uses `tabrika`, at most every 6 hours, a folder that is a clean
+checkout of `main` fetches the release tags and moves to the highest one above its own version that it can trust: its
+signature must be made by a key in the `release-signers.txt` that the installed copy already holds (setup keeps it in
+`~/.tabrika`, so a new tag can never bring its own key), checked by `git verify-tag`, and its commit must be on `main`.
+Then it sets itself up again (install, build, relay restart), and the extension in each browser sees the newer code and
+reloads itself from the folder. The tag must be that version's own (a signed tag copied under another name is
+refused) and carry an SSH signature (no other kind is accepted). Each release's tag is signed by the release job, with
+a key only `main` may use; a merge reaches no installed copy until its release is signed. A folder on another branch or with changes of its own (a developer's
+checkout) is left alone. `tabrika update` updates now; the log is `~/Library/Logs/tabrika-update.log`, with the reason
+for any release left aside; `touch ~/.tabrika/no-auto-update` turns it off.
+
+**What reaches the browser, and the one click that may be left.** The build gives the extension's code a fingerprint
+(`scripts/build-id.ts`), and the relay keeps the one of its own code. Whenever the folder holds other code than runs,
+the same version or a newer one, the relay restarts on it once no agent is connected, and then each browser's extension
+reloads itself from the folder, also only once no agent is connected (`chrome.runtime.reload`, the same as its Reload button; a restart of the browser is
+not enough, as a browser keeps running an extension's cached code). An extension too old to reload itself (before
+0.2.0, or the first 0.2.0 builds) cannot be updated from outside: the relay refuses agents in that browser, says so to
+each agent, and shows a notification on the Mac (at most hourly) with the one click to make on the browser's extensions
+page. After that click it updates itself.
+
+**The skill.** Setup links `skills/tabrika` into the skills folder of each coding agent on the Mac (`~/.claude/skills`,
+`~/.codex/skills`, `~/.agents/skills`), so every agent knows every command, the QA recipe for phone and desktop
+([references/qa.md](skills/tabrika/references/qa.md)) and the rules; it follows the folder's updates.
+
+## Use
+
+```sh
+tabrika open https://mail.google.com
+tabrika snapshot -i
+tabrika click @e3
+tabrika download '#export' ~/reports/   # clicks, waits for the browser to save the file, copies it there
+tabrika done          # closes your tabs and ends your session
+```
+
+Any agent-browser command works after `tabrika`. `tabrika download` replaces agent-browser's own, which refuses a
+browser it did not launch: it follows the download the click starts in the agent's own tab (never one of yours),
+waits for the browser to save it where it saves every download, and copies the file to the path. The browser's copy
+stays in your downloads folder, like any download. `tabrika downloads` lists what the agent's tabs downloaded. The
+browser shows its downloads bubble when a download starts, and on macOS that brings it to the front, so while an agent
+works and you are in another app the extension keeps the bubble quiet (its `downloads.ui` permission); it is back the
+moment you return to the browser, and every download stays listed on the downloads page.
+
+| Variable           | Effect                                                                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `TABRIKA_AGENT`    | The agent's name. Give each parallel subagent its own. By default it comes from the Claude Code session, the terminal pane or the folder. |
+| `TABRIKA_TABS=all` | The agent sees and can use your open tabs too, not only its own.                                                                          |
+| `TABRIKA_BROWSER`  | The browser or profile to use when several are connected, by any part of its name that only it has: `brave`, `edge`, a profile's account. |
+| `TABRIKA_PACE`     | `polite` spaces the agent's page loads of one site 3 s apart (shared by every polite agent). The default, `fast`, loads at once.          |
+
+### Modes
+
+- **Commands** (`tabrika <command>`), the fastest: a snapshot lists the page's elements with refs, a command acts on
+  one, about 150 to 200 ms a click.
+- **Screenshot, then act:** `tabrika screenshot --annotate <file>.png` numbers the page's elements on the picture
+  (`[N]` is ref `@eN`), for what a snapshot does not list (a canvas, a chart); `mouse` acts at coordinates.
+- **MCP:** `tabrika mcp` serves the same commands as `browser_*` tools over stdio, on this Mac only, with the
+  `@modelcontextprotocol/sdk` (and zod, the schema library it requires); `tabrika mcp add claude` or `tabrika mcp add
+  codex` adds it to that tool. Each server is an agent of its own, and closes its tabs when it stops. A client of it may
+  have no shell, so it gets the web and nothing of the Mac: web addresses only, downloads into a new folder of the
+  server's own, and from `browser_run` only page actions and reads, with no launch flag.
+- **Profiles:** each browser profile with Tabrika is a browser of its own, named by the account it is signed in to
+  (`Google Chrome (you@example.com)`), and `tabrika status` shows that name to the agent. `TABRIKA_BROWSER` picks one by
+  any part of its name; a word several share (`chrome` with two Chrome profiles) picks none. `tabrika install chrome
+  --profile "Profile 1"` adds Tabrika to another profile.
+- **Pace:** fast or polite (above). Every agent leaves a site alone when it answers "too many requests" (429, or 503 with
+  Retry-After), for the time it gives or 30 s doubling; a load in that time fails with how long is left.
+
+### When the connection drops
+
+An agent's work lives in the relay, not in its connection, as a terminal multiplexer keeps a shell. When the browser
+ends the debugging of an agent's tab (another extension's frame, each new page with a grammar checker on), the
+extension attaches again, up to ten times with growing waits; a page that drops it more than 20 times in a minute is
+left to the other extension (above), and a reload or another page starts the count over. When the relay or a browser restarts, the agent's next
+command reconnects, up to ten times (about 30 s), to the browser it works in; the relay gives its tabs back the look
+it set (phone or desktop format, colours, user agent), kept in `~/.tabrika/memory.json`, and runs again a command that
+only reads or never reached the page. A click or a key that may have reached the page is never repeated: the agent is
+told to check the page. An update restarts the relay only once no agent is connected.
+
+## Security model
+
+**Who can drive your browser:** any program running as you that can read `~/.tabrika/token`. The relay listens on
+127.0.0.1 only. It refuses requests from web pages (they send an `Origin` header) and through other host names (DNS
+rebinding). Before the CLI sends the token, the relay must prove it holds it, so a program that took the relay's port
+gets nothing. The folder `~/.tabrika` and the relay's socket are private to you.
+
+**What an agent can do:** whatever a script on the page can do, in the tabs it sees. By default that is only the tabs it
+opened; with `TABRIKA_TABS=all`, every tab. That includes reading the page, and any cookie a page script can read.
+These defaults are kept by the `tabrika` command and the MCP server, not against a program that holds the token: it
+can connect under any agent name and ask for every tab. Through the `tabrika` command an agent may open local `file:`
+pages and upload any file you can read, as an agent with a shell could; the MCP server's agents reach only the web.
+
+**What the relay runs, refuses or ignores**, whatever the agent asks:
+
+- it runs only the DevTools methods on its allow list (`src/relay/policy.ts`), the ones agent-browser sends for its
+  commands, and refuses any other by name;
+- it refuses reading or changing cookies or site data through DevTools, clearing site data or cache, changing site
+  permissions, turning off certificate checks, and takes cookie headers out of the network events an agent gets and of
+  the headers it sets;
+- for an agent limited to the web (the MCP server's), it refuses any address but http, https and about:blank, and
+  putting a file of the Mac in a form;
+- it ignores bringing a window or tab to the front, resizing or closing windows, changing where downloads are saved;
+- it refuses closing a tab the agent did not open.
+
+These are guardrails against a confused or misled agent, not a security boundary: an agent that holds the token can
+still run JavaScript in the tabs it sees.
+
+**Updates** are signed releases only (Install, above). **Report a security problem** privately, as
+[SECURITY.md](SECURITY.md) says.
+
+**What you see:** while an agent works, the browser shows its "started debugging this browser" bar. It goes when no
+agent is attached to any tab.
+
+## Limits
+
+- **New windows:** in an agent's tab, `window.open` returns `null` and the page opens in a background tab with no
+  `window.opener`. Sign-in flows that rely on a popup talking back to its opener fail there.
+- **Your own tabs with another extension's frame:** with `TABRIKA_TABS=all`, an agent cannot attach to one of your
+  tabs that holds another extension's frame, and loses it when one appears: Tabrika never changes your pages.
+- **A new page costs one reattach** when a grammar checker or a password manager puts its frame in every page: the frame
+  comes in before Tabrika's remover is back in the new page. The agent does not see it (its command waits for the
+  attach), but the browser's debugging bar may flicker.
+- **A page that keeps putting another extension's frame back is left to it:** past 20 drops on one page in a minute
+  (often your password manager on a sign-in or confirm page), Tabrika stops taking that page's frames out, so the
+  frame is yours to use, and the agent's next failing command says which extension it is. An agent then asks you to
+  do that step in your own tab and opens the page again in a new one.
+- **A download is found by its address:** the browser's list of downloads does not say which tab started one, so the
+  file of an agent's download is the newest one saved from the same address since it started. A download of yours from
+  that same address in the same seconds could be taken for it.
+- **Only Chromium browsers.** Safari and Firefox need other routes.
+- **Tested with agent-browser.** Playwright and Puppeteer expect browser contexts and browser-wide auto-attach, which
+  the relay does not emulate yet.
+- **macOS only** for setup: the relay job is a launchd agent and the host manifests go in macOS paths.
+
+## Develop
+
+```sh
+pnpm check            # typecheck, lint, and the versions agree
+pnpm test             # relay, protocol, update, version and setup tests, against a fake extension
+pnpm smoke chrome     # drive a small page in a connected browser (chrome, brave, edge): open, read, click, type,
+                      # phone format, screenshot, done; the app at the front stays the same
+pnpm run relay        # run the relay in the foreground (stop the launchd job first)
+```
+
+The logo, a pepper, is our own drawing in `extension/icons/tabrika.svg` (no emoji set's art). After changing it, `pnpm icons` renders the extension's PNGs (needs
+ImageMagick).
+
+**Versions.** One version, `major.minor.patch`, in `package.json` and the extension's manifest, each described in
+[CHANGELOG.md](CHANGELOG.md). A change that ships code (`src`, `extension`, `skills`) comes with a new one: `pnpm run bump
+patch` for a fix, `minor` for a feature, `major` for a change that breaks how agents use Tabrika; it writes both files and
+the changelog section from the `feat:`, `fix:` and `perf:` commits since the last tag (read it before you commit). CI
+refuses a pull request that ships code with its base's version, and gives each new version on main its signed tag
+(`v0.4.0`) and its GitHub release. `tabrika version` prints the folder's version, the relay's and each browser's extension's; when one
+differs, `tabrika status` says how to bring it level (`pnpm run setup` restarts the relay; the extension reloads on its
+browser's extensions page, or when the browser restarts).
+
+The relay logs to `~/Library/Logs/tabrika-relay.log`. `kill -USR1 <relay pid>` turns on logging of each command.
+
+**This repository holds the releases**, one commit and one signed tag each, copied from the repository Tabrika is
+developed in. Open an issue for a bug, a question or a method an agent needs; a pull request is welcome as a proposal,
+and what it changes comes back in the next release.
+
+## Credits
+
+The design, a Chrome extension relaying `chrome.debugger` to CDP clients, follows Microsoft's
+[Playwright browser extension](https://github.com/microsoft/playwright/tree/main/packages/extension) (Apache-2.0). Tabrika's code is its own.
+
+## Licence
+
+MIT, © 2026 SPICE Finance Ltd: [LICENSE.md](LICENSE.md).

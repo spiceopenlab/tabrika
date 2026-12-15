@@ -1,0 +1,38 @@
+{
+  "name": "tabrika",
+  "version": "0.4.2",
+  "private": true,
+  "description": "Let AI agents use your own browser, with your sign-ins, in background tabs.",
+  "license": "MIT",
+  "repository": "github:spiceopenlab/tabrika",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@10.34.6",
+  "scripts": {
+    "setup": "node scripts/build-id.ts && tsc -p extension && tsc -p extension/page && node scripts/build-id.ts --built && node src/setup/main.ts",
+    "relay": "node src/relay/main.ts",
+    "build": "node scripts/build-id.ts && tsc -p extension && tsc -p extension/page && node scripts/build-id.ts --built",
+    "check": "node scripts/build-id.ts && tsc -p . && tsc -p extension --noEmit && tsc -p extension/page --noEmit && biome check . && node src/version/main.ts check",
+    "bump": "node src/version/main.ts bump",
+    "test": "node --test 'test/**/*.test.ts'",
+    "icons": "node scripts/icons.ts",
+    "smoke": "node scripts/smoke.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  },
+  "bin": {
+    "tabrika": "src/cli/main.ts"
+  }
+}

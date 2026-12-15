@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { compare, next, problems, section, VERSION, withSection, withVersion } from '../src/version/version.ts';
+
+const pkg = (version: string) => `{\n  "name": "tabrika",\n  "version": "${version}",\n  "private": true\n}\n`;
+const manifest = (version: string) =>
+  `{\n  "manifest_version": 3,\n  "version": "${version}",\n  "permissions": ["a", "b"]\n}\n`;
+const changelog =
+  '# Changelog\n\nIntro.\n\n## 0.2.0 (2026-12-14)\n\n- Downloads.\n\n## 0.1.0 (2026-12-01)\n\n- First.\n';
+
+describe('versions', () => {
+  it('counts up by part and orders versions by number, not by text', () => {
+    assert.equal(next('1.9.3', 'patch'), '1.9.4');
+    assert.equal(next('1.9.3', 'minor'), '1.10.0');
+    assert.equal(next('1.9.3', 'major'), '2.0.0');
+    assert.ok(compare('0.10.0', '0.9.0') > 0);
+    assert.equal(compare('1.2.3', '1.2.3'), 0);
+    assert.throws(() => next('1.2', 'patch'), /not a version/);
+  });
+
+  it('sets a version in a JSON file and leaves the rest as written', () => {
+    assert.equal(withVersion(manifest('0.2.0'), '0.3.0'), manifest('0.3.0'));
+    assert.throws(() => withVersion('{"name": "x"}', '1.0.0'), /no "version"/);
+  });
+
+  it("reads a version's changelog section, up to the next one", () => {
+    assert.equal(section(changelog, '0.2.0'), '- Downloads.');
+    assert.equal(section(changelog, '0.1.0'), '- First.');
+    assert.equal(section(changelog, '0.3.0'), undefined);
+  });
+
+  it('writes a new section on top, from the feature, fix and speed commits only', () => {
+    const subjects = [
+      'feat: tabrika download',
+      'chore: tidy',
+      'fix(relay): a lost tab',
+      'docs: words',
+      'perf!: faster',
+    ];
+    const written = withSection(changelog, '0.3.0', '2026-12-20', subjects);
+    assert.equal(section(written, '0.3.0'), '- Tabrika download\n- A lost tab\n- Faster');
+    assert.ok(written.startsWith('# Changelog\n\nIntro.\n\n## 0.3.0 (2026-12-20)'));
+    assert.equal(section(written, '0.2.0'), '- Downloads.');
+  });
+
+  it('wants the manifest and the changelog to match package.json', () => {
+    assert.deepEqual(problems({ packageJson: pkg('0.2.0'), manifest: manifest('0.2.0'), changelog }), []);
+    const [skewed] = problems({ packageJson: pkg('0.2.0'), manifest: manifest('0.1.0'), changelog });
+    assert.match(skewed ?? '', /manifest.json says 0.1.0 and package.json 0.2.0/);
+    const [unlisted] = problems({ packageJson: pkg('0.3.0'), manifest: manifest('0.3.0'), changelog });
+    assert.match(unlisted ?? '', /no "## 0.3.0" section/);
+    const empty = changelog.replace('## 0.2.0 (2026-12-14)\n\n- Downloads.', '## 0.2.0 (2026-12-14)');
+    const [bare] = problems({ packageJson: pkg('0.2.0'), manifest: manifest('0.2.0'), changelog: empty });
+    assert.match(bare ?? '', /lists no change/);
+  });
+
+  it('wants a new version for a change that ships code, and never an older one', () => {
+    const tree = { packageJson: pkg('0.2.0'), manifest: manifest('0.2.0'), changelog };
+    const same = { packageJson: pkg('0.2.0'), changed: ['src/relay/browser.ts', 'README.md'] };
+    assert.match(problems({ ...tree, base: same })[0] ?? '', /ships code and keeps version 0.2.0: run `pnpm run bump/);
+    assert.deepEqual(problems({ ...tree, base: { ...same, changed: ['README.md', 'test/relay.test.ts'] } }), []);
+    const skill = { ...same, changed: ['skills/tabrika/SKILL.md'] };
+    assert.match(problems({ ...tree, base: skill })[0] ?? '', /ships code/);
+    assert.deepEqual(problems({ ...tree, base: { packageJson: pkg('0.1.0'), changed: same.changed } }), []);
+    assert.match(problems({ ...tree, base: { packageJson: pkg('0.10.0'), changed: [] } })[0] ?? '', /went back/);
+  });
+
+  it("is package.json's at run time", () => {
+    assert.match(VERSION, /^\d+\.\d+\.\d+$/);
+  });
+});

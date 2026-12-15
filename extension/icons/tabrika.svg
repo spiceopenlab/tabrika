@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Tabrika: a pepper, the agents' sign in your tab strip</title>
+  <defs>
+    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="36" y1="44" x2="104" y2="108">
+      <stop offset="0" stop-color="#C4B5FD"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#1C1040"/>
+  <!-- The pod: wide under its cap, curving down to a fine tip. -->
+  <path d="M24 52C20 90 54 116 110 98C86 100 74 82 74 52Z" fill="url(#body)"/>
+  <!-- Its shine. -->
+  <path id="shine" d="M36 62C36 80 48 94 68 100" fill="none" stroke="#F5F3FF" stroke-opacity=".55" stroke-width="5" stroke-linecap="round"/>
+  <!-- The cap, three leaves, and the stem. -->
+  <path d="M18 56Q20 38 49 38Q78 38 80 56Q69 48 62 55Q55 46 48 55Q40 47 32 54Q26 51 18 56Z" fill="#F8FAFC"/>
+  <path d="M49 40C49 29 55 20 66 16" fill="none" stroke="#F8FAFC" stroke-width="8" stroke-linecap="round"/>
+</svg>

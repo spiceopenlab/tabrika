@@ -1,0 +1,1135 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { proofOf } from '../src/relay/config.ts';
+import { GUARD_BINDING } from '../src/relay/guard.ts';
+import { isLook } from '../src/relay/memory.ts';
+import type { RelayStatus } from '../src/relay/relay.ts';
+import { agentsAtWork } from '../src/setup/relay-busy.ts';
+import { VERSION } from '../src/version/version.ts';
+import { AgentClient, AUTH, FakeExtension, refusal, startRelay, type TestRelay, TOKEN, until } from './helpers.ts';
+
+let relay: TestRelay;
+let extension: FakeExtension;
+const agents: AgentClient[] = [];
+
+/** An agent that sees only its own tabs, or every tab with `?tabs=all`. */
+async function agent(name: string, query = ''): Promise<AgentClient> {
+  const client = await AgentClient.connect(relay.url(`/devtools/browser/${name}${query}`));
+  agents.push(client);
+  return client;
+}
+
+const methods = (client: AgentClient) => client.events.map(({ method }) => method);
+
+beforeEach(async () => {
+  relay = await startRelay();
+  extension = await FakeExtension.connect(relay.config.socketPath);
+  await until(() => relay.relay.browserNames().length > 0, 'the extension to connect');
+});
+
+afterEach(async () => {
+  for (const client of agents.splice(0)) client.close();
+  extension.close();
+  await relay.stop();
+});
+
+describe('who may connect', () => {
+  it('refuses a wrong token, a web page and a foreign host name', async () => {
+    const url = relay.url('/devtools/browser/a');
+    assert.equal(await refusal(url, {}), 403);
+    assert.equal(await refusal(url, { authorization: `Bearer ${'b'.repeat(64)}` }), 403);
+    assert.equal(await refusal(url, { ...AUTH, origin: 'https://evil.example' }), 403);
+    assert.equal(await refusal(url, { ...AUTH, host: 'evil.example' }), 403);
+    assert.equal(await refusal(relay.url('/devtools/browser/bad name')), 403);
+    assert.equal(await refusal(relay.url(`/devtools/browser/${TOKEN}/a`)), 403);
+  });
+
+  it('refuses the names an object already answers to, and stays up for the next agent', async () => {
+    for (const name of ['constructor', '__proto__', 'prototype', 'toString'])
+      assert.equal(await refusal(relay.url(`/devtools/browser/${name}`)), 403, name);
+    assert.equal(await refusal(relay.url('/done/constructor'), AUTH), 403);
+    const client = await agent('a');
+    assert.ok(await client.run('Target.getTargets'));
+  });
+
+  it('tells an update how many agents work now, and only a relay that proves it holds the token', async () => {
+    assert.equal(await agentsAtWork(relay.config), 0);
+    await agent('a');
+    assert.equal(await agentsAtWork(relay.config), 1);
+    assert.equal(await agentsAtWork({ ...relay.config, token: Buffer.from('b'.repeat(64)) }), undefined);
+    assert.equal(await agentsAtWork({ ...relay.config, port: 1 }), undefined);
+  });
+
+  it('says so when the browser asked for is not connected', async () => {
+    assert.equal(await refusal(relay.url('/devtools/browser/a?browser=safari')), 503);
+  });
+
+  it('connects an agent to the browser it names', async () => {
+    const brave = await FakeExtension.connect(relay.config.socketPath, 'Brave');
+    await until(() => relay.relay.browserNames().includes('Brave'), 'Brave');
+    brave.addTab('https://brave.example');
+    const client = await agent('a', '?browser=brave&tabs=all');
+    const { targetInfos } = await client.run('Target.getTargets');
+    assert.deepEqual(
+      (targetInfos as { url: string }[]).map(({ url }) => url),
+      ['https://brave.example'],
+    );
+    brave.close();
+  });
+
+  it("says its own version and each browser's extension version, an older extension's as empty", async () => {
+    const old = await FakeExtension.connect(relay.config.socketPath, 'Brave', '');
+    await until(() => relay.relay.browserNames().includes('Brave'), 'Brave');
+    const response = await fetch(`http://127.0.0.1:${relay.config.port}/status`, { headers: AUTH });
+    const status = (await response.json()) as RelayStatus;
+    assert.equal(status.relay, VERSION);
+    assert.equal(status.agents, 0);
+    assert.deepEqual(
+      status.browsers.map(({ name, version }) => ({ name, version })),
+      [
+        { name: 'Google Chrome', version: VERSION },
+        { name: 'Brave', version: '' },
+      ],
+    );
+    // When the relay and each browser connected: a command sees from them that its connection is older.
+    for (const time of [status.started, ...status.browsers.map(({ since }) => since)]) {
+      assert.ok(!Number.isNaN(Date.parse(time ?? '')), `a time: ${time}`);
+    }
+    old.close();
+  });
+
+  it("asks an older extension to reload itself from the folder's newer code, and leaves a current one", async () => {
+    assert.deepEqual(extension.sent('reload'), []);
+    const old = await FakeExtension.connect(relay.config.socketPath, 'Brave', '0.0.1');
+    await until(() => old.sent('reload')[0], 'the reload');
+    assert.equal(old.sent('reload')[0]?.version, VERSION);
+    // One older than 0.2.0 has no reload of its own: it is not asked, it is marked for the person to reload.
+    const older = await FakeExtension.connect(relay.config.socketPath, 'Edge', '');
+    await until(() => relay.relay.browserNames().includes('Edge'), 'Edge');
+    await new Promise((done) => setTimeout(done, 100));
+    assert.deepEqual(older.sent('reload'), []);
+    old.close();
+    older.close();
+  });
+
+  it('proves it holds the token without the token, to anyone on the port', async () => {
+    const nonce = 'ab'.repeat(16);
+    const response = await fetch(`http://127.0.0.1:${relay.config.port}/proof/${nonce}`);
+    assert.deepEqual(await response.json(), { proof: proofOf(relay.config.token, nonce) });
+    const bad = await fetch(`http://127.0.0.1:${relay.config.port}/proof/not-a-nonce`);
+    assert.equal(bad.status, 404);
+  });
+});
+
+describe('the browser as agents see it', () => {
+  it("reports the browser's version", async () => {
+    const version = await (await agent('a')).run('Browser.getVersion');
+    assert.equal(version.product, 'Chrome/150.0.7000.1');
+    assert.equal(version.protocolVersion, '1.3');
+  });
+
+  it('shows an agent only its own tabs, unless it asked for every tab', async () => {
+    const persons = extension.addTab('https://mail.example');
+    const mine = extension.addTab('https://a.example', 'alice');
+    extension.addTab('https://b.example', 'bob');
+    const alice = await agent('alice');
+    const urls = async (client: AgentClient) =>
+      ((await client.run('Target.getTargets')).targetInfos as { url: string }[]).map(({ url }) => url);
+    assert.deepEqual(await urls(alice), [mine.url]);
+    const reply = await alice.call('Target.attachToTarget', { targetId: persons.targetId, flatten: true });
+    assert.match(reply.error?.message ?? '', /No target with given id/);
+    assert.deepEqual(extension.sent('attach'), []);
+    assert.deepEqual(await urls(await agent('carol', '?tabs=all')), [
+      'https://mail.example',
+      'https://a.example',
+      'https://b.example',
+    ]);
+  });
+
+  it('announces each tab once, then its changes and its end', async () => {
+    const persons = extension.addTab('https://mail.example');
+    const client = await agent('a', '?tabs=all');
+    const { targetInfos } = await client.run('Target.getTargets');
+    assert.deepEqual(targetInfos, [
+      {
+        targetId: persons.targetId,
+        type: 'page',
+        title: 'https://mail.example',
+        url: 'https://mail.example',
+        attached: false,
+        canAccessOpener: false,
+      },
+    ]);
+    await client.run('Target.setDiscoverTargets', { discover: true });
+    await client.run('Target.setDiscoverTargets', { discover: true });
+    extension.send({ event: 'tabUpdated', target: { ...persons, url: 'https://mail.example/inbox' } });
+    extension.send({ event: 'tabRemoved', tabId: persons.tabId });
+    await until(() => methods(client).includes('Target.targetDestroyed'), 'the end of the tab');
+    assert.deepEqual(methods(client), ['Target.targetCreated', 'Target.targetInfoChanged', 'Target.targetDestroyed']);
+  });
+
+  it("announces a tab to its agent once it joins the agent's group", async () => {
+    const client = await agent('alice');
+    await client.run('Target.setDiscoverTargets', { discover: true });
+    const opened = { targetId: 'T9', tabId: 9, url: 'https://b.example', title: '' };
+    extension.send({ event: 'tabCreated', target: opened });
+    extension.send({ event: 'tabUpdated', target: { ...opened, agent: 'alice' } });
+    await until(() => client.events.length > 0, 'the announcement');
+    assert.deepEqual(methods(client), ['Target.targetCreated']);
+  });
+
+  it('refuses browser-wide methods it does not emulate', async () => {
+    const reply = await (await agent('a')).call('Runtime.evaluate', { expression: '1' });
+    assert.match(reply.error?.message ?? '', /not available for the whole browser/);
+  });
+});
+
+describe('tabs', () => {
+  it('opens a background tab in the agent group, with the new-tab guard and focus emulation', async () => {
+    const client = await agent('alice');
+    await client.run('Target.setDiscoverTargets', { discover: true });
+    const { targetId } = await client.run('Target.createTarget', { url: 'https://example.com', background: false });
+    assert.deepEqual(
+      extension.sent('openTab').map(({ agent, url }) => ({ agent, url })),
+      [{ agent: 'alice', url: 'https://example.com' }],
+    );
+    assert.equal(client.events[0]?.method, 'Target.targetCreated');
+    await client.attach(targetId as string);
+    const commands = extension.sent('command').map(({ method }) => method);
+    assert.deepEqual(commands.sort(), [
+      'Emulation.setFocusEmulationEnabled',
+      'Page.addScriptToEvaluateOnNewDocument',
+      'Runtime.addBinding',
+      'Runtime.evaluate',
+    ]);
+  });
+
+  it("closes only the agent's own tabs", async () => {
+    const mine = extension.addTab('https://a.example', 'alice');
+    const theirs = extension.addTab('https://b.example', 'bob');
+    const persons = extension.addTab('https://c.example');
+    const client = await agent('alice', '?tabs=all');
+    assert.deepEqual(await client.run('Target.closeTarget', { targetId: mine.targetId }), { success: true });
+    for (const target of [theirs, persons]) {
+      const reply = await client.call('Target.closeTarget', { targetId: target.targetId });
+      assert.match(reply.error?.message ?? '', /only its own tabs/);
+    }
+    assert.deepEqual(
+      extension.sent('closeTab').map(({ tabId }) => tabId),
+      [mine.tabId],
+    );
+  });
+
+  it("closes the agent's tabs in every browser when it is done", async () => {
+    extension.addTab('https://a.example', 'alice');
+    extension.addTab('https://b.example', 'alice');
+    extension.addTab('https://c.example', 'bob');
+    const response = await fetch(`http://127.0.0.1:${relay.config.port}/done/alice`, { method: 'POST', headers: AUTH });
+    assert.deepEqual(await response.json(), { closed: 2 });
+    assert.deepEqual(
+      [...extension.tabs.values()].map(({ agent }) => agent),
+      ['bob'],
+    );
+  });
+
+  it('answers done even when a browser fails, and keeps running', async () => {
+    extension.failures.set('listTargets', 'the browser is busy');
+    const done = await fetch(`http://127.0.0.1:${relay.config.port}/done/alice`, { method: 'POST', headers: AUTH });
+    assert.deepEqual(await done.json(), { closed: 0 });
+    const status = await fetch(`http://127.0.0.1:${relay.config.port}/status`, { headers: AUTH });
+    assert.deepEqual(
+      ((await status.json()) as { browsers: { name: string }[] }).browsers.map(({ name }) => name),
+      ['Google Chrome'],
+    );
+  });
+
+  it('opens a link the page tried to open in a new tab as a background tab of the same agent', async () => {
+    const tab = extension.addTab('https://a.example', 'alice');
+    const client = await agent('alice');
+    const sessionId = await client.attach(tab.targetId);
+    extension.event({
+      tabId: tab.tabId,
+      method: 'Runtime.bindingCalled',
+      params: { name: GUARD_BINDING, payload: 'https://b.example/' },
+    });
+    extension.event({ tabId: tab.tabId, method: 'Page.loadEventFired', params: {} });
+    await until(() => client.events.find(({ method }) => method === 'Page.loadEventFired'), 'the load event');
+    assert.deepEqual(
+      extension.sent('openTab').map(({ agent, url }) => ({ agent, url })),
+      [{ agent: 'alice', url: 'https://b.example/' }],
+    );
+    assert.equal(
+      client.events.find(({ method }) => method === 'Runtime.bindingCalled'),
+      undefined,
+    );
+    assert.equal(client.events.find(({ method }) => method === 'Page.loadEventFired')?.sessionId, sessionId);
+  });
+
+  it('opens at most 10 tabs a minute for the pages of one agent', async () => {
+    const tab = extension.addTab('https://a.example', 'alice');
+    const client = await agent('alice');
+    await client.attach(tab.targetId);
+    for (let n = 0; n < 15; n++) {
+      extension.event({
+        tabId: tab.tabId,
+        method: 'Runtime.bindingCalled',
+        params: { name: GUARD_BINDING, payload: `https://b.example/${n}` },
+      });
+    }
+    extension.event({ tabId: tab.tabId, method: 'Page.loadEventFired', params: {} });
+    await until(() => client.events.find(({ method }) => method === 'Page.loadEventFired'), 'the load event');
+    assert.equal(extension.sent('openTab').length, 10);
+  });
+});
+
+describe('an agent that comes back', () => {
+  /** The relay keeps an agent's tab in focus by itself on each attach: what is left is the agent's own look. */
+  const agentLook = (method: string) => isLook(method) && method !== 'Emulation.setFocusEmulationEnabled';
+  const look = [
+    ['Emulation.setDeviceMetricsOverride', { width: 393, height: 852, deviceScaleFactor: 3, mobile: true }],
+    ['Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }],
+    ['Emulation.setUserAgentOverride', { userAgent: 'iPhone' }],
+  ] as const;
+
+  it('gets back the look it gave its tab, and nothing of its connection', async () => {
+    const tab = extension.addTab('https://a.example', 'a');
+    const first = await agent('a');
+    const sessionId = await first.attach(tab.targetId);
+    await first.run('Runtime.enable', {}, sessionId);
+    for (const [method, params] of look) await first.run(method, params, sessionId);
+    first.close();
+    await until(() => extension.sent('detach')[0], 'the tab to be let go');
+    const before = extension.sent('command').length;
+    const again = await agent('a');
+    await again.attach(tab.targetId);
+    const replayed = extension
+      .sent('command')
+      .slice(before)
+      .filter(({ method }) => agentLook(method));
+    assert.deepEqual(
+      replayed.map(({ method, params }) => [method, params]),
+      look.map(([method, params]) => [method, params]),
+    );
+    assert.ok(
+      !extension
+        .sent('command')
+        .slice(before)
+        .some(({ method }) => method === 'Runtime.enable'),
+    );
+  });
+
+  it("does not give one agent's look to another, nor keep it once the agent is done", async () => {
+    const tab = extension.addTab('https://a.example'); // the person's: done leaves it open
+    const first = await agent('a', '?tabs=all');
+    await first.run('Emulation.setEmulatedMedia', { media: '', features: [] }, await first.attach(tab.targetId));
+    first.close();
+    await until(() => extension.sent('detach')[0], 'the tab to be let go');
+    const looks = (from: number) =>
+      extension
+        .sent('command')
+        .slice(from)
+        .filter(({ method }) => agentLook(method));
+    let before = extension.sent('command').length;
+    await (await agent('b', '?tabs=all')).attach(tab.targetId);
+    assert.deepEqual(looks(before), []);
+    const done = await fetch(`http://127.0.0.1:${relay.config.port}/done/a`, { method: 'POST', headers: AUTH });
+    assert.equal(done.status, 200);
+    before = extension.sent('command').length;
+    await (await agent('a', '?tabs=all')).attach(tab.targetId);
+    assert.deepEqual(looks(before), []);
+  });
+});
+
+describe("an agent's browser", () => {
+  it('stays the one it works in, whichever browser is first, until the agent is done', async () => {
+    const brave = await FakeExtension.connect(relay.config.socketPath, 'Brave');
+    try {
+      await until(() => relay.relay.browserNames().includes('Brave'), 'Brave');
+      const tab = brave.addTab('https://a.example', 'a');
+      const targetIds = async (client: AgentClient) =>
+        ((await client.run('Target.getTargets')) as { targetInfos: { targetId: string }[] }).targetInfos.map(
+          ({ targetId }) => targetId,
+        );
+      (await agent('a', '?browser=brave')).close();
+      assert.deepEqual(await targetIds(await agent('a')), [tab.targetId]);
+      await fetch(`http://127.0.0.1:${relay.config.port}/done/a`, { method: 'POST', headers: AUTH });
+      assert.deepEqual(await targetIds(await agent('a')), []); // done: back to the first browser, Chrome
+    } finally {
+      brave.close();
+    }
+  });
+});
+
+describe('a site that asks for fewer requests', () => {
+  it('gets no page load from any agent until its time is up, without the browser being asked', async () => {
+    const tab = extension.addTab('https://busy.example/', 'a');
+    const client = await agent('a');
+    const sessionId = await client.attach(tab.targetId);
+    extension.event({
+      tabId: tab.tabId,
+      method: 'Network.responseReceived',
+      params: {
+        type: 'Document',
+        response: { url: 'https://busy.example/', status: 429, headers: { 'Retry-After': '600' } },
+      },
+    });
+    await new Promise((done) => setTimeout(done, 50));
+    const before = extension.sent('command').length;
+    const refused = await client.call('Page.navigate', { url: 'https://busy.example/next' }, sessionId);
+    assert.match(refused.error?.message ?? '', /busy\.example asked for fewer requests/);
+    assert.equal(extension.sent('command').length, before);
+    assert.deepEqual(await client.run('Page.navigate', { url: 'https://calm.example/' }, sessionId), {});
+  });
+});
+
+describe('browser profiles', () => {
+  it('are browsers of their own, named by their account, and an agent picks one by any part of its name', async () => {
+    const work = await FakeExtension.connect(relay.config.socketPath, 'Brave', VERSION, 'me@work.example');
+    const home = await FakeExtension.connect(relay.config.socketPath, 'Brave', VERSION, 'me@home.example');
+    try {
+      await until(() => relay.relay.browserNames().length === 3, 'both profiles');
+      assert.deepEqual(relay.relay.browserNames().slice(1), ['Brave (me@work.example)', 'Brave (me@home.example)']);
+      const tab = home.addTab('https://a.example', 'a');
+      const client = await agent('a', '?browser=home.example');
+      const { targetInfos } = (await client.run('Target.getTargets')) as { targetInfos: { targetId: string }[] };
+      assert.deepEqual(
+        targetInfos.map(({ targetId }) => targetId),
+        [tab.targetId],
+      );
+    } finally {
+      work.close();
+      home.close();
+    }
+  });
+
+  it('let an agent name none of several matching profiles by a word they share', async () => {
+    const work = await FakeExtension.connect(relay.config.socketPath, 'Brave', VERSION, 'me@work.example');
+    const home = await FakeExtension.connect(relay.config.socketPath, 'Brave', VERSION, 'me@home.example');
+    try {
+      await until(() => relay.relay.browserNames().length === 3, 'both profiles');
+      const status = (await (
+        await fetch(`http://127.0.0.1:${relay.config.port}/status?agent=a&browser=brave`, { headers: AUTH })
+      ).json()) as RelayStatus;
+      assert.equal(status.agent?.browser, null);
+      assert.deepEqual(status.agent?.several, ['Brave (me@work.example)', 'Brave (me@home.example)']);
+      await assert.rejects(agent('a', '?browser=brave'), /409/);
+    } finally {
+      work.close();
+      home.close();
+    }
+  });
+
+  it('keep an agent in its browser when the extension starts naming its profile', async () => {
+    const before = await FakeExtension.connect(relay.config.socketPath, 'Brave', VERSION);
+    await until(() => relay.relay.browserNames().includes('Brave'), 'Brave');
+    (await agent('a', '?browser=brave')).close();
+    before.close();
+    await until(() => !relay.relay.browserNames().includes('Brave'), 'Brave gone');
+    const after = await FakeExtension.connect(relay.config.socketPath, 'Brave', VERSION, 'me@work.example');
+    try {
+      await until(() => relay.relay.browserNames().includes('Brave (me@work.example)'), 'Brave named');
+      const status = (await (
+        await fetch(`http://127.0.0.1:${relay.config.port}/status?agent=a`, { headers: AUTH })
+      ).json()) as RelayStatus;
+      assert.equal(status.agent?.browser, 'Brave (me@work.example)');
+    } finally {
+      after.close();
+    }
+  });
+});
+
+describe('status for one agent', () => {
+  it("names the agent's browser, or none while it is not connected", async () => {
+    const ask = async (query: string) =>
+      (await (
+        await fetch(`http://127.0.0.1:${relay.config.port}/status${query}`, { headers: AUTH })
+      ).json()) as RelayStatus;
+    assert.equal((await ask('?agent=a')).agent?.browser, 'Google Chrome');
+    assert.equal((await ask('?agent=a&browser=brave')).agent?.browser, null);
+    const brave = await FakeExtension.connect(relay.config.socketPath, 'Brave');
+    try {
+      await until(() => relay.relay.browserNames().includes('Brave'), 'Brave');
+      (await agent('b', '?browser=brave')).close();
+      const status = await ask('?agent=b');
+      assert.equal(status.agent?.browser, 'Brave');
+      assert.ok(!Number.isNaN(Date.parse(status.agent?.since ?? '')));
+    } finally {
+      brave.close();
+    }
+    await until(() => !relay.relay.browserNames().includes('Brave'), 'Brave gone');
+    assert.equal((await ask('?agent=b')).agent?.browser, null); // b waits for its own browser
+    const bad = await fetch(`http://127.0.0.1:${relay.config.port}/status?agent=..%2Fx`, { headers: AUTH });
+    assert.equal(bad.status, 404);
+  });
+});
+
+describe("the folder's extension code", () => {
+  it('asks an extension that runs other code than the folder holds built to reload for that build, and leaves one that runs it', async () => {
+    const folder = await startRelay({ folderBuild: () => 'b2' });
+    const other = await FakeExtension.connect(folder.config.socketPath, 'Brave', VERSION, undefined, 'b1');
+    const same = await FakeExtension.connect(folder.config.socketPath, 'Microsoft Edge', VERSION, undefined, 'b2');
+    try {
+      await until(() => other.sent('reload')[0], 'the reload');
+      assert.equal(other.sent('reload')[0]?.version, `${VERSION}+b2`);
+      await new Promise((done) => setTimeout(done, 100));
+      assert.deepEqual(same.sent('reload'), []);
+    } finally {
+      other.close();
+      same.close();
+      await folder.stop();
+    }
+  });
+
+  it('tells the person when an extension says it reloaded for the build and still runs another', async () => {
+    const told: string[] = [];
+    const folder = await startRelay({ folderBuild: () => 'b2', notify: (text) => told.push(text) });
+    const stale = await FakeExtension.connect(folder.config.socketPath, 'Brave', VERSION, undefined, 'b1');
+    stale.reloadAnswer = 'stale';
+    const busy = await FakeExtension.connect(folder.config.socketPath, 'Microsoft Edge', VERSION, undefined, 'b1');
+    busy.reloadAnswer = false; // a tab is debugged: asked again later, never marked
+    try {
+      await until(() => told[0], 'the notification');
+      assert.equal(stale.sent('reload')[0]?.build, 'b2');
+      assert.match(told[0] ?? '', /Brave.*brave:\/\/extensions/);
+      await until(() => busy.sent('reload')[0], 'the ask of the busy one');
+      await new Promise((done) => setTimeout(done, 50));
+      assert.equal(told.length, 1);
+      const status = (await (
+        await fetch(`http://127.0.0.1:${folder.config.port}/status`, { headers: AUTH })
+      ).json()) as RelayStatus;
+      assert.deepEqual(
+        status.browsers.map(({ name, needsReload }) => [name, needsReload ?? false]),
+        [
+          ['Brave', true],
+          ['Microsoft Edge', false],
+        ],
+      );
+    } finally {
+      stale.close();
+      busy.close();
+      await folder.stop();
+    }
+  });
+
+  it('says nothing when the browser leaves or the relay closes before the answer', async () => {
+    const told: string[] = [];
+    const folder = await startRelay({ folderBuild: () => 'b2', notify: (text) => told.push(text) });
+    const leaving = await FakeExtension.connect(folder.config.socketPath, 'Brave', VERSION, undefined, 'b1');
+    leaving.hold('reload');
+    const staying = await FakeExtension.connect(folder.config.socketPath, 'Google Chrome', VERSION, undefined, 'b1');
+    staying.hold('reload');
+    try {
+      await until(() => leaving.sent('reload')[0] && staying.sent('reload')[0], 'both asks');
+      leaving.close();
+      await until(() => !folder.relay.browserNames().includes('Brave'), 'Brave to leave');
+      await folder.stop();
+      await new Promise((done) => setTimeout(done, 50));
+      assert.deepEqual(told, []);
+    } finally {
+      staying.close();
+    }
+  });
+
+  it('asks only once no agent is connected, and sends a new agent to a browser it can work in', async () => {
+    const folder = await startRelay({ folderBuild: () => 'b2', notify: () => {} });
+    const old = await FakeExtension.connect(folder.config.socketPath, 'Google Chrome', '');
+    try {
+      await until(() => folder.relay.browserNames().includes('Google Chrome'), 'Chrome');
+      const url = (name: string) => `ws://127.0.0.1:${folder.config.port}/devtools/browser/${name}`;
+      const working = await FakeExtension.connect(folder.config.socketPath, 'Brave', VERSION, undefined, 'b2');
+      await until(() => folder.relay.browserNames().includes('Brave'), 'Brave');
+      const client = await AgentClient.connect(url('new'));
+      const other = await FakeExtension.connect(folder.config.socketPath, 'Microsoft Edge', VERSION, undefined, 'b1');
+      await until(() => folder.relay.browserNames().includes('Microsoft Edge'), 'Edge');
+      await new Promise((done) => setTimeout(done, 50));
+      assert.deepEqual(other.sent('reload'), []);
+      const status = (await (
+        await fetch(`http://127.0.0.1:${folder.config.port}/status?agent=new`, { headers: AUTH })
+      ).json()) as RelayStatus;
+      assert.equal(status.agent?.browser, 'Brave');
+      client.close();
+      await until(() => other.sent('reload')[0], 'the ask once nobody works');
+      working.close();
+      other.close();
+    } finally {
+      old.close();
+      await folder.stop();
+    }
+  });
+
+  it('refuses agents in a browser whose extension cannot reload itself, and tells the person at most hourly', async () => {
+    const told: string[] = [];
+    const folder = await startRelay({ folderBuild: () => 'b2', notify: (text) => told.push(text) });
+    const old = await FakeExtension.connect(folder.config.socketPath, 'Google Chrome', '');
+    const early = await FakeExtension.connect(folder.config.socketPath, 'Brave', VERSION);
+    early.reloadAnswer = undefined; // an early 0.2.0 build that does not know the request
+    try {
+      const status = async () =>
+        (await (await fetch(`http://127.0.0.1:${folder.config.port}/status`, { headers: AUTH })).json()) as RelayStatus;
+      await until(async () => (await status()).browsers.every(({ needsReload }) => needsReload), 'both marked');
+      assert.equal(told.length, 2);
+      assert.match(told[0] ?? '', /Google Chrome.*chrome:\/\/extensions.*Reload/);
+      assert.match(told[1] ?? '', /Brave.*brave:\/\/extensions/);
+      const url = `ws://127.0.0.1:${folder.config.port}/devtools/browser/a`;
+      assert.equal(await refusal(url), 409);
+      const again = await FakeExtension.connect(folder.config.socketPath, 'Google Chrome', '');
+      await until(async () => (await status()).browsers.length === 3, 'the reconnect');
+      assert.equal(told.length, 2);
+      again.close();
+    } finally {
+      old.close();
+      early.close();
+      await folder.stop();
+    }
+  });
+});
+
+describe('newer code in the folder', () => {
+  it('takes newer code only once no agent has connected for the quiet time, never between two connections', async () => {
+    let restarts = 0;
+    let code = 'c1';
+    const quiet = await startRelay({
+      folderCode: () => code,
+      folderBuild: () => 'b2',
+      onStale: () => restarts++,
+      quietMs: 200,
+    });
+    const old = await FakeExtension.connect(quiet.config.socketPath, 'Brave', VERSION, undefined, 'b1');
+    try {
+      await until(() => old.sent('reload')[0], 'the ask when it connects with nobody working');
+      const url = `ws://127.0.0.1:${quiet.config.port}/devtools/browser/a`;
+      (await AgentClient.connect(url)).close();
+      await new Promise((done) => setTimeout(done, 50));
+      const again = await AgentClient.connect(url); // the same command, connecting again
+      await new Promise((done) => setTimeout(done, 300));
+      assert.equal(old.sent('reload').length, 1);
+      code = 'c2';
+      again.close();
+      await new Promise((done) => setTimeout(done, 50));
+      assert.equal(restarts, 0);
+      await until(() => restarts === 1, 'the restart after the quiet time', 2000);
+      assert.equal(old.sent('reload').length, 1);
+    } finally {
+      old.close();
+      await quiet.stop();
+    }
+  });
+
+  it('restarts the relay on newer code of its own before asking the extensions, which the new one asks', async () => {
+    let restarts = 0;
+    let code = 'c1';
+    const stale = await startRelay({
+      folderVersion: () => VERSION,
+      folderCode: () => code,
+      folderBuild: () => 'b2',
+      onStale: () => restarts++,
+    });
+    const browser = await FakeExtension.connect(stale.config.socketPath, 'Brave', VERSION, undefined, 'b2');
+    try {
+      await until(() => stale.relay.browserNames().length > 0, 'the extension to connect');
+      const client = await AgentClient.connect(`ws://127.0.0.1:${stale.config.port}/devtools/browser/a`);
+      const other = await FakeExtension.connect(stale.config.socketPath, 'Google Chrome', VERSION, undefined, 'b1');
+      await until(() => stale.relay.browserNames().length === 2, 'Chrome');
+      code = 'c2';
+      client.close();
+      await until(() => restarts === 1, 'the restart');
+      await new Promise((done) => setTimeout(done, 50));
+      assert.deepEqual(other.sent('reload'), []);
+      other.close();
+    } finally {
+      browser.close();
+      await stale.stop();
+    }
+  });
+
+  it('restarts the relay on other code of the same version once no agent is connected', async () => {
+    let restarts = 0;
+    let code = 'c1';
+    const stale = await startRelay({ folderVersion: () => VERSION, folderCode: () => code, onStale: () => restarts++ });
+    const browser = await FakeExtension.connect(stale.config.socketPath);
+    try {
+      await until(() => stale.relay.browserNames().length > 0, 'the extension to connect');
+      const url = `ws://127.0.0.1:${stale.config.port}/devtools/browser/a`;
+      (await AgentClient.connect(url)).close();
+      await new Promise((done) => setTimeout(done, 100));
+      assert.equal(restarts, 0);
+      code = 'c2';
+      (await AgentClient.connect(url)).close();
+      await until(() => restarts === 1, 'the restart');
+    } finally {
+      browser.close();
+      await stale.stop();
+    }
+  });
+
+  it('restarts the relay on it once the last agent leaves, never under one', async () => {
+    let restarts = 0;
+    const stale = await startRelay({ folderVersion: () => '99.0.0', onStale: () => restarts++ });
+    const browser = await FakeExtension.connect(stale.config.socketPath);
+    try {
+      await until(() => stale.relay.browserNames().length > 0, 'the extension to connect');
+      const url = (name: string) => `ws://127.0.0.1:${stale.config.port}/devtools/browser/${name}`;
+      const one = await AgentClient.connect(url('a'));
+      const two = await AgentClient.connect(url('b'));
+      one.close();
+      await new Promise((done) => setTimeout(done, 100));
+      assert.equal(restarts, 0);
+      two.close();
+      await until(() => restarts === 1, 'the restart');
+    } finally {
+      browser.close();
+      await stale.stop();
+    }
+  });
+
+  it('asks an older extension again to reload once the last agent leaves', async () => {
+    const old = await FakeExtension.connect(relay.config.socketPath, 'Brave', '0.0.1');
+    await until(() => old.sent('reload')[0], 'the first ask');
+    const client = await agent('a');
+    client.close();
+    await until(() => old.sent('reload').length === 2, 'the ask once nobody works');
+    old.close();
+  });
+});
+
+describe('sessions', () => {
+  it('attaches, announces the session first, runs commands and routes events', async () => {
+    const tab = extension.addTab('https://mail.example');
+    extension.answers.set('Runtime.evaluate', { result: { type: 'number', value: 2 } });
+    const client = await agent('a', '?tabs=all');
+    const sessionId = await client.attach(tab.targetId);
+    assert.equal(client.events[0]?.method, 'Target.attachedToTarget');
+    assert.equal(client.events[0]?.params.sessionId, sessionId);
+    assert.deepEqual(await client.run('Runtime.evaluate', { expression: '1+1' }, sessionId), {
+      result: { type: 'number', value: 2 },
+    });
+    assert.deepEqual(extension.sent('command').at(-1), {
+      id: extension.sent('command').at(-1)?.id,
+      op: 'command',
+      tabId: tab.tabId,
+      method: 'Runtime.evaluate',
+      params: { expression: '1+1' },
+    });
+    extension.event({ tabId: tab.tabId, method: 'Page.frameNavigated', params: { frame: {} } });
+    const event = await until(() => client.events.find(({ method }) => method === 'Page.frameNavigated'), 'event');
+    assert.equal(event.sessionId, sessionId);
+  });
+
+  it("returns chrome.debugger's errors as CDP errors", async () => {
+    const tab = extension.addTab('https://a.example', 'a');
+    extension.answers.set('DOM.describeNode', JSON.stringify({ code: -32000, message: 'Could not find node' }));
+    const client = await agent('a');
+    const reply = await client.call('DOM.describeNode', { nodeId: 7 }, await client.attach(tab.targetId));
+    assert.deepEqual(reply.error, { code: -32000, message: 'Could not find node' });
+  });
+
+  it('drops what would bring the browser forward and refuses cookies, without reaching the browser', async () => {
+    const tab = extension.addTab('https://mail.example');
+    const client = await agent('a', '?tabs=all');
+    const sessionId = await client.attach(tab.targetId);
+    assert.deepEqual(await client.run('Page.bringToFront', {}, sessionId), {});
+    assert.deepEqual(await client.run('Page.setDownloadBehavior', { behavior: 'allow' }, sessionId), {});
+    const refused = await client.call('Network.getAllCookies', {}, sessionId);
+    assert.match(refused.error?.message ?? '', /blocked/);
+    assert.deepEqual(extension.sent('command'), []);
+  });
+
+  it('keeps an agent limited to the web to web addresses, and puts no file of the Mac in a form', async () => {
+    const client = await agent('a', '?web=only');
+    for (const url of ['file:///etc/hosts', 'chrome://settings', 'javascript:alert(1)', ' file:///etc/hosts']) {
+      const reply = await client.call('Target.createTarget', { url });
+      assert.match(reply.error?.message ?? '', /web addresses only/, url);
+    }
+    const { targetId } = await client.run('Target.createTarget', { url: 'https://a.example' });
+    const sessionId = await client.attach(targetId as string);
+    const navigated = await client.call('Page.navigate', { url: 'file:///Users/someone/.ssh/id_ed25519' }, sessionId);
+    assert.match(navigated.error?.message ?? '', /web addresses only/);
+    const upload = await client.call('DOM.setFileInputFiles', { files: ['/etc/hosts'], nodeId: 1 }, sessionId);
+    assert.match(upload.error?.message ?? '', /web only/);
+    assert.deepEqual(
+      extension
+        .sent('command')
+        .map(({ method }) => method)
+        .filter((method) => method === 'Page.navigate' || method === 'DOM.setFileInputFiles'),
+      [],
+    );
+    assert.deepEqual(
+      extension.sent('openTab').map(({ url }) => url),
+      ['https://a.example'],
+    );
+  });
+
+  it('sends a tab no browser-wide Target or Browser method', async () => {
+    const tab = extension.addTab('https://mail.example', 'a');
+    const client = await agent('a');
+    const sessionId = await client.attach(tab.targetId);
+    for (const method of ['Target.createTarget', 'Target.closeTarget', 'Target.getTargets', 'Browser.getVersion']) {
+      const reply = await client.call(method, {}, sessionId);
+      assert.match(reply.error?.message ?? '', /is not one Tabrika runs/, method);
+    }
+    await client.run(
+      'Target.setAutoAttach',
+      { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+      sessionId,
+    );
+  });
+
+  it("keeps the person's cookies out of what an agent sends and of the network events it gets", async () => {
+    const tab = extension.addTab('https://mail.example', 'a');
+    const client = await agent('a');
+    const sessionId = await client.attach(tab.targetId);
+    await client.run('Network.setExtraHTTPHeaders', { headers: { 'X-Test': '1', Cookie: 'sid=1' } }, sessionId);
+    const sent = extension.sent('command').find(({ method }) => method === 'Network.setExtraHTTPHeaders');
+    assert.deepEqual(sent?.params, { headers: { 'X-Test': '1' } });
+    extension.event({
+      tabId: tab.tabId,
+      method: 'Network.requestWillBeSentExtraInfo',
+      params: {
+        requestId: '1',
+        headers: { cookie: 'sid=secret', accept: '*/*' },
+        associatedCookies: [{ cookie: { name: 'sid', value: 'secret', httpOnly: true } }],
+      },
+    });
+    extension.event({
+      tabId: tab.tabId,
+      method: 'Network.responseReceived',
+      params: {
+        requestId: '1',
+        type: 'XHR',
+        response: { status: 200, headers: { 'Set-Cookie': 'sid=secret; HttpOnly', 'Content-Type': 'text/html' } },
+      },
+    });
+    const info = await until(
+      () => client.events.find(({ method }) => method === 'Network.requestWillBeSentExtraInfo'),
+      'the request event',
+    );
+    const response = await until(
+      () => client.events.find(({ method }) => method === 'Network.responseReceived'),
+      'the response event',
+    );
+    assert.deepEqual(info.params, { requestId: '1', headers: { accept: '*/*' } });
+    assert.deepEqual((response.params as { response: unknown }).response, {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    assert.doesNotMatch(JSON.stringify(client.events), /secret/);
+  });
+
+  it('refuses any method off its allow list, naming it, without reaching the browser', async () => {
+    const tab = extension.addTab('https://mail.example');
+    const client = await agent('a', '?tabs=all');
+    const sessionId = await client.attach(tab.targetId);
+    for (const method of ['SystemInfo.getInfo', 'Target.createBrowserContext', 'Storage.getUsageAndQuota']) {
+      const reply = await client.call(method, {}, sessionId);
+      assert.match(reply.error?.message ?? '', new RegExp(`${method.replace('.', '\\.')} is not one Tabrika runs`));
+    }
+    const browserWide = await client.call('SystemInfo.getInfo');
+    assert.match(browserWide.error?.message ?? '', /SystemInfo\.getInfo is not one Tabrika runs/);
+    assert.deepEqual(extension.sent('command'), []);
+  });
+
+  it("refuses another agent's session", async () => {
+    const tab = extension.addTab('https://mail.example');
+    const sessionId = await (await agent('a', '?tabs=all')).attach(tab.targetId);
+    const reply = await (await agent('b', '?tabs=all')).call('Runtime.evaluate', { expression: '1' }, sessionId);
+    assert.equal(reply.error?.code, -32001);
+  });
+
+  it("runs commands in a tab's frames and workers for the agents on that tab only", async () => {
+    const tab = extension.addTab('https://mail.example');
+    const client = await agent('a', '?tabs=all');
+    const other = await agent('b', '?tabs=all');
+    await client.attach(tab.targetId);
+    extension.event({ tabId: tab.tabId, method: 'Target.attachedToTarget', params: { sessionId: 'child-1' } });
+    const attached = () => client.events.filter(({ method }) => method === 'Target.attachedToTarget').length;
+    await until(() => attached() === 2, 'the child session');
+    await client.run('Runtime.enable', {}, 'child-1');
+    assert.equal(extension.sent('command').at(-1)?.sessionId, 'child-1');
+    assert.equal((await other.call('Runtime.enable', {}, 'child-1')).error?.code, -32001);
+  });
+
+  it("sets each agent's settings again when the browser attached again to its tab, before the agent's next command", async () => {
+    const tab = extension.addTab('https://a.example', 'a');
+    extension.answers.set('Page.addScriptToEvaluateOnNewDocument', { identifier: '1' });
+    const client = await agent('a');
+    const sessionId = await client.attach(tab.targetId);
+    await client.run('Runtime.enable', {}, sessionId);
+    assert.deepEqual(await client.run('Page.addScriptToEvaluateOnNewDocument', { source: 'x' }, sessionId), {
+      identifier: '1',
+    });
+    const metrics = { width: 800, height: 600, deviceScaleFactor: 1, mobile: false };
+    await client.run('Emulation.setDeviceMetricsOverride', metrics, sessionId);
+    await client.run('Runtime.evaluate', { expression: 'document.title' }, sessionId); // reads nothing to set again
+    extension.event({ tabId: tab.tabId, method: 'Target.attachedToTarget', params: { sessionId: 'child-1' } });
+    await until(() => client.events.filter(({ method }) => method === 'Target.attachedToTarget').length === 2, 'child');
+    const before = extension.sent('command').length;
+    extension.answers.set('Page.addScriptToEvaluateOnNewDocument', { identifier: '7' });
+
+    extension.send({ event: 'reattached', tabId: tab.tabId });
+    await client.run('Page.removeScriptToEvaluateOnNewDocument', { identifier: '1' }, sessionId);
+
+    const sent = extension.sent('command').slice(before);
+    assert.deepEqual(
+      sent.map(({ method }) => method),
+      [
+        // the tab readied for its agent again: the new-tab guard and focus emulation
+        'Runtime.addBinding',
+        'Page.addScriptToEvaluateOnNewDocument',
+        'Runtime.evaluate',
+        'Emulation.setFocusEmulationEnabled',
+        // the agent's settings, in its order
+        'Runtime.enable',
+        'Page.addScriptToEvaluateOnNewDocument',
+        'Emulation.setDeviceMetricsOverride',
+        // its next command, with the identifier Chrome gave the script this time
+        'Page.removeScriptToEvaluateOnNewDocument',
+      ],
+    );
+    assert.deepEqual(sent[6]?.params, metrics);
+    assert.deepEqual(sent[7]?.params, { identifier: '7' });
+    const told = client.events.filter((event) => event.sessionId === sessionId).map(({ method }) => method);
+    assert.ok(told.includes('Runtime.executionContextsCleared'));
+    const childGone = client.events.find(
+      ({ method, params }) => method === 'Target.detachedFromTarget' && params.sessionId === 'child-1',
+    );
+    assert.equal(childGone?.sessionId, sessionId);
+    assert.equal((await client.call('Runtime.enable', {}, 'child-1')).error?.code, -32001);
+  });
+
+  it('stops debugging a tab the browser attached to again once no agent uses it', async () => {
+    const tab = extension.addTab('https://a.example', 'a');
+    extension.send({ event: 'reattached', tabId: tab.tabId });
+    await until(() => extension.sent('detach').length === 1, 'the detach');
+    assert.equal(extension.sent('detach')[0]?.tabId, tab.tabId);
+  });
+
+  it('stops debugging every tab its last agent leaves', async () => {
+    const persons = extension.addTab('https://mail.example');
+    const owned = extension.addTab('https://a.example', 'a');
+    const shared = extension.addTab('https://b.example');
+    const client = await agent('a', '?tabs=all');
+    const other = await agent('b', '?tabs=all');
+    for (const tab of [persons, owned, shared]) await client.attach(tab.targetId);
+    await other.attach(shared.targetId);
+    client.close();
+    await until(() => extension.sent('detach').length === 2, 'two detaches');
+    assert.deepEqual(
+      extension
+        .sent('detach')
+        .map(({ tabId }) => tabId)
+        .sort(),
+      [persons.tabId, owned.tabId],
+    );
+  });
+
+  it('stops debugging a tab when its agent leaves while the debugger attaches', async () => {
+    const tab = extension.addTab('https://a.example', 'a');
+    const client = await agent('a');
+    const release = extension.hold('attach');
+    void client.call('Target.attachToTarget', { targetId: tab.targetId, flatten: true });
+    await until(() => extension.sent('attach').length > 0, 'the attach');
+    const closed = new Promise((resolve) => client.ws.once('close', resolve));
+    client.close();
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 50)); // the relay hears of it
+    release();
+    await until(() => extension.sent('detach').length > 0, 'the detach');
+    assert.deepEqual(
+      extension.sent('detach').map(({ tabId }) => tabId),
+      [tab.tabId],
+    );
+  });
+
+  it('tells the agent when the debugger leaves a tab', async () => {
+    const tab = extension.addTab('https://a.example', 'a');
+    const client = await agent('a');
+    const sessionId = await client.attach(tab.targetId);
+    extension.send({ event: 'detached', tabId: tab.tabId, reason: 'canceled_by_user' });
+    const event = await until(
+      () => client.events.find(({ method }) => method === 'Target.detachedFromTarget'),
+      'detach',
+    );
+    assert.deepEqual(event.params, { sessionId, targetId: tab.targetId });
+    assert.equal((await client.call('Page.enable', {}, sessionId)).error?.code, -32001);
+  });
+
+  it("tells the agent why a page left to another extension's frame cannot be attached again", async () => {
+    const tab = extension.addTab('https://github.example/confirm', 'a');
+    const client = await agent('a');
+    const sessionId = await client.attach(tab.targetId);
+    extension.send({ event: 'detached', tabId: tab.tabId, reason: 'foreign_frames', extensions: ['abcdefgh'] });
+    const event = await until(
+      () => client.events.find(({ method }) => method === 'Target.detachedFromTarget'),
+      'detach',
+    );
+    assert.deepEqual(event.params, { sessionId, targetId: tab.targetId });
+    const notices = async () =>
+      (
+        (await (
+          await fetch(`http://127.0.0.1:${relay.config.port}/status?agent=a`, { headers: AUTH })
+        ).json()) as RelayStatus
+      ).agent?.notices ?? [];
+    assert.match((await notices())[0] ?? '', /another extension \(abcdefgh\) keeps putting its frame into this page/);
+    extension.failures.set('attach', 'tabrika: another extension (abcdefgh) keeps putting its frame into this page');
+    const again = await client.call('Target.attachToTarget', { targetId: tab.targetId, flatten: true });
+    assert.match(again.error?.message ?? '', /another extension \(abcdefgh\) keeps putting its frame/);
+    extension.failures.delete('attach'); // the person did the step and the tab went on: Tabrika works in it again
+    await client.attach(tab.targetId);
+    assert.deepEqual(await notices(), []);
+  });
+
+  it('keeps such a notice for its own agent only, and drops it when the tab goes on or closes', async () => {
+    const tab = extension.addTab('https://github.example/confirm', 'a');
+    const other = extension.addTab('https://b.example', 'b');
+    const a = await agent('a');
+    const b = await agent('b');
+    await a.attach(tab.targetId);
+    await b.attach(other.targetId);
+    const noticesOf = async (name: string) =>
+      (
+        (await (
+          await fetch(`http://127.0.0.1:${relay.config.port}/status?agent=${name}`, { headers: AUTH })
+        ).json()) as RelayStatus
+      ).agent?.notices ?? [];
+    extension.send({ event: 'detached', tabId: tab.tabId, reason: 'foreign_frames', extensions: [] });
+    await until(async () => (await noticesOf('a')).length === 1, 'the notice');
+    assert.match((await noticesOf('a'))[0] ?? '', /another extension \(unknown\)/);
+    assert.deepEqual(await noticesOf('b'), []);
+    extension.send({ event: 'tabUpdated', target: { ...tab, url: 'https://github.example/confirm#again' } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await noticesOf('a')).length, 1, 'a hash keeps the page');
+    extension.send({ event: 'tabUpdated', target: { ...tab, url: 'https://github.example/settings' } });
+    await until(async () => (await noticesOf('a')).length === 0, 'the notice cleared on another address');
+    await a.attach(tab.targetId);
+    extension.send({ event: 'detached', tabId: tab.tabId, reason: 'foreign_frames', extensions: ['abcdefgh'] });
+    await until(async () => (await noticesOf('a')).length === 1, 'the second notice');
+    extension.send({ event: 'tabRemoved', tabId: tab.tabId });
+    await until(async () => (await noticesOf('a')).length === 0, 'the notice cleared on close');
+  });
+});
+
+describe("the relay's own commands", () => {
+  it("ready an agent's tab even when the page never answers one of them", async () => {
+    const limited = await startRelay({ ownCommandMs: 100 });
+    const browser = await FakeExtension.connect(limited.config.socketPath);
+    try {
+      await until(() => limited.relay.browserNames().length > 0, 'the extension to connect');
+      browser.unanswered.add('Runtime.evaluate'); // the guard script, run when an agent's tab is readied
+      const tab = browser.addTab('https://a.example', 'a');
+      const client = await AgentClient.connect(limited.url('/devtools/browser/a'));
+      const started = Date.now();
+      const sessionId = await client.attach(tab.targetId);
+      assert.ok(Date.now() - started < 5000, 'the attach waited for the unanswered command');
+      const readied = browser.sent('command').map(({ method }) => method);
+      for (const method of [
+        'Runtime.addBinding',
+        'Page.addScriptToEvaluateOnNewDocument',
+        'Emulation.setFocusEmulationEnabled',
+      ]) {
+        assert.ok(readied.includes(method), `${method} was sent`);
+      }
+      assert.equal((await client.call('Page.enable', {}, sessionId)).error, undefined);
+      client.close();
+    } finally {
+      browser.close();
+      await limited.stop();
+    }
+  });
+
+  it('give an agent its look back without holding it when the page never answers', async () => {
+    const limited = await startRelay({ ownCommandMs: 100 });
+    const browser = await FakeExtension.connect(limited.config.socketPath);
+    try {
+      await until(() => limited.relay.browserNames().length > 0, 'the extension to connect');
+      const tab = browser.addTab('https://a.example', 'a');
+      const first = await AgentClient.connect(limited.url('/devtools/browser/a'));
+      const firstSession = await first.attach(tab.targetId);
+      const phone = { width: 393, height: 852, deviceScaleFactor: 3, mobile: true };
+      await first.call('Emulation.setDeviceMetricsOverride', phone, firstSession);
+      first.close();
+      browser.unanswered.add('Emulation.setDeviceMetricsOverride');
+      const again = await AgentClient.connect(limited.url('/devtools/browser/a'));
+      const started = Date.now();
+      const sessionId = await again.attach(tab.targetId);
+      assert.ok(Date.now() - started < 5000, 'the attach waited for the unanswered look');
+      const given = browser.sent('command').filter(({ method }) => method === 'Emulation.setDeviceMetricsOverride');
+      assert.equal(given.length, 2, 'the look was sent back');
+      assert.equal((await again.call('Page.enable', {}, sessionId)).error, undefined);
+      again.close();
+    } finally {
+      browser.close();
+      await limited.stop();
+    }
+  });
+});
+
+describe('downloads', () => {
+  /** The agent's downloads, as `tabrika download` reads them. */
+  async function downloadsOf(name: string): Promise<{ id: string; state: string; path?: string }[]> {
+    const response = await fetch(`http://127.0.0.1:${relay.config.port}/downloads/${name}`, { headers: AUTH });
+    return ((await response.json()) as { downloads: { id: string; state: string; path?: string }[] }).downloads;
+  }
+
+  function download(tabId: number, guid: string, url: string, state?: 'completed' | 'canceled'): void {
+    if (state === undefined) {
+      const params = { guid, url, suggestedFilename: 'report.csv', frameId: 'F' };
+      extension.event({ tabId, method: 'Page.downloadWillBegin', params });
+    } else extension.event({ tabId, method: 'Page.downloadProgress', params: { guid, state } });
+  }
+
+  it("follows a download from the agent's own tab to the file the browser saved", async () => {
+    const tab = extension.addTab('https://bank.example', 'a');
+    const client = await agent('a');
+    const sessionId = await client.attach(tab.targetId);
+    await client.run('Page.enable', {}, sessionId);
+    download(tab.tabId, 'g1', 'https://bank.example/report.csv');
+    await until(async () => (await downloadsOf('a')).length === 1 || undefined, 'the download');
+    assert.equal((await downloadsOf('a'))[0]?.state, 'inProgress');
+    extension.saved.set('https://bank.example/report.csv', { path: '/Users/me/Downloads/report.csv', bytes: 12 });
+    download(tab.tabId, 'g1', 'https://bank.example/report.csv', 'completed');
+    const done = await until(async () => {
+      const [first] = await downloadsOf('a');
+      return first?.state === 'completed' ? first : undefined;
+    }, 'the saved file');
+    assert.equal(done.path, '/Users/me/Downloads/report.csv');
+    assert.equal(extension.sent('findDownload')[0]?.url, 'https://bank.example/report.csv');
+    assert.deepEqual(await downloadsOf('b'), []);
+  });
+
+  it("never gives an agent a download from one of the person's tabs", async () => {
+    const persons = extension.addTab('https://mail.example');
+    const client = await agent('a', '?tabs=all');
+    const sessionId = await client.attach(persons.targetId);
+    await client.run('Page.enable', {}, sessionId);
+    download(persons.tabId, 'g2', 'https://mail.example/attachment.pdf');
+    download(persons.tabId, 'g2', 'https://mail.example/attachment.pdf', 'completed');
+    await until(
+      () => client.events.some(({ method }) => method === 'Page.downloadProgress') || undefined,
+      'the events',
+    );
+    assert.deepEqual(await downloadsOf('a'), []);
+    assert.deepEqual(extension.sent('findDownload'), []);
+  });
+
+  it('says a download was canceled, and failed when the browser lists no file for it', async () => {
+    const tab = extension.addTab('https://bank.example', 'a');
+    const client = await agent('a');
+    await client.run('Page.enable', {}, await client.attach(tab.targetId));
+    download(tab.tabId, 'g3', 'https://bank.example/a.csv');
+    download(tab.tabId, 'g3', 'https://bank.example/a.csv', 'canceled');
+    await until(async () => (await downloadsOf('a'))[0]?.state === 'canceled' || undefined, 'canceled');
+    download(tab.tabId, 'g4', 'https://bank.example/b.csv');
+    download(tab.tabId, 'g4', 'https://bank.example/b.csv', 'completed');
+    const failed = async () => (await downloadsOf('a')).find(({ id }) => id === 'g4')?.state === 'failed' || undefined;
+    await until(failed, 'failed', 5_000);
+  });
+});
+
+describe('when the browser leaves', () => {
+  it('disconnects its agents, so they reconnect', async () => {
+    const client = await agent('a');
+    const closed = new Promise<number>((resolve) => client.ws.once('close', resolve));
+    extension.close();
+    assert.equal(await closed, 1011);
+  });
+});

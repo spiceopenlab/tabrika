@@ -1,0 +1,59 @@
+# QA with tabrika: phone, tablet and desktop, in background tabs
+
+A QA pass checks a screen the way its users see it, in the person's signed-in browser, without taking their screen.
+
+## One agent per format
+
+A format is set on a tab, and mixing them goes wrong: a `set viewport` after a `set device` keeps the phone's user
+agent but drops its touch and pixel ratio. So give each format its own agent, and run them side by side:
+
+```bash
+TABRIKA_AGENT=qa-desktop tabrika open <url>
+TABRIKA_AGENT=qa-desktop tabrika set viewport 1440 900
+
+TABRIKA_AGENT=qa-phone tabrika open <url>          # open first: a device set before the first page is lost
+TABRIKA_AGENT=qa-phone tabrika set device "iPhone 16"
+TABRIKA_AGENT=qa-phone tabrika reload              # touch and the phone's layout take effect on the next load
+```
+
+The format stays with the agent's tab: after a lost connection or a restart, it comes back by itself.
+
+Devices: `iPhone 15`, `iPhone 16`, `iPhone 16 Pro`, `iPhone 17`, `iPad`, `iPad Pro`, `Pixel 9`, `Galaxy S25`. Any other
+size: `set viewport <w> <h> [scale]`. Check the format took:
+
+```bash
+tabrika eval 'JSON.stringify({w: innerWidth, h: innerHeight, dpr: devicePixelRatio, touch: "ontouchstart" in window, mobile: /Mobile/.test(navigator.userAgent)})'
+```
+
+Colour scheme: `set media dark` or `set media light`; reduced motion: `set media light reduced-motion`.
+
+## A pass over one screen
+
+1. `open` the screen; `wait` for its main element (`wait @e3` or `wait --text "<heading>"`), not a fixed time and not
+   `wait --load networkidle` (an app with a live stream never goes idle).
+2. `errors --clear`, `console --clear`, `network har start`.
+3. Walk its states: the empty state, a list, a detail, a search with and without results, a dialog opened and
+   cancelled (Escape or its Cancel), an error you can cause without saving anything.
+4. In each state: `snapshot -i` for what can be done, `screenshot <path>` for how it looks, `get count <css>` for how
+   many rows or cards.
+5. `errors` and `console` (count errors and warnings), `network har stop <path>.har` (count responses by status; a 5xx
+   or 4xx on the screen's own calls is a finding).
+6. The same steps in the other formats' agents.
+
+Report each finding with the screen, the format, how to reproduce it and the evidence (a screenshot path, a status
+code, a console line), never a person's data. `tabrika done` for each agent at the end.
+
+## On a real app (lessons from a full staging round)
+
+- Read-only means read-only: opening a thread can mark it read, a bell can mark notifications seen. Say which screens
+  write on open, and skip what writes.
+- A HAR and a screenshot of a record screen hold real data: count from them, then delete them.
+- A click refused as `covered by <::after>`: the element's own decoration; click it by CSS selector.
+- `fill <css> ""` may leave the field as it was: clear it with `press Backspace`.
+- A keyboard shortcut (Cmd+K) may need the page focused first: click the page's body, then press it again.
+
+## Screenshots that show the layout
+
+- `screenshot --full <path>` for the whole page, `screenshot @e3 <path>` for one element.
+- A screenshot is taken at the format's size and pixel ratio (an iPhone 16 is 393 × 852 at 3×).
+- Background tabs render normally: there is no need to bring a tab forward, and tabrika will not.

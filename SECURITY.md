@@ -1,0 +1,61 @@
+# Security
+
+Tabrika lets agents drive a browser you are signed in to, so a flaw in it can reach your accounts. Please report one
+privately: open a draft advisory under the repository's **Security** tab, **Report a vulnerability**. Do not open a
+public issue for it.
+
+## What Tabrika promises
+
+- **Only this Mac.** The relay listens on 127.0.0.1 and answers only a client that holds the token in
+  `~/.tabrika/token` (readable by you alone). The extension talks to the relay only through Chrome's native messaging,
+  which starts the host that setup registered for the extension's own id.
+- **Your tabs stay yours, by default.** The `tabrika` command and the MCP server give each agent only the tabs it
+  opened, unless you start it with `TABRIKA_TABS=all`; it never brings the browser to the front, moves or closes your
+  windows, or changes where files are saved.
+- **A short list of browser commands.** The relay runs only the Chrome DevTools Protocol methods its agents need
+  (`src/relay/policy.ts`) and refuses every other by name. Methods that read or change your cookies, site data,
+  permissions or certificate checks are always refused, cookie headers are taken out of the network events and
+  headers an agent sees or sets, and an agent's name is never one an object already answers to.
+- **MCP agents stay on the web.** The MCP server's agents open web addresses only (never `file:`), put no file of the
+  Mac in a form, run only page actions and reads with the flags each command needs, and never your tabs, whatever
+  your environment says. The relay holds them to the first two as well.
+- **Signed updates only.** An installed copy updates itself only to a release tag that is that version's own tag
+  object, signed with an SSH key in the `release-signers.txt` the installed copy already holds (checked by
+  `git verify-tag`, with no other kind of signature accepted), naming a commit on `main` that comes after its own and
+  declares that version. A merge to `main` reaches no installed copy until its release is signed.
+
+## What it does not promise
+
+**The token is the boundary, not the agent's name.** Any program that can read `~/.tabrika/token` can connect under
+any agent name, ask for all your tabs, and run JavaScript in any tab it sees, and so read what that page shows.
+Keeping agents apart and away from your tabs is what the `tabrika` command and the MCP server do for agents that use
+them, not a wall against a program that holds the token. Give it only to agents you trust with the sites open in your
+browser. The command filter guards against a confused or misled agent; it is not a sandbox.
+
+**A command-line agent reaches what you reach.** Through the `tabrika` command an agent may open local `file:` pages
+(the extension's "Allow access to file URLs") and upload any file you can read: an agent with a shell on your Mac can
+read those files anyway. Use the MCP server for an agent that should reach only the web.
+
+**The extension's id is public.** Its key is in `extension/manifest.json`, so an unpacked extension you load yourself
+could take its id and reach the relay's host; load only the Tabrika folder you cloned.
+
+**A first install trusts GitHub.** `git clone` over HTTPS takes `main` as GitHub serves it, with its
+`release-signers.txt`; from then on only signed releases. Compare the key in that file with this fingerprint:
+
+    SHA256:ZNjPuOFGUH+evwOVmjkzwivhANm1vgQtvS8B6fBdo0Y tabrika-release (ED25519)
+
+(`ssh-keygen -lf <(cut -d' ' -f3,4 ~/.tabrika/release-signers.txt)` prints it.)
+
+**The signing key guards against a tag or a branch pushed outside `main`'s review, not against a maintainer who can
+merge to `main`**: the release job that holds the key runs the code on `main`. The repository keeps `main` and the
+release tags protected (pull requests with the `check` status, no force-push, no deletion, tags `v*` never moved or
+deleted), and the key in an environment only `main` may use.
+
+## Changing the release key
+
+1. Make a new key and add its line to `release-signers.txt`, next to the old one, in a pull request.
+2. Release it, signed with the old key: each installed copy takes it, and its setup writes the file with both keys.
+3. Give the release environment the new key, then remove the old line in the next release, signed with the new key.
+
+An installed copy that missed step 2 cannot take a release signed only with the new key: it keeps its version until
+someone runs `git pull && pnpm run setup` in its folder.

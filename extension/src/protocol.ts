@@ -1,0 +1,78 @@
+// The protocol between the Tabrika relay and this extension. Chrome starts the Tabrika host (native messaging), which
+// pipes the messages to the relay's socket: only this extension can start the host, and no network port is involved.
+// Every message is JSON. The relay sends requests and the extension answers each one by its id. The extension also
+// sends events: what Chrome DevTools Protocol says about the tabs it debugs, and tabs that open or close.
+
+/** A tab, as the relay sees it. */
+export interface Target {
+  /** The Chrome DevTools Protocol id of the tab. */
+  targetId: string;
+  tabId: number;
+  url: string;
+  title: string;
+  /** The agent that owns the tab: the tab is in that agent's tab group. Absent for the person's own tabs. */
+  agent?: string;
+}
+
+/** A Chrome DevTools Protocol command for a tab, or for a frame or worker in it (`sessionId`). */
+export interface Command {
+  tabId: number;
+  sessionId?: string;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+/** What each request does, and what the extension answers. */
+export interface Operations {
+  /** Every tab the debugger can attach to. */
+  listTargets: { request: Record<string, never>; result: Target[] };
+  /** Opens a background tab in the agent's tab group. */
+  openTab: { request: { agent: string; url: string }; result: Target };
+  closeTab: { request: { tabId: number }; result: null };
+  /** Attaches the debugger to a tab. Idempotent. */
+  attach: { request: { tabId: number }; result: Target };
+  detach: { request: { tabId: number }; result: null };
+  command: { request: Command; result: unknown };
+  /** The file a finished download of `url` that started after `startedAfter` (ms since the epoch) was saved to. */
+  findDownload: { request: { url: string; startedAfter: number }; result: SavedFile | null };
+  /** Reloads the extension from its folder, which holds `version` (`<version>+<build>` from 0.3.0) built as `build`:
+   * true when it reloads, false while a tab is debugged or once it reloaded for that version already, and `'stale'` when
+   * it reloaded for it and still runs another build (the browser kept its old code: only the person's Reload click
+   * helps). An extension older than 0.2.0 answers nothing useful. */
+  reload: { request: { version: string; build?: string }; result: boolean | 'stale' };
+}
+
+/** A downloaded file: its absolute path and its size in bytes. */
+export interface SavedFile {
+  path: string;
+  bytes: number;
+}
+
+export type Operation = keyof Operations;
+
+export type Request = { [O in Operation]: { id: number; op: O } & Operations[O]['request'] }[Operation];
+
+export type Reply = { id: number; result: unknown } | { id: number; error: string };
+
+export type Event =
+  /** The first message: which browser this is, and the extension's version (none before 0.2.0). */
+  /** `profile`: the account the browser profile is signed in to, else a short name of its own: two profiles of one
+   * browser are two browsers to the relay. */
+  /** `build`: the fingerprint of the code it runs (src/version/build.ts), none before 0.3.0. */
+  | { event: 'hello'; browser: string; userAgent: string; version?: string; profile?: string; build?: string }
+  | ({ event: 'cdp' } & Command)
+  /** The debugger left a tab: the tab closed, went to a page it cannot debug, the person clicked Cancel on the browser's
+   * "started debugging this browser" bar (`reason: 'canceled_by_user'`), or another extension kept putting its frame in
+   * the page (`reason: 'foreign_frames'`, `extensions` naming them): that page is left to them and the person until the
+   * tab holds another page. */
+  | { event: 'detached'; tabId: number; reason: string; extensions?: string[] }
+  /** The browser ended the debugging of an agent's tab that lives on, because a page in it took in another extension's
+   * frame (Chrome lets no extension debug a page that holds another extension's frame). The extension took such frames
+   * out and attached again: the new debugger session has none of the agents' settings. */
+  | { event: 'reattached'; tabId: number }
+  | { event: 'tabCreated'; target: Target }
+  /** A tab went to another page, got a new title, or moved in or out of an agent's group. */
+  | { event: 'tabUpdated'; target: Target }
+  | { event: 'tabRemoved'; tabId: number };
+
+export type ExtensionMessage = Reply | Event;

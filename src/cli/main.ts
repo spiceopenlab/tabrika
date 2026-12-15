@@ -1,0 +1,486 @@
+#!/usr/bin/env node
+// tabrika: agent-browser in the person's own browser, through the Tabrika relay. Each caller is an agent with its own
+// agent-browser session and its own background tabs, grouped under its name.
+import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Download } from '../relay/browser.ts';
+import { type Config, loadConfig, proofOf } from '../relay/config.ts';
+import type { RelayStatus } from '../relay/relay.ts';
+import { reloadAsk } from '../relay/reload-ask.ts';
+import { due } from '../update/update.ts';
+import { VERSION } from '../version/version.ts';
+import { agentName } from './agent-name.ts';
+import { INSTALLABLE, isInstalled, openExtensionsPage, setup } from './install.ts';
+import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
+
+const USAGE = `tabrika: drive your own browser (your sign-ins) in background tabs, with agent-browser.
+
+  tabrika <agent-browser command> [args]   e.g. tabrika open https://mail.google.com; tabrika snapshot -i
+  tabrika download <selector> <path>       click what starts a download and copy the file to the path
+  tabrika downloads                        the downloads your tabs started, and where each file is
+  tabrika status                           the relay, the browsers connected, and your agent name
+  tabrika version                          the versions of this code, the relay and each browser's extension
+  tabrika install [chrome|brave|edge] [--profile <folder>]
+                                           set Tabrika up on this Mac and in a browser (chrome by default), or in
+                                           another profile of it (its folder, e.g. "Profile 1", from chrome://version)
+  tabrika update                           bring Tabrika to the newest version now (it also does so by itself)
+  tabrika mcp [add claude|codex]           serve the same tools over MCP, or add that server to Claude Code or Codex
+  tabrika done                             close your tabs and end your browser session
+  tabrika name                             your agent name
+
+An agent sees only the tabs it opened. TABRIKA_TABS=all lets it see and use the person's open tabs too.
+TABRIKA_AGENT names the agent (give each parallel subagent its own). TABRIKA_BROWSER picks the browser when several
+are connected, by any part of its name: chrome, brave, edge, or a profile's account (e.g. gmail). An agent stays in the
+browser it started in until \`tabrika done\`. TABRIKA_PACE=polite spaces its page loads of one site (3 s apart, shared
+by every agent); every agent leaves a site alone for a while when it answers "too many requests".`;
+
+const RELAY_JOB = 'dev.tabrika.relay';
+/** How long a click has to start a download, and the download to finish. */
+const DOWNLOAD_START_MS = 15_000;
+const DOWNLOAD_FINISH_MS = 10 * 60_000;
+const DOWNLOAD_POLL_MS = 250;
+
+class RelayClient {
+  private readonly config: Config;
+  private readonly base: string;
+
+  /** Whose status to ask for, and the browser it asked for: the relay then says whether that agent's browser is here. */
+  private readonly forAgent: string;
+
+  constructor(config: Config, agent?: string, browser?: string) {
+    this.config = config;
+    this.base = `http://127.0.0.1:${config.port}`;
+    const query = new URLSearchParams();
+    if (agent !== undefined) query.set('agent', agent);
+    if (browser !== undefined) query.set('browser', browser);
+    this.forAgent = query.size > 0 ? `?${query}` : '';
+  }
+
+  get headers(): Record<string, string> {
+    return { authorization: `Bearer ${this.config.token}` };
+  }
+
+  cdpUrl(agent: string, browser: string | undefined, allTabs: boolean, polite: boolean, webOnly = false): string {
+    const query = new URLSearchParams();
+    if (browser) query.set('browser', browser);
+    if (allTabs) query.set('tabs', 'all');
+    if (polite) query.set('pace', 'polite');
+    if (webOnly) query.set('web', 'only');
+    const search = query.size > 0 ? `?${query}` : '';
+    return `ws://127.0.0.1:${this.config.port}/devtools/browser/${agent}${search}`;
+  }
+
+  /** The relay's version and the browsers connected, or undefined when the relay does not answer. */
+  async status(): Promise<RelayStatus | undefined> {
+    try {
+      if (!(await this.isRelay())) {
+        return fail(4, `tabrika: another program answers on port ${this.config.port}; it is not sent the token.`);
+      }
+      const response = await fetch(`${this.base}/status${this.forAgent}`, {
+        headers: this.headers,
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) return undefined;
+      const body = (await response.json()) as RelayStatus | { browsers: string[] };
+      // A relay older than 0.2.0 names the browsers alone.
+      if (!('relay' in body)) return { relay: '', browsers: body.browsers.map((name) => ({ name, version: '' })) };
+      return body;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The relay's status, after starting the relay if it is not running. */
+  async start(): Promise<RelayStatus> {
+    return (
+      (await this.ensure()) ?? fail(4, 'tabrika: the relay is not running. Run `pnpm run setup` in the tabrika folder.')
+    );
+  }
+
+  /** The relay's status once the agent's browser is connected to it, waiting through the reconnect tries (a relay or
+   * an extension that just restarted connects again within seconds); undefined if it did not come. */
+  async withBrowser(): Promise<RelayStatus | undefined> {
+    let status = await this.ensure();
+    for (const wait of RECONNECT_WAITS_MS) {
+      if (status?.agent?.several !== undefined || hasBrowser(status)) return status;
+      await sleep(wait);
+      status = await this.ensure();
+    }
+    return hasBrowser(status) ? status : undefined;
+  }
+
+  /** The relay's status, after asking launchd to start it if it does not answer; undefined if it still does not. */
+  async ensure(): Promise<RelayStatus | undefined> {
+    let status = await this.status();
+    if (status) return status;
+    spawnSync('launchctl', ['kickstart', `gui/${process.getuid?.()}/${RELAY_JOB}`]);
+    for (let tries = 0; tries < 20 && !status; tries++) {
+      await sleep(250);
+      status = await this.status();
+    }
+    return status;
+  }
+
+  async done(agent: string): Promise<number> {
+    try {
+      const response = await fetch(`${this.base}/done/${agent}`, {
+        method: 'POST',
+        headers: this.headers,
+        signal: AbortSignal.timeout(10_000),
+      });
+      return ((await response.json()) as { closed?: number }).closed ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** The downloads the agent's own tabs started, oldest first. */
+  async downloads(agent: string): Promise<Download[]> {
+    const response = await fetch(`${this.base}/downloads/${agent}`, {
+      headers: this.headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return fail(4, `tabrika: the relay did not list your downloads (${response.status}).`);
+    return ((await response.json()) as { downloads: Download[] }).downloads;
+  }
+
+  /** The program on the port proves it holds the token, before the token is sent to it. Throws when nothing answers. */
+  private async isRelay(): Promise<boolean> {
+    const nonce = randomBytes(16).toString('hex');
+    const response = await fetch(`${this.base}/proof/${nonce}`, { signal: AbortSignal.timeout(2000) });
+    const { proof } = (await response.json().catch(() => ({}))) as { proof?: unknown };
+    return response.ok && proof === proofOf(this.config.token, nonce);
+  }
+}
+
+class AgentBrowser {
+  private readonly agent: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly cdpUrl: string;
+
+  constructor(agent: string, cdpUrl: string, headers: Record<string, string>) {
+    this.agent = agent;
+    this.cdpUrl = cdpUrl;
+    // The token goes in a header, through the environment: never in a URL or on a command line.
+    this.env = { ...process.env, AGENT_BROWSER_CDP_HEADERS: JSON.stringify(headers) };
+  }
+
+  run(args: string[]): { status: number; stdout: string; stderr: string } {
+    const result = spawnSync('agent-browser', ['--session', this.agent, '--cdp', this.cdpUrl, ...args], {
+      encoding: 'utf8',
+      env: this.env,
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    if (result.error) return fail(5, `tabrika: cannot run agent-browser: ${result.error.message}`);
+    return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+  }
+
+  isRunning(): boolean {
+    const { stdout } = spawnSync('agent-browser', ['session', 'list'], { encoding: 'utf8' });
+    return (stdout ?? '').split('\n').some((line) => line.trim() === this.agent);
+  }
+
+  /** A background tab is throttled by the browser: keep the agent's tab running at full speed. */
+  begin(): void {
+    this.run(['tab', 'keep', 'live']);
+  }
+
+  end(): void {
+    spawnSync('agent-browser', ['--session', this.agent, 'close'], { encoding: 'utf8' });
+  }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+/** Whether the agent's browser is connected (a relay older than 0.2.0 says only whether any is). */
+function hasBrowser(status: RelayStatus | undefined): status is RelayStatus {
+  if (status === undefined) return false;
+  return status.agent === undefined ? status.browsers.length > 0 : status.agent.browser !== null;
+}
+
+/** Which relay and which connection of the agent's browser its connection was made on: it changes when either
+ * restarts, and not when another browser does. */
+function connectionOf({ started, agent }: RelayStatus): string {
+  return `${started ?? ''} ${agent?.browser ?? ''} ${agent?.since ?? ''}`;
+}
+
+/** The MCP clients `tabrika mcp add` knows, and how each adds a local server. */
+const MCP_CLIENTS: Record<string, (name: string, command: string[]) => string[]> = {
+  claude: (name, command) => ['mcp', 'add', '--scope', 'user', name, '--', ...command],
+  codex: (name, command) => ['mcp', 'add', name, '--', ...command],
+};
+
+/** `tabrika mcp` serves the same tools over MCP (stdio, on this Mac only); `tabrika mcp add claude|codex` adds it to
+ * that tool for this user. The command names this Node and this folder, so it needs nothing on PATH. */
+function mcp(args: string[]): number {
+  const server = fileURLToPath(new URL('../mcp/main.ts', import.meta.url));
+  const command = [process.execPath, server];
+  if (args[0] !== 'add') return spawnSync(command[0] ?? 'node', command.slice(1), { stdio: 'inherit' }).status ?? 1;
+  const client = (args[1] ?? '').toLowerCase();
+  const add = Object.hasOwn(MCP_CLIENTS, client) ? MCP_CLIENTS[client] : undefined;
+  if (add === undefined) {
+    return fail(2, `tabrika: say which tool to add the MCP server to: ${Object.keys(MCP_CLIENTS).join(' or ')}.`);
+  }
+  const result = spawnSync(client, add('tabrika', command), { stdio: 'inherit' });
+  if (result.error) {
+    console.error(`tabrika: ${client} is not on PATH. Add this local MCP server by hand: ${command.join(' ')}`);
+    return 5;
+  }
+  return result.status ?? 1;
+}
+
+function fail(code: number, message: string): never {
+  console.error(message);
+  process.exit(code);
+}
+
+/** Clicks what starts a download in the agent's tab, waits for the browser to save the file, and copies it to the path
+ * (a folder, or a path ending in `/`, keeps the file's name). The browser's own copy stays in the person's downloads, like any download. */
+async function download(relay: RelayClient, browser: AgentBrowser, agent: string, args: string[]): Promise<number> {
+  const [selector, path] = args;
+  if (selector === undefined || path === undefined || args.length !== 2) {
+    return fail(2, 'usage: tabrika download <selector> <path>');
+  }
+  const before = new Set((await relay.downloads(agent)).map(({ id }) => id));
+  const click = browser.run(['click', selector]);
+  if (click.status !== 0) {
+    process.stderr.write(click.stdout + click.stderr);
+    return click.status;
+  }
+  const started = Date.now();
+  let found: Download | undefined;
+  for (;;) {
+    found = (await relay.downloads(agent)).find(({ id }) => !before.has(id));
+    if (found !== undefined && found.state !== 'inProgress') break;
+    const waited = Date.now() - started;
+    if (found === undefined && waited > DOWNLOAD_START_MS) {
+      return fail(6, `tabrika: clicking ${selector} started no download in ${DOWNLOAD_START_MS / 1000} s.`);
+    }
+    if (waited > DOWNLOAD_FINISH_MS) return fail(6, `tabrika: ${found?.url} still downloading after 10 minutes.`);
+    await new Promise((resolve) => setTimeout(resolve, DOWNLOAD_POLL_MS));
+  }
+  if (found.state !== 'completed' || found.path === undefined) {
+    return fail(6, `tabrika: the download of ${found.url} ${found.state === 'canceled' ? 'was canceled' : 'failed'}.`);
+  }
+  let target = resolve(path);
+  const folder = path.endsWith('/') || statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
+  if (folder) target = resolve(target, basename(found.path));
+  mkdirSync(dirname(target), { recursive: true });
+  // Never over a file that is there: a page chooses what it downloads, and a path given by a misled agent could be any.
+  try {
+    copyFileSync(found.path, target, constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    return fail(6, `tabrika: ${target} already exists: give a new path. The file is at ${found.path}.`);
+  }
+  console.log(`✓ Downloaded ${found.url} to ${target} (${statSync(target).size} bytes)`);
+  return 0;
+}
+
+/** What runs older (or newer) code than this folder holds, and how to bring it level. */
+function outOfStep({ relay, browsers }: RelayStatus): string[] {
+  const lines: string[] = [];
+  if (relay !== VERSION) {
+    lines.push(
+      `tabrika: the relay runs ${relay || 'a version before 0.2.0'} and this folder holds ${VERSION}: ` +
+        'run `pnpm run setup` in the tabrika folder to restart it.',
+    );
+  }
+  for (const { name, version, needsReload } of browsers) {
+    if (needsReload) lines.push(`tabrika: ${reloadAsk(name)}`);
+    else if (version !== VERSION) {
+      lines.push(
+        `tabrika: the extension in ${name} is ${version || 'older than 0.2.0'} and this folder holds ${VERSION}: ` +
+          'it reloads itself once no agent works.',
+      );
+    }
+  }
+  return lines;
+}
+
+/** How long `tabrika install` waits for the person to load the extension. */
+const INSTALL_WAIT_MS = 10 * 60_000;
+
+/** Sets Tabrika up, then waits for the browser's extension to connect at this folder's version. */
+async function install(relay: RelayClient, key: string, profile?: string): Promise<number> {
+  const target = INSTALLABLE[key];
+  if (target === undefined || (profile !== undefined && profile.trim() === '')) {
+    return fail(2, `usage: tabrika install [${Object.keys(INSTALLABLE).join('|')}] [--profile "Profile 1"]`);
+  }
+  if (!isInstalled(target.app)) return fail(3, `tabrika: ${target.app} is not installed on this Mac.`);
+  if (!setup()) return fail(5, 'tabrika: setup failed; its output is above.');
+  const ofBrowser = (name: string) => name.toLowerCase().includes(key === 'chrome' ? 'chrome' : key);
+  const named = async () => (await relay.start()).browsers.filter(({ name }) => ofBrowser(name));
+  // Another profile: the extension that connects next, in a profile not connected before, is the one installed.
+  const before = new Set(profile === undefined ? [] : (await named()).map(({ name }) => name));
+  const extensionIn = async () => (await named()).find(({ name }) => !before.has(name));
+  let found = await extensionIn();
+  if (found === undefined) openExtensionsPage(target, profile);
+  else if (found.version !== VERSION)
+    console.log(`${target.app} has Tabrika ${found.version || 'older than 0.2.0'}: it updates itself now.`);
+  const started = Date.now();
+  while (found?.version !== VERSION) {
+    if (Date.now() - started > INSTALL_WAIT_MS) {
+      return fail(6, `tabrika: ${target.app} did not connect in 10 minutes. Run \`tabrika install ${key}\` again.`);
+    }
+    await new Promise((done) => setTimeout(done, 1000));
+    found = await extensionIn();
+  }
+  const use = key === 'chrome' ? 'tabrika <command>' : `TABRIKA_BROWSER=${key} tabrika <command>`;
+  console.log(`✓ Tabrika ${VERSION} works in ${target.app}. Agents use it with \`${use}\`.`);
+  return 0;
+}
+
+/** At most every 6 hours, starts `tabrika update` in the background: the agent's command does not wait for it. */
+function checkForUpdate(config: Config): void {
+  const stampFile = join(config.home, 'update-checked');
+  if (!due(statSync(stampFile, { throwIfNoEntry: false })?.mtimeMs, Date.now())) return;
+  try {
+    writeFileSync(stampFile, `${new Date().toISOString()}\n`);
+    const log = openSync(join(homedir(), 'Library/Logs/tabrika-update.log'), 'a');
+    const runner = fileURLToPath(new URL('../update/main.ts', import.meta.url));
+    spawn(process.execPath, [runner], { detached: true, stdio: ['ignore', log, log] }).unref();
+  } catch (error) {
+    // The check never stops the agent's command: the next one tries again.
+    console.error(`tabrika: could not check for an update: ${(error as Error).message}`);
+  }
+}
+
+const NO_BROWSER =
+  'tabrika: no browser is connected. Open Chrome, Brave or Edge with the Tabrika extension on (chrome://extensions).';
+
+async function main(argv: string[]): Promise<number> {
+  const config = loadConfig();
+  const agent = agentName(process.env, process.cwd());
+  const relay = new RelayClient(config, agent, process.env.TABRIKA_BROWSER || undefined);
+  const cdpUrl = relay.cdpUrl(
+    agent,
+    process.env.TABRIKA_BROWSER || undefined,
+    process.env.TABRIKA_TABS === 'all',
+    process.env.TABRIKA_PACE === 'polite',
+    process.env.TABRIKA_WEB_ONLY === '1',
+  );
+  const browser = new AgentBrowser(agent, cdpUrl, relay.headers);
+
+  switch (argv[0]) {
+    case undefined:
+    case '-h':
+    case '--help':
+    case 'help':
+      console.log(USAGE);
+      return 0;
+    case 'name':
+      console.log(agent);
+      return 0;
+    case 'status': {
+      const status = await relay.start();
+      if (status.browsers.length === 0) return fail(3, NO_BROWSER);
+      const names = status.browsers.map(({ name }) => name).join(', ');
+      console.log(`ok: relay on 127.0.0.1:${config.port}; browsers: ${names}; you are ${agent}`);
+      for (const line of outOfStep(status)) console.error(line);
+      return 0;
+    }
+    case 'version':
+    case '--version':
+    case '-v': {
+      const status = await relay.status();
+      console.log(`tabrika ${VERSION}`);
+      if (status === undefined) {
+        console.log('relay: not running');
+        return 0;
+      }
+      console.log(`relay ${status.relay || 'older than 0.2.0'}`);
+      for (const { name, version } of status.browsers)
+        console.log(`${name} extension ${version || 'older than 0.2.0'}`);
+      for (const line of outOfStep(status)) console.error(line);
+      return 0;
+    }
+    case 'install': {
+      const at = argv.indexOf('--profile');
+      const profile = at === -1 ? undefined : argv[at + 1];
+      const key = argv.slice(1).find((arg, index) => !arg.startsWith('-') && argv[index] !== '--profile');
+      return install(relay, (key ?? 'chrome').toLowerCase(), profile);
+    }
+    case 'update': {
+      const runner = fileURLToPath(new URL('../update/main.ts', import.meta.url));
+      return spawnSync(process.execPath, [runner], { stdio: 'inherit' }).status ?? 1;
+    }
+    case 'mcp':
+      return mcp(argv.slice(1));
+    case 'done': {
+      const closed = (await relay.withBrowser()) ? await relay.done(agent) : 0;
+      browser.end();
+      rmSync(join(config.home, 'agents', `${agent}.connected`), { force: true });
+      console.log(`tabrika: closed your ${closed} tab(s) and ended your session (${agent})`);
+      return 0;
+    }
+  }
+
+  checkForUpdate(config);
+  await relay.start();
+  const status = await relay.withBrowser();
+  if (status === undefined) return fail(3, NO_BROWSER);
+  const mine = status.browsers.find(({ name }) => name === status.agent?.browser);
+  if (mine?.needsReload) return fail(3, `tabrika: ${reloadAsk(mine.name)}`);
+  const several = status.agent?.several;
+  if (several !== undefined) {
+    return fail(
+      3,
+      `tabrika: TABRIKA_BROWSER matches ${several.join(', ')}: name one more closely, e.g. by its account.`,
+    );
+  }
+  if (argv[0] === 'downloads') {
+    for (const { state, path, suggestedFilename, url } of await relay.downloads(agent)) {
+      console.log(`${state}\t${path ?? suggestedFilename}\t${url}`);
+    }
+    return 0;
+  }
+  // agent-browser keeps the agent's connection open between commands, and does not notice when the relay or a browser
+  // restarted under it (a command then waits 30 s for nothing): a connection older than both is opened again first.
+  const connectedTo = join(config.home, 'agents', `${agent}.connected`);
+  mkdirSync(dirname(connectedTo), { recursive: true, mode: 0o700 });
+  const current = connectionOf(status);
+  const before = existsSync(connectedTo) ? readFileSync(connectedTo, 'utf8') : '';
+  if (!browser.isRunning()) browser.begin();
+  else if (before !== current) {
+    browser.end();
+    browser.begin();
+  }
+  writeFileSync(connectedTo, current);
+  // agent-browser's own download refuses a browser it did not launch: Tabrika's follows the browser's download instead.
+  if (argv[0] === 'download') return download(relay, browser, agent, argv.slice(1));
+  const result = await runResuming(argv, {
+    run: (args) => browser.run(args),
+    relayUp: async () => hasBrowser(await relay.ensure()),
+    reconnect: async () => {
+      browser.end();
+      browser.begin();
+      const now = await relay.status();
+      if (now !== undefined) writeFileSync(connectedTo, connectionOf(now));
+    },
+    sleep,
+  });
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  if (result.status !== 0) {
+    // A page left to another extension's frame: say so, instead of only a dropped connection.
+    for (const notice of (await relay.status())?.agent?.notices ?? []) process.stderr.write(`tabrika: ${notice}\n`);
+  }
+  return result.status;
+}
+
+process.exitCode = await main(process.argv.slice(2));
