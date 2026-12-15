@@ -46,7 +46,15 @@ agent-browser ──WebSocket, 127.0.0.1, token──▶ relay ──Unix socket
 brew install git node pnpm agent-browser
 ```
 
-**2. Install, one line.** It clones Tabrika into `~/.tabrika/app`, sets it up and opens the browser's extensions page:
+**2. Install, one line.** It downloads Tabrika into `~/.tabrika/app`, checks that it is a signed release before
+running any of it, sets it up and opens the browser's extensions page (on a Mac that has Tabrika already, it uses that
+copy):
+
+```sh
+npx tabrika install chrome
+```
+
+Or the same with git, by hand:
 
 ```sh
 git clone https://github.com/spiceopenlab/tabrika.git ~/.tabrika/app && cd ~/.tabrika/app && pnpm install && node src/cli/main.ts install chrome
@@ -72,8 +80,10 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 > missing with Homebrew, run the install line, tell me the clicks to make in the browser and wait for them, add
 > `~/.local/bin` to my PATH if the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-The first install trusts GitHub's `main`, which holds signed releases only; from then on, the copy moves only to a
-release signed with a key it already holds, as [SECURITY.md](SECURITY.md) says.
+With `npx`, the first install takes the release keys from the npm package and runs nothing it downloaded until that
+download is a release signed with one of them; with git, the first install trusts GitHub's `main`, which holds signed
+releases only. From then on, the copy moves only to a release signed with a key it already holds, as
+[SECURITY.md](SECURITY.md) says.
 
 `tabrika install <browser>` (`chrome`, `brave` or `edge`) sets Tabrika up on the Mac (the relay job, the native host,
 the `tabrika` command and the agents' skill), opens the browser's extensions page with the extension's folder on your
@@ -85,7 +95,9 @@ company manages, so this click is the one step left to you, once per browser. Ru
 
 | It says                                             | Do                                                                                          |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `install these first` and a `brew install` line     | Run that line, then the install line again                                                  |
 | `agent-browser is not installed` or `is older than` | `brew install agent-browser` (or `brew upgrade agent-browser`), then the install line again |
+| `the copy is not a signed release`                  | Nothing of it ran and it is removed; try again later, and tell us if it says so again       |
 | `Google Chrome is not installed on this Mac`        | Install the browser, or name one you have: `tabrika install brave`                          |
 | `tabrika: command not found` after the install      | `~/.local/bin` is not on the PATH: add the line of step 4 and open a new terminal           |
 | It waits, and the extension never connects          | Check the three clicks of step 3, Allow access to file URLs included; it waits 10 minutes   |

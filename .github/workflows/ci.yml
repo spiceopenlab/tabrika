@@ -103,4 +103,4 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Publish the installer to npm
-        run: node src/version/main.ts npm-release
+        run: node --disable-warning=ExperimentalWarning src/version/main.ts npm-release

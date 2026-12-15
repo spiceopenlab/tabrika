@@ -39,8 +39,11 @@ read those files anyway. Use the MCP server for an agent that should reach only 
 **The extension's id is public.** Its key is in `extension/manifest.json`, so an unpacked extension you load yourself
 could take its id and reach the relay's host; load only the Tabrika folder you cloned.
 
-**A first install trusts GitHub.** `git clone` over HTTPS takes `main` as GitHub serves it, with its
-`release-signers.txt`; from then on only signed releases. Compare the key in that file with this fingerprint:
+**A first install trusts npm or GitHub.** `npx tabrika install` takes `release-signers.txt` from the npm package
+`tabrika` (published from this repository's release job, with npm's trusted publishing), and runs nothing it cloned
+until the clone's `main` is a release signed with one of those keys and not older than the package. `git clone` over
+HTTPS takes `main` as GitHub serves it, with its `release-signers.txt`. From then on, only signed releases. Compare the
+key in that file with this fingerprint:
 
     SHA256:ZNjPuOFGUH+evwOVmjkzwivhANm1vgQtvS8B6fBdo0Y tabrika-release (ED25519)
 

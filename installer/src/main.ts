@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// `npx tabrika install [chrome|brave|edge] [--profile <folder>]`: puts Tabrika in ~/.tabrika/app from its public
+// `npx tabrika install [chrome|brave|edge] [--profile <folder>]`: uses the Tabrika already on the Mac, or puts one in
+// ~/.tabrika/app from its public
 // repository, checks that it is a release signed by a key this package carries before running any of its code, then
 // runs its own install. Any other command goes to an installed Tabrika's `tabrika` command.
 import { spawnSync } from 'node:child_process';
@@ -7,9 +8,9 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchRelease, missingTools, REPOSITORY, type Run } from './release.ts';
+import { fetchRelease, installedAt, missingTools, REPOSITORY, type Run } from './release.ts';
 
-const APP = process.env.TABRIKA_APP || join(homedir(), '.tabrika/app');
+const APP = process.env.TABRIKA_APP || installedAt(homedir()) || join(homedir(), '.tabrika/app');
 const PACKAGE = new URL('../', import.meta.url);
 const SIGNERS = fileURLToPath(new URL('release-signers.txt', PACKAGE));
 const OWN_VERSION = (JSON.parse(readFileSync(new URL('package.json', PACKAGE), 'utf8')) as { version: string }).version;

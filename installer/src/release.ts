@@ -1,8 +1,8 @@
 // What the npm installer checks before it runs any code of the copy it cloned: the Mac's tools, and that the copy's
 // newest commit is a release signed by a key the package carries. No dependency: only Node and git.
 import { spawnSync } from 'node:child_process';
-import { renameSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { realpathSync, renameSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 export const REPOSITORY = 'https://github.com/spiceopenlab/tabrika.git';
 /** The oldest agent-browser whose commands the relay's allow list was built from. */
@@ -129,4 +129,16 @@ export function fetchRelease(
   }
   renameSync(partial, app);
   return checked;
+}
+
+/** The folder of a Tabrika already on this Mac, the one its `tabrika` command (`~/.local/bin/tabrika`) runs: a git
+ * install or an earlier one. The installer uses it instead of setting up a second copy. */
+export function installedAt(home: string): string | undefined {
+  try {
+    const target = realpathSync(join(home, '.local/bin/tabrika'));
+    const root = dirname(dirname(dirname(target)));
+    return target === join(root, 'src/cli/main.ts') ? root : undefined;
+  } catch {
+    return undefined; // no command, or a link to nothing
+  }
 }

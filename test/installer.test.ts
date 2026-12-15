@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { checkRelease, fetchRelease, missingTools, type Run } from '../installer/src/release.ts';
+import { checkRelease, fetchRelease, installedAt, missingTools, type Run } from '../installer/src/release.ts';
 import { git, signTag } from '../src/update/release.ts';
 import {
   buildInstaller,
@@ -207,6 +218,25 @@ describe('the npm installer', () => {
       assert.match(publishFolder(ROOT, join(into, 'nothing'), VERSION, noop).problem ?? '', /is not a package folder/);
     } finally {
       rmSync(into, { recursive: true, force: true });
+    }
+  });
+
+  it('finds the Tabrika the tabrika command runs, and nothing else', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-home-'));
+    try {
+      assert.equal(installedAt(home), undefined);
+      const app = join(home, 'code/tabrika');
+      mkdirSync(join(app, 'src/cli'), { recursive: true });
+      writeFileSync(join(app, 'src/cli/main.ts'), '');
+      mkdirSync(join(home, '.local/bin'), { recursive: true });
+      symlinkSync(join(app, 'src/cli/main.ts'), join(home, '.local/bin/tabrika'));
+      assert.equal(installedAt(home), realpathSync(app));
+      rmSync(join(home, '.local/bin/tabrika'));
+      writeFileSync(join(home, 'other.js'), '');
+      symlinkSync(join(home, 'other.js'), join(home, '.local/bin/tabrika'));
+      assert.equal(installedAt(home), undefined);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

@@ -31,9 +31,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
   in a loop.
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
-- **A Mac without Tabrika** (or a person who asks to install it): follow the README's "Install (macOS)", in the code
-  folder or at https://github.com/spiceopenlab/tabrika#install-macos . Ask before installing anything with Homebrew;
-  the clicks on the extensions page are the person's.
+- **A Mac without Tabrika** (or a person who asks to install it): `npx tabrika install chrome` (or `brave`, `edge`), as
+  the README's "Install (macOS)" says, in the code folder or at https://github.com/spiceopenlab/tabrika#install-macos .
+  Ask before installing anything with Homebrew; the clicks on the extensions page are the person's.
 
 ## The loop
 

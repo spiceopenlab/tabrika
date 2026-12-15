@@ -5,6 +5,14 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.6.1 (2026-12-15)
+
+- `npx tabrika install chrome` is the install line of the README, the agents' skill and SECURITY.md; git stays the
+  install by hand. The first npm version, 0.6.0, was published by hand; this one is the npm job's first.
+- On a Mac that has Tabrika already (the folder its `tabrika` command runs, a git install included), the installer
+  uses that copy instead of setting up a second one.
+- The type stripping that builds the installer no longer prints Node's experimental note.
+
 ## 0.6.0 (2026-12-15)
 
 - An npm installer, `tabrika` (`installer/`, no dependencies): `npx tabrika install chrome` checks the Mac's tools
