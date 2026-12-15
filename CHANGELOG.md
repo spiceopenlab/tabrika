@@ -5,6 +5,13 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.6.2 (2026-12-15)
+
+- Tabrika's logo is a window and a cursor (Gabriel's pick, 15 Dec: "Window + cursor everywhere"), in the extension's
+  icons, the README and the site; the pepper stays Pepper's. The agents' tab group is titled 🪟 to match, and a group an
+  earlier version titled 🌶️ takes the new title the next time an agent opens a tab there.
+- `pnpm icons` draws each size from the SVG at its own density: sharper at 16 and 32 px.
+
 ## 0.6.1 (2026-12-15)
 
 - `npx tabrika install chrome` is the install line of the README, the agents' skill and SECURITY.md; git stays the

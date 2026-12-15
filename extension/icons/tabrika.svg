@@ -1,17 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <title>Tabrika: a pepper, the agents' sign in your tab strip</title>
-  <defs>
-    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="36" y1="44" x2="104" y2="108">
-      <stop offset="0" stop-color="#C4B5FD"/>
-      <stop offset="1" stop-color="#8B5CF6"/>
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="28" fill="#1C1040"/>
-  <!-- The pod: wide under its cap, curving down to a fine tip. -->
-  <path d="M24 52C20 90 54 116 110 98C86 100 74 82 74 52Z" fill="url(#body)"/>
-  <!-- Its shine. -->
-  <path id="shine" d="M36 62C36 80 48 94 68 100" fill="none" stroke="#F5F3FF" stroke-opacity=".55" stroke-width="5" stroke-linecap="round"/>
-  <!-- The cap, three leaves, and the stem. -->
-  <path d="M18 56Q20 38 49 38Q78 38 80 56Q69 48 62 55Q55 46 48 55Q40 47 32 54Q26 51 18 56Z" fill="#F8FAFC"/>
-  <path d="M49 40C49 29 55 20 66 16" fill="none" stroke="#F8FAFC" stroke-width="8" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"><title>Tabrika: a window and a cursor, the agents' sign</title>
+<rect x="3" y="5" width="26" height="21" rx="4" fill="#ecebff"/>
+<path d="M7 5h18a4 4 0 0 1 4 4v2H3V9a4 4 0 0 1 4-4Z" fill="#4f3fd6"/>
+<circle cx="7" cy="8" r="1.1" fill="#fff" fill-opacity=".75"/><circle cx="10.2" cy="8" r="1.1" fill="#fff" fill-opacity=".55"/><circle cx="13.4" cy="8" r="1.1" fill="#fff" fill-opacity=".35"/>
+<rect x="6" y="14" width="11" height="2" rx="1" fill="#c9c4f5"/><rect x="6" y="18.5" width="7" height="2" rx="1" fill="#c9c4f5"/>
+<path d="M18 13.5v13.2l3.4-3.3 2.4 5.3 2.6-1.2-2.4-5.2 4.7-.3Z" fill="#a24cf0" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/>
 </svg>

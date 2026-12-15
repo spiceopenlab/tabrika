@@ -1,4 +1,4 @@
-<p align="center"><img src="extension/icons/tabrika.svg" width="112" alt="Tabrika: a pepper"></p>
+<p align="center"><img src="extension/icons/tabrika.svg" width="112" alt="Tabrika: a window and a cursor"></p>
 
 <h1 align="center">Tabrika</h1>
 
@@ -8,8 +8,8 @@ Agents drive it with [agent-browser](https://github.com/vercel-labs/agent-browse
 Chrome, Brave or Edge instead of a fresh browser, and keeps their work out of your way.
 
 - **Your environment:** your cookies and sessions, in your own browser profile. Nothing is copied.
-- **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled 🌶️ per window, a
-  pepper's width in your tab strip. Nothing comes to the front, and links a page opens in a new tab open behind your work.
+- **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled 🪟 per window, one
+  emoji's width in your tab strip. Nothing comes to the front, and links a page opens in a new tab open behind your work.
   Drag a tab out of the group and it is yours again: no agent sees it.
 - **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
   Chrome gives a hidden tab. The page believes it has focus; your own tabs are never touched.
@@ -253,7 +253,7 @@ pnpm smoke chrome     # drive a small page in a connected browser (chrome, brave
 pnpm run relay        # run the relay in the foreground (stop the launchd job first)
 ```
 
-The logo, a pepper, is our own drawing in `extension/icons/tabrika.svg` (no emoji set's art). After changing it, `pnpm icons` renders the extension's PNGs (needs
+The logo, a window and a cursor, is our own drawing in `extension/icons/tabrika.svg` (no emoji set's art). After changing it, `pnpm icons` renders the extension's PNGs (needs
 ImageMagick).
 
 **Versions.** One version, `major.minor.patch`, in `package.json` and the extension's manifest, each described in
