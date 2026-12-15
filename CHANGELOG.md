@@ -5,6 +5,11 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.5.2 (2026-12-15)
+
+- The release pages of the public repository are made at last: `gh api` takes no `--repo` (0.5.1's run stopped
+  there). The steps have their own module and a test against a `gh` stand-in that refuses what the real one refuses.
+
 ## 0.5.1 (2026-12-15)
 
 - The release job reads the public repository's tags through the API, so its release pages are made (0.5.0's run

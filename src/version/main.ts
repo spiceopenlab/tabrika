@@ -13,7 +13,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkTag, copyRelease, signTag } from '../update/release.ts';
 import { SIGNERS } from '../update/update.ts';
-import { declared, next, type Part, problems, section, withoutPage, withSection, withVersion } from './version.ts';
+import { type Gh, releasePages } from './pages.ts';
+import { declared, next, type Part, problems, section, withSection, withVersion } from './version.ts';
 
 const root = new URL('../../', import.meta.url);
 const FILES = { packageJson: 'package.json', manifest: 'extension/manifest.json', changelog: 'CHANGELOG.md' } as const;
@@ -67,42 +68,15 @@ const PUBLIC_REPOSITORY = 'https://github.com/spiceopenlab/tabrika.git';
 function publicPages(remote: string, token: string, changelog: string): number {
   const slug = /github\.com\/([^/]+\/[^/.]+)/.exec(remote)?.[1];
   if (slug === undefined) return 0;
-  const gh = (args: string[]) =>
-    spawnSync('gh', [...args, '--repo', slug], {
-      cwd: root,
-      encoding: 'utf8',
-      env: { ...process.env, GH_TOKEN: token },
-    });
-  const listed = gh(['release', 'list', '--json', 'tagName', '--jq', '.[].tagName', '--limit', '1000']);
-  if (listed.status !== 0) {
-    console.error(`${slug}: cannot list its releases: ${listed.stderr.trim()}`);
-    return 1;
-  }
-  // the tags through the API, as the pages: git in this checkout already sends the job's own token for github.com
-  const tags = gh(['api', `repos/${slug}/git/matching-refs/tags/v`, '--paginate', '--jq', '.[].ref']);
-  if (tags.status !== 0) {
-    console.error(`${slug}: cannot list its tags: ${tags.stderr.trim()}`);
-    return 1;
-  }
-  for (const tag of withoutPage(tags.stdout, listed.stdout.split('\n'))) {
-    const version = tag.slice(1);
-    const made = gh([
-      'release',
-      'create',
-      tag,
-      '--verify-tag',
-      '--title',
-      `Tabrika ${version}`,
-      '--notes',
-      section(changelog, version) ?? '',
-    ]);
-    if (made.status !== 0) {
-      console.error(`${slug}: no release page for ${tag}: ${made.stderr.trim()}`);
-      return 1;
-    }
-    console.log(`${slug}: release page for ${tag}`);
-  }
-  return 0;
+  const gh: Gh = (args) => {
+    const result = spawnSync('gh', args, { cwd: root, encoding: 'utf8', env: { ...process.env, GH_TOKEN: token } });
+    return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  };
+  const { made, problem } = releasePages(slug, changelog, gh);
+  for (const tag of made) console.log(`${slug}: release page for ${tag}`);
+  if (problem === undefined) return 0;
+  console.error(`${slug}: ${problem}`);
+  return 1;
 }
 
 /** Signs the version's tag, releases it here, then copies it to the public repository (each step skipped when done). */

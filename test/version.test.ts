@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { type Gh, releasePages } from '../src/version/pages.ts';
 import {
   compare,
   next,
@@ -93,5 +94,46 @@ describe('release pages of the public repository', () => {
     assert.deepEqual(withoutPage(lsRemote, ['v0.4.2', 'v0.4.3', 'v0.4.10']), []);
     // the API's refs, one per line
     assert.deepEqual(withoutPage('refs/tags/v0.5.0\nrefs/tags/v0.4.2\n', ['v0.4.2']), ['v0.5.0']);
+  });
+});
+
+describe('the release job makes the public release pages', () => {
+  /** A stand-in for gh that refuses what the real one refuses: --repo on `gh api`, a release page twice. */
+  function fakeGh(tags: string[], pages: string[]) {
+    const ran: string[][] = [];
+    const gh: Gh = (args) => {
+      ran.push(args);
+      if (args[0] === 'api' && args.includes('--repo'))
+        return { status: 1, stdout: '', stderr: 'unknown flag: --repo' };
+      if (args[0] === 'api') return { status: 0, stdout: tags.map((tag) => `refs/tags/${tag}\n`).join(''), stderr: '' };
+      if (args[0] === 'release' && !args.includes('--repo')) return { status: 1, stdout: '', stderr: 'no repo' };
+      if (args[1] === 'list') return { status: 0, stdout: pages.map((tag) => `${tag}\n`).join(''), stderr: '' };
+      if (args[1] === 'create') {
+        const tag = args[2] ?? '';
+        if (pages.includes(tag)) return { status: 1, stdout: '', stderr: 'already exists' };
+        pages.push(tag);
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: `unknown: ${args.join(' ')}` };
+    };
+    return { gh, ran };
+  }
+  const changelog = '# Changelog\n\n## 0.5.1 (2026-12-15)\n\n- fixed\n\n## 0.4.2 (2026-12-15)\n\n- copied\n';
+
+  it('makes each missing page once, oldest first, with its notes, and nothing on a second run', () => {
+    const pages = ['v0.5.0'];
+    const { gh, ran } = fakeGh(['v0.4.2', 'v0.5.0', 'v0.5.1'], pages);
+    assert.deepEqual(releasePages('owner/repo', changelog, gh), { made: ['v0.4.2', 'v0.5.1'] });
+    const created = ran.filter((args) => args[1] === 'create');
+    assert.equal(created[1]?.[created[1].indexOf('--notes') + 1], '- fixed');
+    assert.deepEqual(releasePages('owner/repo', changelog, gh), { made: [] });
+  });
+
+  it('says which step failed', () => {
+    const gh: Gh = () => ({ status: 1, stdout: '', stderr: 'HTTP 403' });
+    assert.deepEqual(releasePages('owner/repo', changelog, gh), {
+      made: [],
+      problem: 'cannot list its releases: HTTP 403',
+    });
   });
 });
