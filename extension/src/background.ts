@@ -776,9 +776,10 @@ async function showPrompt(prompt: PairPrompt): Promise<void> {
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   const tabId = sender.tab?.id;
   if (sender.id !== chrome.runtime.id || tabId === undefined || sender.url?.split('#')[0] !== PAIR_PAGE) return false;
-  const { kind, allow } = (typeof message === 'object' && message !== null ? message : {}) as {
+  const { kind, allow, same } = (typeof message === 'object' && message !== null ? message : {}) as {
     kind?: unknown;
     allow?: unknown;
+    same?: unknown;
   };
   if (kind === 'pairPrompt') {
     reply(pairTabs.get(tabId)?.prompt ?? null);
@@ -786,6 +787,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   }
   if (kind === 'pairAnswer' && typeof allow === 'boolean') {
     void pairAnswer(tabId, allow).then(reply, () => reply(false));
+    return true;
+  }
+  if (kind === 'pairConfirm' && typeof same === 'boolean') {
+    void pairConfirm(tabId, same).then(reply, () => reply(false));
     return true;
   }
   return false;
@@ -797,6 +802,16 @@ async function pairAnswer(tabId: number, allow: boolean): Promise<boolean> {
   if (tab?.prompt?.state !== 'ask' || port === undefined) return false;
   if ((await isAgentsOwn(tabId)) || (await isDebugged(tabId))) return false;
   send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
+  return true;
+}
+
+/** The person compared a remote pairing's number with the agent's on the page of `tabId`: the relay gets the answer
+ * with the link's code. */
+async function pairConfirm(tabId: number, same: boolean): Promise<boolean> {
+  const tab = pairTabs.get(tabId);
+  if (tab?.prompt?.state !== 'check' || port === undefined) return false;
+  if ((await isAgentsOwn(tabId)) || (await isDebugged(tabId))) return false;
+  send({ event: 'pairConfirm', id: tab.id, code: tab.code, same });
   return true;
 }
 

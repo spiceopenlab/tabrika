@@ -197,6 +197,23 @@ pairing lasts 8 hours (`--for 2h`, up to 7 days) and ends sooner from the Tabrik
 with `tabrika unpair malo`, or with `tabrika uninstall`; its tabs close when it ends. `tabrika pairings` lists them.
 `--expect <browser>` ends a pairing at once when it is allowed in another browser than the one named.
 
+### Pairing an agent on another computer
+
+An agent that runs elsewhere (a server, another Mac) pairs the same way, through a meeting point on the internet,
+`pair.spiceopenlab.com` (broker/), which passes encrypted bytes between the two ends and nothing else. Both computers
+need Tabrika 0.8.0 or later:
+
+```sh
+tabrika pair malo --remote --token-file ~/malo/tabrika.json   # prints https://pair.spiceopenlab.com/pair/...
+TABRIKA_TOKEN_FILE=~/malo/tabrika.json tabrika open https://example.com
+```
+
+Send the link in a private message. Open it in the profile the agent may use: the page names the agent, how long, and
+the meeting point. After Allow, the page and the agent each show a 6-digit number. Click **Same number** only if the
+agent shows the same one: the numbers differ when something sits between you, and then nothing is shared. From then on
+it works like a local pairing (one profile, the web only, its own tabs, until it ends or you end it). On the agent's
+computer, `tabrika tunnel` runs by itself while the agent works and needs nothing but the token file.
+
 ### When the connection drops
 
 An agent's work lives in the relay, not in its connection, as a terminal multiplexer keeps a shell. When the browser
@@ -243,6 +260,11 @@ trusted click on the extension's page answers it, never a click sent by a script
 pairing link. An agent that can click for you (macOS automation such as System Events) could still allow its own link:
 the notification at every Allow shows a pairing you did not make. The relay keeps only hashes of the link's code, the
 asker's claim and the token, in `~/.tabrika/pairings.json`.
+
+**A remote pairing** also goes through the meeting point, which sees when and from where each end connects and how many
+bytes pass, never what: the two ends talk TLS with a key made from the link's code, then with their own key K. The
+6-digit number is what stops a meeting point in the middle; the relay serves nothing until you confirm it. The relay
+keeps K and its seat's secret in `~/.tabrika/pairings.json` (mode 600), as the agent keeps its side in its token file.
 
 **Updates** are signed releases only (Install, above). **Report a security problem** privately, as
 [SECURITY.md](SECURITY.md) says.

@@ -1,9 +1,11 @@
 // Pairing, the agent's side (ws#14736). `tabrika pair <agent> --token-file <path>` asks the relay for a link, needing no
 // relay token; the person opens the link in the browser profile the agent may use and clicks Allow; the pairing's
 // token goes to the file, and TABRIKA_TOKEN_FILE=<path> then makes `tabrika` and `tabrika mcp` work with it alone.
-import { lstatSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// With --remote the agent is on another computer and pairs through the meeting point (src/cli/tunnel.ts); its token
+// file holds its seat there and the pairing's key, and is replaced only by a rename under a lock.
+import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { parseDuration } from '../relay/pairing.ts';
+import { MAX_FOR_MS, parseDuration } from '../relay/pairing.ts';
 
 /** A pairing's token file, mode 600, written once by `tabrika pair`. */
 export interface TokenFile {
@@ -19,20 +21,45 @@ export interface Paired extends TokenFile {
   port: number;
 }
 
+/** A remote pairing's token file, mode 600: written by `tabrika pair --remote` before the room exists, then replaced
+ * (by rename, under `<path>.lock`) when the first handshake gives the key and when the seat's secret changes. */
+export interface RemoteTokenFile {
+  v: 1;
+  /** The meeting point's host name. */
+  remote: string;
+  pairing: string;
+  /** The agent's seat secret at the meeting point: the first one until both seats re-registered, then K's. */
+  agentSeat: string;
+  agent: string;
+  /** K, base64url, once the first handshake is done. */
+  key?: string;
+}
+
+/** Either kind of token file, as `readTokenFile` gives it. */
+export type AnyTokenFile = Paired | RemoteTokenFile;
+
+export const isRemote = (file: AnyTokenFile): file is RemoteTokenFile => 'remote' in file;
+
 const AGENT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const PAIRING_ID = /^[A-Za-z0-9_-]{22}$/;
+const SECRET = /^[A-Za-z0-9_-]{43}$/;
+/** A DNS name with at least one dot, its last label not a number: never an address. */
+const HOST_NAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i;
 
 /** The token file at `path`, checked; throws a message for the person when it is not one. */
-export function readTokenFile(path: string): Paired {
-  let file: Partial<TokenFile>;
+export function readTokenFile(path: string): AnyTokenFile {
+  let file: Partial<TokenFile> & Partial<RemoteTokenFile>;
   const mode = statSync(path, { throwIfNoEntry: false })?.mode;
   if (mode !== undefined && (mode & 0o077) !== 0) {
     throw new Error(`tabrika: ${path} is readable by others: chmod 600 it, or ask for a new pairing`);
   }
   try {
-    file = JSON.parse(readFileSync(path, 'utf8')) as Partial<TokenFile>;
+    file = JSON.parse(readFileSync(path, 'utf8')) as typeof file;
   } catch (error) {
     throw new Error(`tabrika: cannot read the token file ${path}: ${(error as Error).message}`);
   }
+  if (typeof file !== 'object' || file === null) throw new Error(`tabrika: ${path} is not a Tabrika token file`);
+  if ('remote' in file) return remoteFile(path, file);
   const port = Number(/^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(file.relay ?? '')?.[1]);
   const valid =
     file.v === 1 &&
@@ -46,15 +73,98 @@ export function readTokenFile(path: string): Paired {
   return { ...(file as TokenFile), port };
 }
 
+/** A remote token file's fields, each checked, and nothing else. */
+function remoteFile(path: string, file: Partial<RemoteTokenFile> & Partial<TokenFile>): RemoteTokenFile {
+  const valid =
+    file.v === 1 &&
+    typeof file.remote === 'string' &&
+    HOST_NAME.test(file.remote) &&
+    PAIRING_ID.test(file.pairing ?? '') &&
+    SECRET.test(file.agentSeat ?? '') &&
+    AGENT_NAME.test(file.agent ?? '') &&
+    (file.key === undefined || SECRET.test(file.key)) &&
+    file.relay === undefined &&
+    file.token === undefined;
+  if (!valid) throw new Error(`tabrika: ${path} is not a Tabrika token file`);
+  return remoteFields(file as RemoteTokenFile);
+}
+
+const remoteFields = ({ v, remote, pairing, agentSeat, agent, key }: RemoteTokenFile): RemoteTokenFile => ({
+  v,
+  remote,
+  pairing,
+  agentSeat,
+  agent,
+  ...(key === undefined ? {} : { key }),
+});
+
+const fileText = (file: RemoteTokenFile): string => `${JSON.stringify(remoteFields(file))}\n`;
+
+/** Writes a new remote token file, mode 600; throws (EEXIST) when anything is at the path already. */
+export function writeNewTokenFile(path: string, file: RemoteTokenFile): void {
+  writeFileSync(path, fileText(file), { mode: 0o600, flag: 'wx' });
+}
+
+/** How long a replacement waits for another's lock, and how old a lock may be before it is taken over (a tabrika that
+ * stopped while holding it). */
+export const LOCK_WAIT_MS = 5000;
+export const LOCK_STALE_MS = 30_000;
+
+/** Replaces a remote token file with `change(current)`: under `<path>.lock` (made with wx), by writing
+ * `<path>.<pid>.tmp` (mode 600) beside it and renaming it over the file, so a reader sees the old file or the new one,
+ * never half of one. Two replacements of one file run one after the other, each on the other's result. */
+export async function updateTokenFile(
+  path: string,
+  change: (file: RemoteTokenFile) => RemoteTokenFile,
+): Promise<RemoteTokenFile> {
+  const lock = `${path}.lock`;
+  const giveUpAt = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      writeFileSync(lock, `${process.pid}\n`, { mode: 0o600, flag: 'wx' });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+      // A lock older than this was left by a tabrika that stopped: take it over.
+      if (since !== undefined && Date.now() - since > LOCK_STALE_MS) {
+        rmSync(lock, { force: true });
+        continue;
+      }
+      if (Date.now() > giveUpAt) throw new Error(`tabrika: ${path} stayed locked by another tabrika; try again`);
+      await new Promise((done) => setTimeout(done, 25));
+    }
+  }
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    const current = readTokenFile(path);
+    if (!isRemote(current)) throw new Error(`tabrika: ${path} is not a remote pairing's token file`);
+    const next = remoteFields(change(current));
+    rmSync(tmp, { force: true });
+    writeFileSync(tmp, fileText(next), { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, path);
+    return next;
+  } finally {
+    rmSync(tmp, { force: true });
+    rmSync(lock, { force: true });
+  }
+}
+
 export interface PairOptions {
   agent: string;
   forMs?: number;
   expect?: string;
   tokenFile: string;
+  /** The agent is on another computer: pair through the meeting point (src/cli/tunnel.ts). */
+  remote?: true;
 }
 
 export const PAIR_USAGE =
-  'usage: tabrika pair <agent> [--for <8h|90m|2d>] [--expect <browser name>] --token-file <path>';
+  'usage: tabrika pair <agent> [--for <8h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote [--for <8h|90m|2d>] --token-file <path>';
+
+/** Whether a pairing may last this long: whole seconds, from 1 minute to 7 days. */
+export const validLength = (forMs: number): boolean =>
+  Number.isInteger(forMs) && forMs % 1000 === 0 && forMs >= 60_000 && forMs <= MAX_FOR_MS;
 
 /** The options of `tabrika pair`, or the message that says what is wrong with them. */
 export function parsePairArgs(args: readonly string[]): PairOptions | string {
@@ -63,7 +173,8 @@ export function parsePairArgs(args: readonly string[]): PairOptions | string {
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] ?? '';
     const value = args[at + 1];
-    if (arg === '--for' || arg === '--expect' || arg === '--token-file') {
+    if (arg === '--remote') options.remote = true;
+    else if (arg === '--for' || arg === '--expect' || arg === '--token-file') {
       if (value === undefined || value.startsWith('--')) return `tabrika: ${arg} needs a value. ${PAIR_USAGE}`;
       at++;
       if (arg === '--token-file') options.tokenFile = value;
@@ -80,6 +191,12 @@ export function parsePairArgs(args: readonly string[]): PairOptions | string {
   if (agent === undefined || !AGENT_NAME.test(agent))
     return `tabrika: name the agent (letters, digits, - and _). ${PAIR_USAGE}`;
   if (options.tokenFile === undefined) return `tabrika: say where the token goes with --token-file. ${PAIR_USAGE}`;
+  if (options.remote && options.expect !== undefined) {
+    return 'tabrika: --expect is for a pairing on this computer: a remote browser names itself. Compare the number instead.';
+  }
+  if (options.remote && options.forMs !== undefined && !validLength(options.forMs)) {
+    return `tabrika: a pairing lasts from 1 minute to 7 days. ${PAIR_USAGE}`;
+  }
   return { ...options, agent, tokenFile: options.tokenFile };
 }
 

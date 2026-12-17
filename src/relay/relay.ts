@@ -17,8 +17,17 @@ import { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
 import { Memory } from './memory.ts';
 import { type Pace, Pacer } from './pace.ts';
-import { DEFAULT_FOR_MS, isPairingId, type Pairing, PairingError, Pairings, type PromptState } from './pairing.ts';
+import {
+  DEFAULT_FOR_MS,
+  isPairingId,
+  MISMATCH,
+  type Pairing,
+  PairingError,
+  Pairings,
+  type PromptState,
+} from './pairing.ts';
 import { reloadAsk } from './reload-ask.ts';
+import { BrowserEnd, HttpMeetingPoint, linkBrowserSeat, type MeetingPoint, UNCONFIRMED } from './remote.ts';
 
 /** Screenshots and PDFs of long pages are large. */
 const MAX_PAYLOAD = 512 * 1024 * 1024;
@@ -89,7 +98,7 @@ type Route =
   | { kind: 'pairState' | 'pairAck'; id: string; claim: string }
   | { kind: 'pairings' }
   | { kind: 'unpair'; agent: string }
-  | { kind: 'refused'; reason: string };
+  | { kind: 'refused'; reason: string; unconfirmed?: true };
 
 /** How the relay learns that its folder holds newer code, and what it does then (src/relay/main.ts: exit, and launchd
  * starts it again on the new code). */
@@ -113,6 +122,8 @@ export interface RelayOptions {
   idleMs?: number;
   /** How long a command the relay sends itself may take (browser.ts, `OWN_COMMAND_MS`). */
   ownCommandMs?: number;
+  /** Where remote pairings meet (tests pass one in memory); the real one by default. */
+  meetingPoint?: MeetingPoint;
 }
 
 /** One command of an agent connects several times in a row: newer code waits until none has been connected this long,
@@ -166,6 +177,13 @@ export class Relay {
   private readonly pairedAgents = new Map<string, Set<Agent>>();
   /** Ends pairings past their time, every second. */
   private sweeper: NodeJS.Timeout | undefined;
+  private readonly meetingPoint: MeetingPoint;
+  /** The relay's end of each remote pairing the person allowed (remote.ts). */
+  private readonly remotes = new Map<string, BrowserEnd>();
+  /** Where each remote pairing that is not confirmed yet stands, for its page; and the number it shows. */
+  private readonly remoteSteps = new Map<string, { state: PromptState; check?: string }>();
+  /** The connections that came through the meeting point, and the pairing each belongs to. */
+  private readonly tunnelled = new WeakMap<object, string>();
   private readonly browsers: Browser[] = [];
   private readonly http: Server;
   private readonly sockets: SocketServer;
@@ -176,6 +194,7 @@ export class Relay {
     this.config = config;
     this.options = options;
     this.memory = new Memory(join(config.home, 'memory.json'));
+    this.meetingPoint = options.meetingPoint ?? new HttpMeetingPoint();
     this.pairings = new Pairings(join(config.home, 'pairings.json'), options.clock, (pairing) => {
       void this.pairingEnded(pairing);
     });
@@ -211,6 +230,8 @@ export class Relay {
     this.idle.unref();
     this.sweeper = setInterval(() => this.pairings.sweep(), 1000);
     this.sweeper.unref();
+    // Confirmed remote pairings meet their agents again through the meeting point.
+    for (const pairing of this.pairings.allowed()) if (pairing.remote !== undefined) this.startRemote(pairing);
   }
 
   /** Newer code for this relay or an extension that can take it, and agents connected but silent for `idleMs` with no
@@ -241,6 +262,7 @@ export class Relay {
     clearTimeout(this.quiet);
     clearInterval(this.idle);
     clearInterval(this.sweeper);
+    for (const end of this.remotes.values()) end.stop();
     for (const client of this.wss.clients) client.terminate();
     for (const browser of this.browsers) browser.link.close();
     await Promise.all([
@@ -502,8 +524,9 @@ export class Relay {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(PAIR_PAGE);
         return;
       }
-      if (route?.kind === 'refused') [status, body] = [403, { error: route.reason }];
-      else if (route?.kind === 'proof' && req.method === 'GET') {
+      if (route?.kind === 'refused') {
+        [status, body] = [403, { error: route.reason, ...(route.unconfirmed ? { unconfirmed: true } : {}) }];
+      } else if (route?.kind === 'proof' && req.method === 'GET') {
         const proof =
           route.pairing === undefined
             ? proofOf(this.config.token, route.nonce)
@@ -596,8 +619,20 @@ export class Relay {
   /** A pairing link opened, answered or ended in a browser. */
   private pairingEvent(
     browser: Browser,
-    event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairEnd' }>,
+    event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairConfirm' | 'pairEnd' }>,
   ): void {
+    if (event.event === 'pairConfirm') {
+      this.remoteConfirmed(browser, event.id, event.code, event.same).catch((error: unknown) =>
+        log(`${browser.name}: a number check failed:`, error),
+      );
+      return;
+    }
+    if (event.event === 'pairOpened' && event.remote !== undefined && !this.pairings.has(event.id)) {
+      this.remoteOpened(browser, { ...event, remote: event.remote }).catch((error: unknown) =>
+        log(`${browser.name}: a remote pairing link failed:`, error),
+      );
+      return;
+    }
     if (event.event === 'pairEnd') {
       const pairing = this.pairings.live(event.id);
       if (pairing !== undefined && pairing.install === browser.install && browser.install !== '') {
@@ -627,12 +662,30 @@ export class Relay {
     const tabs = this.prompts.get(event.id) ?? [];
     if (result.state === 'allowed' || result.state === 'refused') {
       this.prompts.delete(event.id);
+      const remote = result.state === 'allowed' && pairing.remote !== undefined;
       for (const tab of tabs) {
         const answered = tab.browser === browser;
-        this.sendPrompt(tab.browser, tab.tabId, event.id, answered ? result.state : 'used', pairing);
+        this.sendPrompt(
+          tab.browser,
+          tab.tabId,
+          event.id,
+          answered ? (remote ? 'connecting' : result.state) : 'used',
+          pairing,
+        );
       }
+      // A remote pairing's page goes on: connecting, then the number to compare.
+      if (remote)
+        this.prompts.set(
+          event.id,
+          tabs.filter((tab) => tab.browser === browser),
+        );
     }
-    if (result.state === 'allowed') {
+    if (result.state === 'allowed' && pairing.remote !== undefined) {
+      log(`${pairing.agent}: allowed in ${browser.name}; waiting for the agent at ${pairing.remote.host}`);
+      this.remoteSteps.set(pairing.id, { state: 'connecting' });
+      this.startRemote(pairing, event.code);
+      this.sendPairings(browser);
+    } else if (result.state === 'allowed') {
       log(`${pairing.agent}: paired with ${browser.name} until ${pairing.until}`);
       this.options.notify?.(
         `Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`,
@@ -659,6 +712,8 @@ export class Relay {
         ...(pairing === undefined ? {} : { agent: pairing.agent }),
         ...(until === undefined ? {} : { until }),
         browser: browser.name,
+        ...(pairing?.remote === undefined ? {} : { host: pairing.remote.host }),
+        ...(state === 'check' ? { check: this.remoteSteps.get(id)?.check ?? '' } : {}),
       })
       .catch((error: unknown) => log(`${browser.name}: a pairing page did not update:`, error));
   }
@@ -683,6 +738,19 @@ export class Relay {
   /** A pairing ended (by the person, by `tabrika unpair`, or by its time): its connections close, its tabs close, and
    * the person is told. A link nobody answered only updates its pages. */
   private async pairingEnded(pairing: Pairing): Promise<void> {
+    const end = this.remotes.get(pairing.id);
+    if (end !== undefined) {
+      this.remotes.delete(pairing.id);
+      void end.end();
+    }
+    if (pairing.remote !== undefined && pairing.state !== 'expired') {
+      // A remote pairing that ends before the person confirmed it: its page says so.
+      const shown: PromptState = pairing.why === MISMATCH ? 'mismatch' : 'expired';
+      for (const tab of this.prompts.get(pairing.id) ?? [])
+        this.sendPrompt(tab.browser, tab.tabId, pairing.id, shown, pairing);
+      this.prompts.delete(pairing.id);
+      this.remoteSteps.delete(pairing.id);
+    }
     if (pairing.state === 'expired') {
       for (const tab of this.prompts.get(pairing.id) ?? [])
         this.sendPrompt(tab.browser, tab.tabId, pairing.id, 'expired', pairing);
@@ -695,11 +763,122 @@ export class Relay {
     this.pairedAgents.delete(pairing.id);
     log(`${pairing.agent}: pairing ended (${pairing.why})`);
     if (pairing.install === undefined) return;
-    this.options.notify?.(`Tabrika: ${pairing.agent}'s access to ${pairing.browser} ended`);
+    // A remote pairing the person never confirmed gave no access: nothing to announce, no tab to close.
+    const granted = pairing.remote === undefined || pairing.acked === true;
+    if (granted) this.options.notify?.(`Tabrika: ${pairing.agent}'s access to ${pairing.browser} ended`);
     const browser = this.pairedBrowser(pairing);
     if (browser === undefined) return;
     this.sendPairings(browser);
+    if (!granted) return;
     await this.done(pairing.agent, pairing).catch((error: unknown) => log(`${pairing.agent}: tabs not closed:`, error));
+  }
+
+  /** A remote link the relay had not seen opened in a browser: a new pairing waiting for the person, with the checks a
+   * local `POST /pair` makes; a link that fails them shows as unknown. */
+  private async remoteOpened(
+    browser: Browser,
+    event: { tabId: number; id: string; code: string; remote: { agent: string; forMs: number } },
+  ): Promise<void> {
+    const { agent, forMs } = event.remote;
+    try {
+      if (!isAgentName(agent)) throw new PairingError(400, `tabrika: ${agent} is not an agent name`);
+      if ([...this.agents].some((each) => each.name === agent && !this.isPaired(each))) {
+        throw new PairingError(409, `tabrika: an agent named ${agent} is connected with the relay token`);
+      }
+      const leftIn = await this.browsersWithTabsOf(agent);
+      if (leftIn.length > 0)
+        throw new PairingError(409, `tabrika: tabs of ${agent} are still open in ${leftIn.join(', ')}`);
+      const remote = { host: this.meetingPoint.host, seat: linkBrowserSeat(event.code) };
+      this.pairings.remoteAsk(event.id, event.code, agent, forMs, remote);
+      log(`${agent}: a remote pairing link opened (${event.id}), waiting 10 minutes for the person`);
+    } catch (error) {
+      // the page then shows the link as unknown
+      log(`${browser.name}: a remote pairing link was not taken: ${error instanceof Error ? error.message : error}`);
+    }
+    this.pairingEvent(browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
+  }
+
+  /** The relay's end of a remote pairing: with the link's code right after Allow, with K after a restart. */
+  private startRemote(pairing: Pairing, code?: string): void {
+    const remote = pairing.remote;
+    if (remote === undefined || this.remotes.has(pairing.id)) return;
+    const end = new BrowserEnd(
+      this.meetingPoint,
+      {
+        id: pairing.id,
+        agent: pairing.agent,
+        forMs: pairing.forMs,
+        seat: remote.seat,
+        ...(code === undefined ? {} : { code }),
+        ...(remote.key === undefined ? {} : { key: remote.key }),
+      },
+      {
+        first: (check) => {
+          if (end.state.key !== undefined) remote.key = end.state.key;
+          this.pairings.changed(); // K first, then the seat's new secret (saved)
+          log(`${pairing.agent}: the agent connected through the meeting point; the person compares the numbers`);
+          this.remoteStep(pairing, 'check', check);
+        },
+        saved: () => {
+          remote.seat = end.state.seat;
+          this.pairings.changed();
+        },
+        stream: (socket) => {
+          if (this.pairings.live(pairing.id) === undefined) {
+            socket.destroy();
+            return;
+          }
+          this.tunnelled.set(socket, pairing.id);
+          this.http.emit('connection', socket);
+        },
+        status: (state, why) => {
+          if (state === 'gone') {
+            if (this.pairings.live(pairing.id) !== undefined) void this.endPairing(pairing, why);
+            return;
+          }
+          if (state === 'down') log(`${pairing.agent}: ${why}`);
+          const step = this.remoteSteps.get(pairing.id)?.state;
+          if (state === 'down' && step === 'connecting') this.remoteStep(pairing, 'meeting-point-down');
+          if (state === 'up' && step === 'meeting-point-down') this.remoteStep(pairing, 'connecting');
+        },
+      },
+    );
+    this.remotes.set(pairing.id, end);
+    end.start();
+    // Confirmed before a restart: the meeting point hears it again, in case the first word never reached it.
+    if (pairing.acked === true && pairing.until !== undefined) end.confirm(Date.parse(pairing.until));
+  }
+
+  /** A remote pairing's page moves to its next step. */
+  private remoteStep(pairing: Pairing, state: PromptState, check?: string): void {
+    this.remoteSteps.set(pairing.id, { state, ...(check === undefined ? {} : { check }) });
+    for (const tab of this.prompts.get(pairing.id) ?? [])
+      this.sendPrompt(tab.browser, tab.tabId, pairing.id, state, pairing);
+  }
+
+  /** The person compared the numbers, in the browser that allowed the pairing: the same confirms it at the meeting point
+   * and the relay serves the agent from now on; different ends it. */
+  private async remoteConfirmed(browser: Browser, id: string, code: string, same: boolean): Promise<void> {
+    const pairing = this.pairings.live(id);
+    if (pairing === undefined || browser.install === '' || pairing.install !== browser.install) return;
+    if (this.remoteSteps.get(id)?.state !== 'check') return;
+    const answer = this.pairings.confirm(id, code, same);
+    if (answer === 'mismatch') {
+      log(`${pairing.agent}: not paired, the numbers differed`);
+      await this.pairingEnded(pairing);
+      return;
+    }
+    if (answer !== 'confirmed') return;
+    const until = Date.parse(pairing.until ?? '');
+    this.remotes.get(id)?.confirm(until);
+    for (const tab of this.prompts.get(id) ?? []) this.sendPrompt(tab.browser, tab.tabId, id, 'allowed', pairing);
+    this.prompts.delete(id);
+    this.remoteSteps.delete(id);
+    log(`${pairing.agent}: paired with ${browser.name} through ${pairing.remote?.host} until ${pairing.until}`);
+    this.options.notify?.(
+      `Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`,
+    );
+    this.sendPairings(browser);
   }
 
   /** The agent is done: its tabs close, in every browser (in its own only, for a paired agent). A browser that fails is
@@ -730,10 +909,15 @@ export class Relay {
    * user's own programs only: never from a web page (it sends an Origin) or through another host name (DNS rebinding).
    */
   private route(req: IncomingMessage): Route | undefined {
+    // A connection through the meeting point is its pairing's, by the key its TLS was made with: no Host to check, no
+    // token to read, and none of the routes that ask, list or end pairings.
+    const tunnel = this.tunnelled.get(req.socket);
     const hosts = [`127.0.0.1:${this.config.port}`, `localhost:${this.config.port}`];
-    if (req.headers.origin !== undefined || !hosts.includes(req.headers.host ?? '')) return undefined;
+    if (req.headers.origin !== undefined) return undefined;
+    if (tunnel === undefined && !hosts.includes(req.headers.host ?? '')) return undefined;
     const { pathname, searchParams } = new URL(req.url ?? '/', 'http://relay');
     const pair = PAIR_ROUTE.exec(pathname);
+    if (pair && tunnel !== undefined) return undefined;
     if (pair) {
       const [, id, step] = pair;
       if (id === undefined) return { kind: 'pair' };
@@ -742,12 +926,17 @@ export class Relay {
       return { kind: step === 'state' ? 'pairState' : 'pairAck', id, claim };
     }
     const [, kind, value = ''] = ROUTE.exec(pathname) ?? [];
+    if (kind === 'proof' && tunnel !== undefined) return undefined;
     if (kind === 'proof') {
       const pairing = searchParams.get('pairing') ?? undefined;
       if (!NONCE.test(value) || (pairing !== undefined && !isPairingId(pairing))) return undefined;
       return { kind: 'proof', nonce: value, pairing };
     }
-    const auth = this.auth(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '');
+    const auth =
+      tunnel === undefined
+        ? this.auth(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '')
+        : this.tunnelAuth(tunnel);
+    if (auth === 'unconfirmed') return { kind: 'refused', reason: UNCONFIRMED, unconfirmed: true };
     if (auth === undefined) return undefined;
     const paired = auth.by === 'pairing' ? auth.pairing : undefined;
     if (kind === 'pairings' || kind === 'unpair') {
@@ -785,6 +974,13 @@ export class Relay {
     // pairing's bounds (ws#14736 review).
     const webOnly = paired !== undefined || searchParams.get('web') === 'only';
     return { kind: 'connect', agent: value, browser, allTabs, pace, webOnly, auth };
+  }
+
+  /** A tunnelled connection's pairing: served once the person confirmed the number, refused before, none once ended. */
+  private tunnelAuth(id: string): Auth | 'unconfirmed' | undefined {
+    const pairing = this.pairings.live(id);
+    if (pairing?.remote === undefined) return undefined;
+    return pairing.acked === true ? { by: 'pairing', pairing } : 'unconfirmed';
   }
 
   /** The relay token, or the token of a live pairing. */

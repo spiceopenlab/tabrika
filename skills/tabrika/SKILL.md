@@ -50,6 +50,13 @@ on the web only (no `file:` page, no upload of a file of the Mac), in your own t
 the Tabrika icon's menu; your tabs then close. The token file is a secret: never print, copy or commit it. `tabrika
 pairings` and `tabrika unpair <agent>` need this Mac's own token: they are the person's.
 
+On another computer than the person's browser (Tabrika 0.8.0 or later on both), add `--remote` (no `--expect`): the
+link goes through `pair.spiceopenlab.com`. Send it in a private message, never a channel. After the person clicks
+Allow, `tabrika pair` prints a 6-digit number: post it in the same thread and ask them to click Same number only if
+their page shows the same one; never answer for them. The command ends once a browser confirms, but use the pairing
+only after the person says in that thread that they saw your number: a link someone else read first pairs you with
+them. Then work with `TABRIKA_TOKEN_FILE=<path>` as above (a local tunnel starts by itself).
+
 ## The loop
 
 ```bash

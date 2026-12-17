@@ -44,10 +44,34 @@ export interface Pairing {
   acked?: boolean;
   /** Why it ended, for the log and the asker. */
   why?: string;
+  /** A remote pairing (part 2): it goes through the meeting point, and `acked` means the person confirmed the number. */
+  remote?: RemoteKept;
 }
 
-/** What a link's page shows: `state` is `ask` while it can be answered. */
-export type PromptState = 'ask' | 'allowed' | 'refused' | 'used' | 'expired' | 'unknown';
+/** What the relay keeps of a remote pairing: the meeting point, the browser seat's secret now, and K once the agent
+ * connected. In clear, in pairings.json at mode 600, as the agent's token file holds its side. */
+export interface RemoteKept {
+  host: string;
+  seat: string;
+  key?: string;
+}
+
+/** Why a remote pairing ended when the person said the numbers differ. */
+export const MISMATCH = 'the person saw another number than the agent';
+
+/** What a link's page shows: `state` is `ask` while it can be answered. A remote link's page also shows the steps after
+ * Allow (`connecting`, `check`) and its ends (`mismatch`, `meeting-point-down`). */
+export type PromptState =
+  | 'ask'
+  | 'allowed'
+  | 'refused'
+  | 'used'
+  | 'expired'
+  | 'unknown'
+  | 'connecting'
+  | 'check'
+  | 'mismatch'
+  | 'meeting-point-down';
 
 /** What the asker reads with its claim. The token comes with every read once allowed, until the asker's `ack`. */
 export interface ClaimView {
@@ -144,6 +168,63 @@ export class Pairings {
     this.all.set(pairing.id, pairing);
     this.save();
     return { pairing, code, claim };
+  }
+
+  /** A remote link the relay had not seen, opened in a browser: a pairing waiting for the person, like `ask`'s, but its
+   * id, code, agent and length come from the link the agent made, and it has no claim (the agent's end takes K through
+   * the meeting point instead of a token). */
+  remoteAsk(id: string, code: string, agent: string, forMs: number, remote: RemoteKept): Pairing {
+    if (!ID.test(id) || !SECRET.test(code) || this.all.has(id)) {
+      throw new PairingError(400, 'tabrika: not a new remote link');
+    }
+    if (!Number.isInteger(forMs) || forMs < 60_000 || forMs > MAX_FOR_MS) {
+      throw new PairingError(400, 'tabrika: a pairing lasts from 1 minute to 7 days');
+    }
+    this.sweep();
+    if (this.holding(agent) !== undefined) throw new PairingError(409, `tabrika: ${agent} already has a pairing`);
+    if (this.waiting().length >= MAX_WAITING) {
+      throw new PairingError(409, `tabrika: ${MAX_WAITING} pairings already wait for an answer`);
+    }
+    const now = this.now();
+    const pairing: Pairing = {
+      id,
+      agent,
+      forMs,
+      created: new Date(now).toISOString(),
+      codeUntil: new Date(now + CODE_MS).toISOString(),
+      codeHash: hash(code),
+      claimHash: '',
+      state: 'waiting',
+      remote,
+    };
+    this.all.set(id, pairing);
+    this.save();
+    return pairing;
+  }
+
+  /** Whether the relay holds a pairing with this id, in any state. */
+  has(id: string): boolean {
+    return this.all.has(id);
+  }
+
+  /** The person compared a live remote pairing's number with the agent's, on the page of its link (`code`): the same
+   * confirms it, a different one ends it. Undefined when the id, the code or the state does not fit. */
+  confirm(id: string, code: string, same: boolean): 'confirmed' | 'mismatch' | undefined {
+    const pairing = this.live(id);
+    if (pairing?.remote?.key === undefined || pairing.acked || !SECRET.test(code)) return undefined;
+    if (!sameHash(code, pairing.codeHash)) return undefined;
+    if (!same) {
+      this.finish(pairing, 'ended', MISMATCH);
+      return 'mismatch';
+    }
+    pairing.acked = true;
+    this.save();
+    return 'confirmed';
+  }
+
+  /** Keeps a change the relay made to a pairing's `remote`. */
+  changed(): void {
+    this.save();
   }
 
   /** The waiting or live pairing that holds this agent name, if any. */
@@ -281,7 +362,9 @@ export class Pairings {
         pairing.allowedAt !== undefined &&
         Date.parse(pairing.allowedAt) + CLAIM_MS <= now
       ) {
-        this.finish(pairing, 'ended', 'its asker never took its token', false);
+        const why =
+          pairing.remote === undefined ? 'its asker never took its token' : 'nobody confirmed the number in 10 minutes';
+        this.finish(pairing, 'ended', why, false);
         ended.push(pairing);
       } else if (
         pairing.state !== 'waiting' &&
@@ -299,6 +382,11 @@ export class Pairings {
   private finish(pairing: Pairing, state: PairingState, why: string, save = true): void {
     pairing.state = state;
     pairing.why = why;
+    // An ended remote pairing keeps no key: the day its record stays is for its page and the log, not for K.
+    if (pairing.remote !== undefined) {
+      delete pairing.remote.key;
+      pairing.remote.seat = '';
+    }
     this.unclaimed.delete(pairing.id);
     if (save) this.save();
   }
@@ -314,8 +402,17 @@ export class Pairings {
     for (const pairing of kept.pairings ?? []) {
       if (typeof pairing?.id !== 'string' || !ID.test(pairing.id)) continue;
       // A token the asker had not taken was in memory only: that pairing can no longer be used.
-      if (pairing.state === 'allowed' && !pairing.acked)
-        Object.assign(pairing, { state: 'ended', why: 'the relay restarted before its asker took its token' });
+      if (pairing.state === 'allowed' && !pairing.acked) {
+        const why =
+          pairing.remote === undefined
+            ? 'the relay restarted before its asker took its token'
+            : 'the relay restarted before the person confirmed the number';
+        Object.assign(pairing, { state: 'ended', why });
+        if (pairing.remote !== undefined) {
+          delete pairing.remote.key;
+          pairing.remote.seat = '';
+        }
+      }
       this.all.set(pairing.id, pairing);
     }
   }

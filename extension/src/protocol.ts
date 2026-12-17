@@ -48,14 +48,29 @@ export interface Operations {
 }
 
 /** A pairing link's page (ws#14736). `state`: `ask` while it can be answered; `allowed`, `refused`, `used`, `expired` or
- * `unknown` after. `until`: when an allowed pairing would end, ISO 8601. */
+ * `unknown` after. A remote link (part 2, 0.8.0) adds `connecting` (allowed, waiting for the agent through the meeting
+ * point), `check` (the number to compare, in `check`), `mismatch` (the person said the numbers differ) and
+ * `meeting-point-down`. `until`: when an allowed pairing would end, ISO 8601. `host`: the meeting point a remote link
+ * goes through. */
 export interface PairPrompt {
   tabId: number;
   id: string;
-  state: 'ask' | 'allowed' | 'refused' | 'used' | 'expired' | 'unknown';
+  state:
+    | 'ask'
+    | 'allowed'
+    | 'refused'
+    | 'used'
+    | 'expired'
+    | 'unknown'
+    | 'connecting'
+    | 'check'
+    | 'mismatch'
+    | 'meeting-point-down';
   agent?: string;
   until?: string;
   browser?: string;
+  host?: string;
+  check?: string;
 }
 
 /** A live pairing of this browser profile, for its End item. */
@@ -108,10 +123,13 @@ export type Event =
   | { event: 'tabRemoved'; tabId: number }
   /** What the downloads bubble is as an agent's download begins or ends, for the relay's log (0.6.4). */
   | { event: 'downloadsBubble'; why: string; quiet: boolean; focus: string; agentDownloads: number }
-  /** A tab that is not an agent's and not debugged went to one of the relay's pairing links (0.7.0). */
-  | { event: 'pairOpened'; tabId: number; id: string; code: string }
+  /** A tab that is not an agent's and not debugged went to one of the relay's pairing links (0.7.0), or to a remote
+   * link of the meeting point (`remote`: the agent and the length its fragment names, 0.8.0). */
+  | { event: 'pairOpened'; tabId: number; id: string; code: string; remote?: { agent: string; forMs: number } }
   /** The person clicked Allow or Refuse on a pairing link's page. */
   | { event: 'pairAnswer'; id: string; code: string; allow: boolean }
+  /** The person compared a remote pairing's number with the agent's: the same, or not (0.8.0). */
+  | { event: 'pairConfirm'; id: string; code: string; same: boolean }
   /** The person ended a pairing from the icon's menu. */
   | { event: 'pairEnd'; id: string };
 

@@ -1,0 +1,130 @@
+// The meeting point's smoke test, run after each deploy of broker/: `pnpm smoke-broker` (or `pnpm smoke-broker <host>`).
+// It makes one throwaway pairing on the live Worker, joins a control socket and one connection, passes bytes both ways,
+// re-registers both seats, confirms and ends it. Each step passes or says why; it prints no secret, and the room it makes
+// is gone at the end (or by itself 10 minutes later if a step fails).
+import { createHash, randomBytes } from 'node:crypto';
+
+const host = process.argv[2] ?? 'pair.spiceopenlab.com';
+const STEP_MS = 10_000;
+
+const secret = () => randomBytes(32).toString('base64url');
+const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
+const id = randomBytes(16).toString('base64url');
+const connection = randomBytes(16).toString('base64url');
+const seats = { agent: secret(), browser: secret() };
+
+let failed = false;
+function result(ok: boolean, step: string, why = ''): void {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${step}${why ? `: ${why}` : ''}`);
+  if (!ok) failed = true;
+}
+
+async function post(path: string, body: unknown, seat?: string, extra: Record<string, string> = {}) {
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...extra };
+  if (seat !== undefined) headers.authorization = `Seat ${seat}`;
+  const response = await fetch(`https://${host}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  return { status: response.status, body: (await response.json().catch(() => ({}))) as Record<string, unknown> };
+}
+
+/** A WebSocket to the room, with the frames it receives. */
+async function socket(path: string, seat: string) {
+  const ws = new WebSocket(`wss://${host}${path}`, {
+    headers: { authorization: `Seat ${seat}` },
+  } as unknown as string[]);
+  ws.binaryType = 'arraybuffer';
+  const frames: (string | ArrayBuffer)[] = [];
+  const closed = new Promise<number>((resolve) => ws.addEventListener('close', (event) => resolve(event.code)));
+  ws.addEventListener('message', (event) => frames.push(event.data as string | ArrayBuffer));
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener('open', () => resolve());
+    ws.addEventListener('error', () => reject(new Error(`${path.split('/').at(-1)} did not open`)));
+  });
+  /** The next frame that matches, within a step's time. */
+  const frame = async (match: (data: string | ArrayBuffer) => boolean): Promise<string | ArrayBuffer> => {
+    const until = Date.now() + STEP_MS;
+    while (Date.now() < until) {
+      const at = frames.findIndex(match);
+      const [found] = at >= 0 ? frames.splice(at, 1) : [];
+      if (found !== undefined) return found;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error('no such frame in time');
+  };
+  return { ws, frame, closed };
+}
+
+const text = (data: string | ArrayBuffer) => (typeof data === 'string' ? data : new TextDecoder().decode(data));
+
+async function main(): Promise<void> {
+  const page = await fetch(`https://${host}/pair/${id}`);
+  const html = await page.text();
+  result(
+    page.status === 200 &&
+      /script-src 'none'/.test(page.headers.get('content-security-policy') ?? '') &&
+      !/<script/i.test(html),
+    'the link page is static, with no script',
+  );
+  const made = await post('/v1/pairings', { id, agentSeat: hash(seats.agent), browserSeat: hash(seats.browser) });
+  result(made.status === 201, 'a pairing room is made', `${made.status}`);
+  const fromPage = await post('/v1/pairings', { id }, undefined, { origin: 'https://example.com' });
+  result(fromPage.status === 403, 'a web page is refused', `${fromPage.status}`);
+
+  const control = await socket(`/v1/pairings/${id}/control`, seats.browser);
+  result(true, 'the browser seat opens its control socket');
+  const agent = await socket(`/v1/pairings/${id}/c/${connection}`, seats.agent);
+  const announced = await control.frame((data) => text(data).includes(connection));
+  result(JSON.parse(text(announced)).open === connection, 'the control socket hears of the new connection');
+  const browser = await socket(`/v1/pairings/${id}/c/${connection}`, seats.browser);
+  result(
+    JSON.parse(text(await agent.frame((data) => typeof data === 'string'))).joined === true,
+    'the agent hears the browser joined',
+  );
+  agent.ws.send(new TextEncoder().encode('ping'));
+  result(
+    text(await browser.frame((data) => typeof data !== 'string')) === 'ping',
+    'bytes pass from the agent to the browser',
+  );
+  browser.ws.send(new TextEncoder().encode('pong'));
+  result(
+    text(await agent.frame((data) => typeof data !== 'string')) === 'pong',
+    'bytes pass from the browser to the agent',
+  );
+
+  const next = { agent: secret(), browser: secret() };
+  const first = await post(`/v1/pairings/${id}/seat`, { next: hash(next.agent) }, seats.agent);
+  const second = await post(`/v1/pairings/${id}/seat`, { next: hash(next.browser) }, seats.browser);
+  result(first.body.seated === false && second.body.seated === true, 'both seats re-register');
+  const seatedCodes = await Promise.all([control.closed, agent.closed, browser.closed]);
+  result(
+    seatedCodes.every((code) => code === 4004),
+    'seating closes every socket opened with the link secrets',
+    seatedCodes.join(' '),
+  );
+  const old = await post(`/v1/pairings/${id}/end`, {}, seats.agent);
+  result(old.status === 403, 'the link secrets work no more', `${old.status}`);
+
+  const relay = await socket(`/v1/pairings/${id}/control`, next.browser);
+  const until = Date.now() + 3_600_000;
+  relay.ws.send(JSON.stringify({ confirm: until }));
+  const confirmed = await relay.frame((data) => text(data).includes('confirmed'));
+  result(JSON.parse(text(confirmed)).confirmed === until, 'the relay, back with its new secret, confirms the pairing');
+
+  const ended = await post(`/v1/pairings/${id}/end`, {}, next.agent);
+  result(ended.status === 200, 'the agent seat ends it', `${ended.status}`);
+  const code = await relay.closed;
+  result(code === 4001, 'its control socket closes', `${code}`);
+  const gone = await post(`/v1/pairings/${id}/end`, {}, next.agent);
+  result(gone.status === 404, 'the room is gone', `${gone.status}`);
+}
+
+const timer = setTimeout(() => {
+  result(false, 'the smoke test', 'took over 60 s');
+  process.exit(1);
+}, 60_000);
+main()
+  .catch((error: unknown) => result(false, 'the smoke test', error instanceof Error ? error.message : String(error)))
+  .finally(() => {
+    clearTimeout(timer);
+    console.log(failed ? `The meeting point at ${host} failed its smoke test.` : `The meeting point at ${host} works.`);
+    process.exit(failed ? 1 : 0);
+  });

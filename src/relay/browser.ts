@@ -125,7 +125,8 @@ export class Browser {
   }
 
   /** Where the relay hears of pairing links and answers in this browser (relay.ts). */
-  onPairing: (event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairEnd' }>) => void = () => {};
+  onPairing: (event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairConfirm' | 'pairEnd' }>) => void =
+    () => {};
 
   /** Its extension runs old code and cannot reload itself: agents wait until the person reloads it once. */
   needsReload = false;
@@ -434,6 +435,7 @@ export class Browser {
         break;
       case 'pairOpened':
       case 'pairAnswer':
+      case 'pairConfirm':
       case 'pairEnd':
         this.onPairing(event);
         break;

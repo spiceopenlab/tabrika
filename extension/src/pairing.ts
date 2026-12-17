@@ -4,6 +4,38 @@ import type { PairingItem } from './protocol.ts';
 /** A pairing link of a relay on this computer: `http://127.0.0.1:<port>/pair/<id>#<code>`. */
 const LINK = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/pair\/([A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})$/;
 
+/** The meeting point of remote pairings (ws#14736 part 2): the one host whose links Tabrika takes. */
+export const MEETING_POINT = 'pair.spiceopenlab.com';
+
+/** A remote link: `https://<meeting point>/pair/<id>#<code>.<agent>.<seconds>`. The agent's name and the pairing's length
+ * ride in the fragment, which no server sees, and are bound into the first connection's key: a link edited to show
+ * another name or length never pairs. */
+const REMOTE = /^https:\/\/pair\.spiceopenlab\.com\/pair\/([A-Za-z0-9_-]{22})#([^#]+)$/;
+const FRAGMENT = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{1,64})\.(\d{2,6})$/;
+
+/** A remote pairing's link, as the agent makes it and the browser reads it. */
+export interface RemoteLink {
+  id: string;
+  code: string;
+  agent: string;
+  /** How long it lasts once allowed: whole seconds, from 1 minute to 7 days. */
+  forMs: number;
+}
+
+/** The code, agent and length a remote link's fragment holds; undefined when it is not one. */
+export function remoteFragment(fragment: string): Omit<RemoteLink, 'id'> | undefined {
+  const [, code, agent, seconds] = FRAGMENT.exec(fragment) ?? [];
+  if (code === undefined || agent === undefined || seconds === undefined) return undefined;
+  const forMs = Number(seconds) * 1000;
+  if (forMs < 60_000 || forMs > 7 * 24 * 60 * 60_000) return undefined;
+  return { code, agent, forMs };
+}
+
+/** A remote link's address. */
+export function remoteLinkText({ id, code, agent, forMs }: RemoteLink, host = MEETING_POINT): string {
+  return `https://${host}/pair/${id}#${code}.${agent}.${Math.round(forMs / 1000)}`;
+}
+
 export interface LinkCheck {
   /** The tab's address, its fragment included. */
   url: string;
@@ -15,13 +47,23 @@ export interface LinkCheck {
   attached: boolean;
 }
 
-/** The link's id and code when the tab shows a pairing link of this extension's relay, in a tab of the person that no
- * debugger drives; else undefined, and the extension does nothing with it. */
-export function pairingLinkIn({ url, port, agentTab, attached }: LinkCheck): { id: string; code: string } | undefined {
+/** A link the extension takes: a local one of its relay, or a remote one (`remote` set). */
+export interface OpenedLink {
+  id: string;
+  code: string;
+  remote?: { agent: string; forMs: number };
+}
+
+/** The link's id and code when the tab shows a pairing link of this extension's relay, or a remote link of the meeting
+ * point, in a tab of the person that no debugger drives; else undefined, and the extension does nothing with it. */
+export function pairingLinkIn({ url, port, agentTab, attached }: LinkCheck): OpenedLink | undefined {
   if (port === undefined || agentTab || attached) return undefined;
   const [, linkPort, id, code] = LINK.exec(url) ?? [];
-  if (id === undefined || code === undefined || Number(linkPort) !== port) return undefined;
-  return { id, code };
+  if (id !== undefined && code !== undefined) return Number(linkPort) === port ? { id, code } : undefined;
+  const [, remoteId, fragment] = REMOTE.exec(url) ?? [];
+  const parts = fragment === undefined ? undefined : remoteFragment(fragment);
+  if (remoteId === undefined || parts === undefined) return undefined;
+  return { id: remoteId, code: parts.code, remote: { agent: parts.agent, forMs: parts.forMs } };
 }
 
 /** The menu id of a pairing's End item. */

@@ -19,6 +19,11 @@ public issue for it.
 - **A paired agent gets one profile, by your click.** An agent paired by a link holds no relay token: its token works
   only for its agent name, in the profile where you clicked Allow on the extension's own page, on its own tabs and on
   the web only (no `file:` page, so it cannot read this Mac's token through the browser), until it lapses or you end it, and the Mac shows a notification at every Allow and every end.
+- **A remote pairing is end to end.** An agent on another computer reaches the relay through the meeting point
+  (`pair.spiceopenlab.com`, broker/), which passes TLS records it cannot read: TLS 1.2 with a pre-shared key, the
+  link's code for the first connection and then a key K both ends derive from it. Both ends show a number derived from
+  that first handshake; the relay serves the agent nothing until you confirm the numbers match, and different numbers
+  end the pairing. The link's name and length are bound into the first key, so an edited link never pairs.
 - **MCP agents stay on the web.** The MCP server's agents open web addresses only (never `file:`), put no file of the
   Mac in a form, run only page actions and reads with the flags each command needs, and never your tabs, whatever
   your environment says. The relay holds them to the first two as well.
@@ -39,6 +44,14 @@ browser. The command filter guards against a confused or misled agent; it is not
 or a pairing link, but an agent on this Mac that can click for you (macOS automation, System Events) could allow a
 link it asked for. The notification at every Allow is how you see a pairing you did not make; end it from the
 Tabrika icon's menu or with `tabrika unpair`.
+
+**A remote link is a secret until its agent connects.** Anyone who reads it first can pose as your browser to the agent
+(never as the agent to your browser, which needs the agent's own secret): the agent would then talk to them. Your page
+then never shows a number, so nothing of your browser is shared, and an agent uses a remote pairing only once you say
+you saw its number. They can also end the pairing before it is confirmed, never serve or confirm it. Send links in a
+private message. The meeting point sees when and from where each end connects and how many bytes pass; its page at the
+link's address shows for a moment before Tabrika's own replaces it, and a meeting point that served script there could
+read the link's code: it would still make two handshakes, and you would see two numbers.
 
 **A command-line agent reaches what you reach.** Through the `tabrika` command an agent may open local `file:` pages
 (the extension's "Allow access to file URLs") and upload any file you can read: an agent with a shell on your Mac can

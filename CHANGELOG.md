@@ -5,6 +5,19 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.8.0 (2026-12-17)
+
+- **Pairing an agent on another computer.** `tabrika pair <agent> --remote --token-file <path>` gives a link through
+  the meeting point `pair.spiceopenlab.com`, which passes encrypted bytes between the two ends and nothing else. You
+  open the link in the profile the agent may use: the page names the agent, how long, and the meeting point. After
+  Allow, the page and the agent each show a 6-digit number; click Same number only if the agent shows the same one.
+  The two ends talk TLS with a pre-shared key (the link's code, then a key of their own), and the relay serves the agent
+  nothing until you confirm; different numbers end the pairing. Then it works like a local pairing: one profile, the
+  web only, its own tabs, until it ends. Both computers need 0.8.0 or later.
+- `tabrika tunnel <token file>` serves a remote pairing on 127.0.0.1 with a local token of its own; the CLI and the MCP
+  server start it when they need it, and it needs nothing from `~/.tabrika`.
+- The meeting point (broker/) cuts a confirmation past its 7-day limit to that limit instead of refusing it.
+
 ## 0.7.0 (2026-12-17)
 
 - **Pairing by a link.** An agent that cannot read this Mac's Tabrika token (a sandboxed one) runs

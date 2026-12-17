@@ -3,7 +3,17 @@
 
 export {};
 
-type State = 'ask' | 'allowed' | 'refused' | 'used' | 'expired' | 'unknown';
+type State =
+  | 'ask'
+  | 'allowed'
+  | 'refused'
+  | 'used'
+  | 'expired'
+  | 'unknown'
+  | 'connecting'
+  | 'check'
+  | 'mismatch'
+  | 'meeting-point-down';
 type Shown = State | 'loading' | 'sending' | 'relay-down';
 
 interface Prompt {
@@ -13,16 +23,25 @@ interface Prompt {
   agent?: string;
   until?: string;
   browser?: string;
+  /** The meeting point of a remote link (an agent on another computer). */
+  host?: string;
+  /** The number to compare with the agent's, in `check`. */
+  check?: string;
 }
 
 /** How long the page waits for the relay before it says it does not answer (nothing is paired then). */
 const RELAY_WAIT_MS = 5000;
 const READ_EVERY_MS = 1000;
-const FINAL: readonly Shown[] = ['allowed', 'refused', 'used', 'expired', 'unknown'];
+/** How long the number shows before its buttons answer. */
+const CHECK_ARM_MS = 1500;
+const FINAL: readonly Shown[] = ['allowed', 'refused', 'used', 'expired', 'unknown', 'mismatch'];
+/** The states with the two buttons: Allow or Refuse, then for a remote link Same number or Different. */
+const ASKING: readonly Shown[] = ['ask', 'check'];
 
 const title = byId('title');
 const grant = byId('grant');
 const detail = byId('detail');
+const number = byId('number');
 const buttons = byId('buttons');
 const allow = byId('allow') as HTMLButtonElement;
 const refuse = byId('refuse') as HTMLButtonElement;
@@ -55,15 +74,39 @@ function profileText(browser: string | undefined): string {
 }
 
 function show(next: Shown): void {
+  const previous = shown;
   shown = next;
   const agent = current?.agent ?? 'The agent';
   const browser = profileText(current?.browser);
   const until = whenText(current?.until);
+  const host = current?.host;
   const texts: Record<Shown, [string, string]> = {
     loading: ['Checking this link…', ''],
     ask: [
       `Let ${agent} use ${browser}?`,
-      'Nothing happens until you click Allow. Refuse, or closing this tab, gives it nothing.',
+      host === undefined
+        ? 'Nothing happens until you click Allow. Refuse, or closing this tab, gives it nothing.'
+        : `${agent} works from another computer, through ${host}. After Allow you compare a number with the one ` +
+          `${agent} shows, and nothing is shared until they match. Refuse, or closing this tab, gives it nothing.`,
+    ],
+    connecting: [
+      `Waiting for ${agent}`,
+      `It connects from its computer through ${host ?? 'the meeting point'}. Keep this tab open: next you compare a ` +
+        'number with the one it shows. Nothing is shared yet.',
+    ],
+    check: [
+      `Does ${agent} show this number?`,
+      `Ask ${agent} for its number, where you got the link, and compare every digit. Click Same number only if they ` +
+        'all match. Nothing is shared until you do.',
+    ],
+    mismatch: [
+      'Not paired',
+      'The numbers differed, so something may sit between you and the agent. Nothing was shared.',
+    ],
+    'meeting-point-down': [
+      'The meeting point does not answer',
+      `Tabrika cannot reach ${host ?? 'the meeting point'} and keeps trying. Nothing is shared. If it lasts, ask ` +
+        'the agent for a new link later.',
     ],
     sending: ['Sending your answer…', ''],
     allowed: [
@@ -85,11 +128,22 @@ function show(next: Shown): void {
   const [heading, more] = texts[next];
   title.textContent = heading;
   detail.textContent = more;
-  const asking = next === 'ask';
-  grant.hidden = !asking;
+  const asking = ASKING.includes(next);
+  grant.hidden = next !== 'ask';
   buttons.hidden = !asking;
   allow.disabled = refuse.disabled = !asking;
-  if (asking) {
+  // The number takes the place of Allow: a second click meant for Allow must not land on Same number.
+  if (next === 'check' && previous !== 'check') {
+    allow.disabled = refuse.disabled = true;
+    setTimeout(() => {
+      if (shown === 'check') allow.disabled = refuse.disabled = false;
+    }, CHECK_ARM_MS);
+  }
+  allow.textContent = next === 'check' ? 'Same number' : 'Allow';
+  refuse.textContent = next === 'check' ? 'Different' : 'Refuse';
+  number.hidden = next !== 'check';
+  number.textContent = next === 'check' ? (current?.check ?? '') : '';
+  if (next === 'ask') {
     grant.textContent =
       `If you allow it, ${agent} can do in this profile what you can, on every site you are signed in to, ` +
       `the ERP included, until ${until}. What it does shows as yours. It works in background tabs, ` +
@@ -103,7 +157,7 @@ function apply(next: Prompt | null): void {
   if (next === null) return;
   const changed = current?.state !== next.state;
   current = next;
-  if (shown === 'sending' && next.state === 'ask') return; // the answer is on its way
+  if (shown === 'sending' && ASKING.includes(next.state)) return; // the answer is on its way
   if (changed || shown !== next.state) show(next.state);
 }
 
@@ -121,12 +175,14 @@ async function read(): Promise<void> {
   setTimeout(() => void read(), READ_EVERY_MS);
 }
 
-/** Only the person's own click answers: a click sent by a script (not trusted) does nothing. */
+/** Only the person's own click answers: a click sent by a script (not trusted) does nothing. On a remote link's number
+ * the same two buttons say whether it matches the agent's. */
 async function answer(event: MouseEvent, yes: boolean): Promise<void> {
-  if (!event.isTrusted || shown !== 'ask') return;
+  if (!event.isTrusted || !ASKING.includes(shown)) return;
+  const message = shown === 'check' ? { kind: 'pairConfirm', same: yes } : { kind: 'pairAnswer', allow: yes };
   show('sending');
   waitingSince = Date.now();
-  const sent = (await chrome.runtime.sendMessage({ kind: 'pairAnswer', allow: yes }).catch(() => false)) as boolean;
+  const sent = (await chrome.runtime.sendMessage(message).catch(() => false)) as boolean;
   if (!sent) {
     show('relay-down');
     return;
