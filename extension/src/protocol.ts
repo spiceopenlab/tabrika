@@ -73,6 +73,8 @@ export type Event =
   | { event: 'tabCreated'; target: Target }
   /** A tab went to another page, got a new title, or moved in or out of an agent's group. */
   | { event: 'tabUpdated'; target: Target }
-  | { event: 'tabRemoved'; tabId: number };
+  | { event: 'tabRemoved'; tabId: number }
+  /** What the downloads bubble is as an agent's download begins or ends, for the relay's log (0.6.4). */
+  | { event: 'downloadsBubble'; why: string; quiet: boolean; focus: string; agentDownloads: number };
 
 export type ExtensionMessage = Reply | Event;

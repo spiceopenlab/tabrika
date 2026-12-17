@@ -419,6 +419,11 @@ export class Browser {
       case 'tabRemoved':
         this.removed(event.tabId);
         break;
+      case 'downloadsBubble':
+        log(
+          `${this.name}: downloads bubble ${event.quiet ? 'quiet' : 'shown'} as ${event.why} (${event.focus}, agent downloads: ${event.agentDownloads})`,
+        );
+        break;
       case 'hello':
         break;
     }

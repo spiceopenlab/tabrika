@@ -5,6 +5,15 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.6.4 (2026-12-17)
+
+- A download in an agent's tab no longer brings the browser to the front for a few seconds when it finishes: the
+  browser's downloads bubble stays quiet while an agent's download runs and five seconds after, whatever the browser
+  says of its focus. Seen on 17 Dec in Chrome 159 on macOS: the person's app lost the front for 1 to 3 s as 3 of 4 test
+  downloads finished, though the rule that keeps the bubble quiet while the person is in another app was in place.
+- The relay's log says, as each agent download begins and ends, whether the bubble is quiet and how many browser windows
+  say they have focus, so a download that still takes the front shows why.
+
 ## 0.6.3 (2026-12-15)
 
 - Updates no longer wait on an agent that stays connected and sends nothing: once every connected agent has been silent

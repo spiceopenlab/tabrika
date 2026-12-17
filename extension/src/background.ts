@@ -4,6 +4,7 @@ import { BUILD } from './build.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
 import type { Command, ExtensionMessage, Request, SavedFile, Target } from './protocol.js';
+import { AgentDownloads, bubbleQuiet } from './quiet.js';
 
 /** The native messaging host that pipes messages to the relay (installed by setup: src/setup/files.ts). */
 const HOST = 'dev.tabrika';
@@ -486,6 +487,7 @@ function onFirstPage(tab: chrome.tabs.Tab): boolean {
 function detach(tabId: number): Promise<void> {
   return inTabTurn(tabId, async () => {
     if (!attached.delete(tabId)) return;
+    agentDownloads.dropTab(tabId);
     void quietDownloads();
     await within(chrome.debugger.detach({ tabId }), DEBUGGER_LIMIT_MS, `ending the debugging of tab ${tabId}`).catch(
       () => {},
@@ -533,6 +535,7 @@ async function detachLeftovers(): Promise<void> {
 
 chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
   if (tabId === undefined || !attached.has(tabId)) return;
+  if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress') agentDownload(tabId, method, params);
   send({
     event: 'cdp',
     tabId,
@@ -544,6 +547,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
 
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   if (tabId === undefined || !attached.delete(tabId)) return;
+  agentDownloads.dropTab(tabId);
   void quietDownloads();
   if (reason === 'target_closed')
     reattach(tabId); // the tab may live on: another extension's frame
@@ -557,18 +561,76 @@ chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
 let downloadsQuiet = false;
 void chrome.downloads.setUiOptions({ enabled: true }).catch(() => {});
 
-/** The browser shows its downloads bubble when a download starts, and on macOS showing it brings the browser to the
- * front: a download in an agent's background tab would take the person's screen. So while a tab is debugged and the
- * person is in another app, the bubble stays quiet; it is back the moment they return to the browser or no tab is
- * debugged. Downloads still happen and stay listed on the downloads page. */
-async function quietDownloads(): Promise<void> {
-  const away = (await chrome.windows.getAll()).every((window) => !window.focused);
-  const quiet = away && attached.size > 0;
+/** The agents' downloads that keep the bubble quiet, and the timer that looks again once the next one stops. */
+const agentDownloads = new AgentDownloads();
+let quietTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** A debugged tab is about to start a download, one made progress, or one ended: the bubble stays quiet for it
+ * (quiet.ts), and the relay's log says what the bubble was when it began and ended. */
+function agentDownload(tabId: number, method: string, params: unknown): void {
+  const { guid, state } = (params ?? {}) as { guid?: unknown; state?: unknown };
+  if (typeof guid !== 'string') return;
+  if (method === 'Page.downloadWillBegin') {
+    agentDownloads.running(guid, tabId);
+    void quietDownloads('an agent download began');
+  } else if (state === 'inProgress') agentDownloads.running(guid, tabId);
+  else if (state === 'completed' || state === 'canceled') {
+    agentDownloads.ended(guid);
+    void quietDownloads(`an agent download ${state}`);
+  }
+}
+
+/** The downloads bubble's changes, one at a time (quietDownloads). */
+let bubbleTurn: Promise<void> = Promise.resolve();
+
+/** The browser shows its downloads bubble when a download starts or ends, and on macOS showing it brings the browser to
+ * the front: a download in an agent's background tab would take the person's screen. So while a tab is debugged, the
+ * bubble stays quiet when the person is in another app, and while an agent's download runs and a few seconds after,
+ * whatever the browser says of its focus (quiet.ts); it is back the moment neither holds. Downloads still happen and
+ * stay listed on the downloads page. `why`, when given, goes to the relay's log with what the bubble is then. The calls
+ * run one after the other: two at once could each read a state the other is changing, and leave the bubble quiet while
+ * the person is in the browser. */
+function quietDownloads(why?: string): Promise<void> {
+  const next = bubbleTurn.then(() => settleBubble(why));
+  bubbleTurn = next.catch((error: unknown) => console.warn('tabrika: the downloads bubble was not settled:', error));
+  return next;
+}
+
+async function settleBubble(why: string | undefined): Promise<void> {
+  const downloading = agentDownloads.count();
+  clearTimeout(quietTimer);
+  const next = agentDownloads.nextEnd();
+  if (next !== undefined) quietTimer = setTimeout(() => void quietDownloads(), Math.max(0, next - Date.now()) + 50);
+  // An agent's download needs no read of the focus: the bubble goes quiet at once, before the browser shows it
+  if (bubbleQuiet(attached.size, false, downloading > 0)) await setBubbleQuiet(true);
+  const focus = await browserFocus();
+  await setBubbleQuiet(bubbleQuiet(attached.size, focus.away, agentDownloads.count() > 0));
+  if (why !== undefined) {
+    send({ event: 'downloadsBubble', why, quiet: downloadsQuiet, focus: focus.text, agentDownloads: downloading });
+  }
+}
+
+/** Whether none of the browser's windows has focus (the person is in another app), and what each window says. A read
+ * that fails counts as the person being in the browser: the bubble then shows, and is never left quiet by mistake. */
+async function browserFocus(): Promise<{ away: boolean; text: string }> {
+  try {
+    const windows = await chrome.windows.getAll();
+    const focused = windows.filter((window) => window.focused).length;
+    return { away: focused === 0, text: `${focused} of ${windows.length} windows focused` };
+  } catch (error) {
+    return { away: false, text: `focus unread: ${String(error)}` };
+  }
+}
+
+/** Sets the bubble quiet or shown; a call the browser refuses leaves the state as it was, so the next call tries again. */
+async function setBubbleQuiet(quiet: boolean): Promise<void> {
   if (quiet === downloadsQuiet) return;
-  downloadsQuiet = quiet;
-  await chrome.downloads
-    .setUiOptions({ enabled: !quiet })
-    .catch((error: unknown) => console.warn('tabrika: could not set the downloads bubble:', error));
+  try {
+    await chrome.downloads.setUiOptions({ enabled: !quiet });
+    downloadsQuiet = quiet;
+  } catch (error) {
+    console.warn('tabrika: could not set the downloads bubble:', error);
+  }
 }
 
 chrome.windows.onFocusChanged.addListener(() => void quietDownloads());
