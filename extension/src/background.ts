@@ -3,7 +3,8 @@
 import { BUILD } from './build.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
-import type { Command, ExtensionMessage, Request, SavedFile, Target } from './protocol.js';
+import { endedBy, endItems, newInstallId, pairingLinkIn } from './pairing.js';
+import type { Command, ExtensionMessage, PairingItem, PairPrompt, Request, SavedFile, Target } from './protocol.js';
 import { AgentDownloads, bubbleQuiet } from './quiet.js';
 
 /** The native messaging host that pipes messages to the relay (installed by setup: src/setup/files.ts). */
@@ -37,11 +38,13 @@ function connect(): void {
   port.onDisconnect.addListener(() => {
     console.warn('tabrika: relay link closed:', chrome.runtime.lastError?.message ?? 'host exited');
     port = undefined;
+    relayPort = undefined;
+    void showPairings([]);
     void detachAll();
     setTimeout(connect, retryMs);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   });
-  void profileName().then((profile) =>
+  void Promise.all([profileName(), installId()]).then(([profile, install]) =>
     send({
       event: 'hello',
       browser: browserName(),
@@ -49,8 +52,23 @@ function connect(): void {
       version: chrome.runtime.getManifest().version,
       build: BUILD,
       profile,
+      ...(install === '' ? {} : { install }),
     }),
   );
+}
+
+/** This profile's install id, made on first use: pairings bind to it (ws#14736). Empty when storage fails, and then this
+ * profile cannot accept a pairing. */
+async function installId(): Promise<string> {
+  try {
+    const { install } = await chrome.storage.local.get('install');
+    if (typeof install === 'string' && /^[A-Za-z0-9_-]{22}$/.test(install)) return install;
+    const made = newInstallId((bytes) => crypto.getRandomValues(bytes));
+    await chrome.storage.local.set({ install: made });
+    return made;
+  } catch {
+    return '';
+  }
 }
 
 /** The account this browser profile is signed in to; else a short name kept for the profile (a browser with no
@@ -107,6 +125,13 @@ async function perform(request: Request): Promise<unknown> {
       return findDownload(request.url, request.startedAfter);
     case 'reload':
       return reloadFor(request.version, request.build);
+    case 'pairPrompt':
+      await showPrompt(request);
+      return null;
+    case 'pairings':
+      relayPort = request.port;
+      await showPairings(request.list);
+      return null;
   }
 }
 
@@ -677,6 +702,131 @@ chrome.runtime.onStartup.addListener(() => void forget((owners) => Object.keys(o
 
 chrome.alarms.onAlarm.addListener(({ name }) => {
   if (name === RECONNECT_ALARM) connect();
+});
+
+// ---- pairing links ---------------------------------------------------------------------------------------------------
+// An agent without the relay token asks the relay for a link; the person opens it in the profile the agent may use,
+// and clicks Allow (ws#14736). The link's code stays here, never in the page: the page shows what the relay says for
+// its tab and sends back only the person's click.
+
+/** The relay's port, which its pairing links name; undefined until the relay says it. */
+let relayPort: number | undefined;
+
+/** The consent page's address. */
+const PAIR_PAGE = chrome.runtime.getURL('page/pair.html');
+
+/** The tabs showing a pairing link's consent page: the link's id and code, and what the relay last said for it. */
+const pairTabs = new Map<number, { id: string; code: string; prompt?: PairPrompt }>();
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url === undefined) return;
+  if (change.url.split('#')[0] === PAIR_PAGE) return;
+  pairTabs.delete(tabId);
+  void pairLinkOpened(tabId, change.url).catch((error: unknown) =>
+    console.warn('tabrika: pairing link not read:', error),
+  );
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => pairTabs.delete(tabId));
+
+/** A tab went to an address: if it is a pairing link of the relay, in the person's own tab, the consent page takes it. */
+async function pairLinkOpened(tabId: number, url: string): Promise<void> {
+  if (relayPort === undefined || !/\/pair\//.test(url)) return;
+  const link = pairingLinkIn({
+    url,
+    port: relayPort,
+    agentTab: await isAgentsOwn(tabId),
+    attached: await isDebugged(tabId),
+  });
+  if (link === undefined) return;
+  pairTabs.set(tabId, link);
+  await chrome.tabs.update(tabId, { url: PAIR_PAGE });
+  send({ event: 'pairOpened', tabId, ...link });
+}
+
+/** The tab is an agent's, or an agent's page opened it (its adoption may still be on its way). */
+async function isAgentsOwn(tabId: number): Promise<boolean> {
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (tab === undefined) return true;
+  const owners = await readOwners();
+  if (ownerOf(tab, owners) !== undefined) return true;
+  if (tab.openerTabId === undefined) return false;
+  const opener = await chrome.tabs.get(tab.openerTabId).catch(() => undefined);
+  return opener !== undefined && ownerOf(opener, owners) !== undefined;
+}
+
+/** A debugger is attached to the tab: an agent's, or DevTools. */
+async function isDebugged(tabId: number): Promise<boolean> {
+  if (attached.has(tabId)) return true;
+  const targets = await chrome.debugger.getTargets();
+  return targets.some((target) => target.tabId === tabId && target.attached);
+}
+
+/** What the relay says a consent page shows: kept for the page to read, and passed to it at once. */
+async function showPrompt(prompt: PairPrompt): Promise<void> {
+  const tab = pairTabs.get(prompt.tabId);
+  if (tab === undefined || tab.id !== prompt.id) return;
+  tab.prompt = prompt;
+  await chrome.tabs.sendMessage(prompt.tabId, { kind: 'pairPrompt', prompt }).catch(() => {
+    // the page is still loading: it reads the prompt when it is ready
+  });
+}
+
+/** Messages from the consent page: it reads its tab's prompt, and sends the person's click. */
+chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
+  const tabId = sender.tab?.id;
+  if (sender.id !== chrome.runtime.id || tabId === undefined || sender.url?.split('#')[0] !== PAIR_PAGE) return false;
+  const { kind, allow } = (typeof message === 'object' && message !== null ? message : {}) as {
+    kind?: unknown;
+    allow?: unknown;
+  };
+  if (kind === 'pairPrompt') {
+    reply(pairTabs.get(tabId)?.prompt ?? null);
+    return false;
+  }
+  if (kind === 'pairAnswer' && typeof allow === 'boolean') {
+    void pairAnswer(tabId, allow).then(reply, () => reply(false));
+    return true;
+  }
+  return false;
+});
+
+/** The person clicked Allow or Refuse on the consent page of `tabId`: the relay gets the answer with the link's code. */
+async function pairAnswer(tabId: number, allow: boolean): Promise<boolean> {
+  const tab = pairTabs.get(tabId);
+  if (tab?.prompt?.state !== 'ask' || port === undefined) return false;
+  if ((await isAgentsOwn(tabId)) || (await isDebugged(tabId))) return false;
+  send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
+  return true;
+}
+
+// ---- the icon's menu: End a pairing --------------------------------------------------------------------------------
+
+let menuTurn: Promise<void> = Promise.resolve();
+
+/** Rebuilds the icon's menu from the relay's list of this profile's live pairings. */
+function showPairings(list: readonly PairingItem[]): Promise<void> {
+  menuTurn = menuTurn.then(async () => {
+    try {
+      await chrome.contextMenus.removeAll();
+      for (const { id, title, parentId } of endItems(list)) {
+        chrome.contextMenus.create({
+          id,
+          title,
+          contexts: ['action'],
+          ...(parentId === undefined ? {} : { parentId }),
+        });
+      }
+    } catch (error) {
+      console.warn('tabrika: the End items were not shown:', error);
+    }
+  });
+  return menuTurn;
+}
+
+chrome.contextMenus.onClicked.addListener(({ menuItemId }) => {
+  const id = endedBy(menuItemId);
+  if (id !== undefined) send({ event: 'pairEnd', id });
 });
 
 // ---- start --------------------------------------------------------------------------------------------------------

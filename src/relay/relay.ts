@@ -7,6 +7,8 @@ import { createServer as createSocketServer, type Socket, type Server as SocketS
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
+import { whenText } from '../../extension/src/pairing.ts';
+import type { Event, PairingItem } from '../../extension/src/protocol.ts';
 import { compare, VERSION } from '../version/version.ts';
 import { Agent } from './agent.ts';
 import { Browser } from './browser.ts';
@@ -15,6 +17,7 @@ import { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
 import { Memory } from './memory.ts';
 import { type Pace, Pacer } from './pace.ts';
+import { DEFAULT_FOR_MS, isPairingId, type Pairing, PairingError, Pairings, type PromptState } from './pairing.ts';
 import { reloadAsk } from './reload-ask.ts';
 
 /** Screenshots and PDFs of long pages are large. */
@@ -24,7 +27,24 @@ const AGENT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const RESERVED = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProperty', 'toString', 'valueOf']);
 const isAgentName = (name: string): boolean => AGENT_NAME.test(name) && !RESERVED.has(name);
 const NONCE = /^[0-9a-f]{32,128}$/;
-const ROUTE = /^\/(devtools\/browser|done|downloads|status|proof)(?:\/([^/]+))?$/;
+const ROUTE = /^\/(devtools\/browser|done|downloads|status|proof|pairings|unpair)(?:\/([^/]+))?$/;
+/** `/pair` (ask), `/pair/<id>` (the link's page), `/pair/<id>/state` and `/pair/<id>/ack` (the asker's). */
+const PAIR_ROUTE = /^\/pair(?:\/([^/]+)(?:\/(state|ack))?)?$/;
+/** The largest body a request may carry. */
+const MAX_BODY = 4096;
+
+/** What the relay serves at a pairing link's address: the same for every id, and nothing to act on. A browser with
+ * Tabrika 0.7.0 or later replaces it with the extension's own page before the person reads it. */
+const PAIR_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Tabrika pairing link</title><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#222}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}}</style>
+</head><body><h1>Open this link where Tabrika is installed</h1><p>This is a Tabrika pairing link. It lets an agent use the
+browser profile where you open it, once you click Allow. Open it in Chrome, Brave or Edge on the computer where Tabrika
+0.7.0 or later is installed. Nothing happens until you click Allow there.</p></body></html>
+`;
+
+/** Who a request comes from: the relay token, or a pairing's token. */
+type Auth = { by: 'token' } | { by: 'pairing'; pairing: Pairing };
 
 /** Whether an extension's version is older than the relay's; an extension older than 0.2.0 sends none. */
 function isOlder(extension: string, relay: string): boolean {
@@ -48,13 +68,28 @@ export interface RelayStatus {
   agent?: { browser: string | null; since?: string; several?: string[]; notices?: string[] };
 }
 
-/** A request from one of this user's programs. Every route but `proof` needs the token. */
+/** A request from one of this user's programs. `proof` and the pairing routes need no token; `pairState` and
+ * `pairAck` need the asker's claim; the rest need the relay token or a pairing's token (`auth`). */
 type Route =
-  | { kind: 'connect'; agent: string; browser: string | undefined; allTabs: boolean; pace: Pace; webOnly: boolean }
-  | { kind: 'done'; agent: string }
-  | { kind: 'downloads'; agent: string }
-  | { kind: 'status'; agent: string | undefined; browser: string | undefined }
-  | { kind: 'proof'; nonce: string };
+  | {
+      kind: 'connect';
+      agent: string;
+      browser: string | undefined;
+      allTabs: boolean;
+      pace: Pace;
+      webOnly: boolean;
+      auth: Auth;
+    }
+  | { kind: 'done'; agent: string; auth: Auth }
+  | { kind: 'downloads'; agent: string; auth: Auth }
+  | { kind: 'status'; agent: string | undefined; browser: string | undefined; auth: Auth }
+  | { kind: 'proof'; nonce: string; pairing: string | undefined }
+  | { kind: 'pair' }
+  | { kind: 'pairPage' }
+  | { kind: 'pairState' | 'pairAck'; id: string; claim: string }
+  | { kind: 'pairings' }
+  | { kind: 'unpair'; agent: string }
+  | { kind: 'refused'; reason: string };
 
 /** How the relay learns that its folder holds newer code, and what it does then (src/relay/main.ts: exit, and launchd
  * starts it again on the new code). */
@@ -70,6 +105,8 @@ export interface RelayOptions {
   onStale?: () => void;
   /** Tells the person something only they can do (a notification on the Mac). */
   notify?: (text: string) => void;
+  /** The wall clock pairings lapse by (tests move it). */
+  clock?: () => number;
   /** How long no agent must be connected before newer code is taken (`QUIET_MS`). */
   quietMs?: number;
   /** How long connected agents must have sent nothing before newer code is taken under them (`IDLE_MS`). */
@@ -121,6 +158,14 @@ export class Relay {
   private readonly pacer = new Pacer();
   /** Each agent's look of its tabs, kept beyond its connection and this relay's run (memory.ts). */
   private readonly memory: Memory;
+  /** Agents paired with one browser profile by a link the person allowed (pairing.ts). */
+  private readonly pairings: Pairings;
+  /** The tabs showing each pairing link's page, to update when it is answered or runs out. */
+  private readonly prompts = new Map<string, { browser: Browser; tabId: number }[]>();
+  /** The connections of each live pairing, closed when it ends. */
+  private readonly pairedAgents = new Map<string, Set<Agent>>();
+  /** Ends pairings past their time, every second. */
+  private sweeper: NodeJS.Timeout | undefined;
   private readonly browsers: Browser[] = [];
   private readonly http: Server;
   private readonly sockets: SocketServer;
@@ -131,6 +176,9 @@ export class Relay {
     this.config = config;
     this.options = options;
     this.memory = new Memory(join(config.home, 'memory.json'));
+    this.pairings = new Pairings(join(config.home, 'pairings.json'), options.clock, (pairing) => {
+      void this.pairingEnded(pairing);
+    });
     this.http = createServer((req, res) => void this.serve(req, res));
     this.http.on('upgrade', (req, socket, head) => {
       try {
@@ -161,6 +209,8 @@ export class Relay {
     const idleMs = this.options.idleMs ?? IDLE_MS;
     this.idle = setInterval(() => this.takeNewerCodeUnderIdleAgents(idleMs), Math.min(60_000, idleMs / 2));
     this.idle.unref();
+    this.sweeper = setInterval(() => this.pairings.sweep(), 1000);
+    this.sweeper.unref();
   }
 
   /** Newer code for this relay or an extension that can take it, and agents connected but silent for `idleMs` with no
@@ -190,6 +240,7 @@ export class Relay {
     this.closing = true;
     clearTimeout(this.quiet);
     clearInterval(this.idle);
+    clearInterval(this.sweeper);
     for (const client of this.wss.clients) client.terminate();
     for (const browser of this.browsers) browser.link.close();
     await Promise.all([
@@ -203,7 +254,8 @@ export class Relay {
   }
 
   /** The relay's version, each connected browser with its extension's version, and how many agents are connected. */
-  status(agent?: string, browserName?: string): RelayStatus {
+  status(agent?: string, browserName?: string, only?: Pairing): RelayStatus {
+    if (only !== undefined) return this.pairedStatus(only);
     const browsers = this.browsers.map(({ name, version, since, build, needsReload }) => ({
       name,
       version,
@@ -223,6 +275,25 @@ export class Relay {
     }
     const several = browserName === undefined ? [] : this.matching(browserName).map(({ name }) => name);
     return { ...status, agent: several.length > 1 ? { browser: null, several } : { browser: null } };
+  }
+
+  /** What a paired agent sees of the relay: its own browser profile only, when it is connected. */
+  private pairedStatus(pairing: Pairing): RelayStatus {
+    const browser = this.pairedBrowser(pairing);
+    const browsers =
+      browser === undefined
+        ? []
+        : [{ name: browser.name, version: browser.version, since: browser.since, build: browser.build }];
+    const status: RelayStatus = { relay: VERSION, started: this.started, browsers, agents: this.wss.clients.size };
+    return {
+      ...status,
+      agent: browser === undefined ? { browser: null } : { browser: browser.name, since: browser.since },
+    };
+  }
+
+  /** The browser profile a pairing is bound to, when it is connected. */
+  private pairedBrowser(pairing: Pairing): Browser | undefined {
+    return this.browsers.find((browser) => browser.install !== '' && browser.install === pairing.install);
   }
 
   /** An extension that runs other code than the folder holds built (an older version, or the same version built from
@@ -335,9 +406,11 @@ export class Relay {
       return;
     }
     const browser = new Browser(link, this.memory, this.pacer, this.options.ownCommandMs);
+    browser.onPairing = (event) => this.pairingEvent(browser, event);
     this.browsers.push(browser);
     log(`${browser.name} connected, extension ${browser.version || 'older than 0.2.0'}`);
     this.askToReload(browser);
+    this.sendPairings(browser);
     link.onClose = () => {
       this.browsers.splice(this.browsers.indexOf(browser), 1);
       browser.close();
@@ -347,11 +420,26 @@ export class Relay {
 
   private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const route = this.route(req);
+    if (route?.kind === 'refused') {
+      socket.end(`HTTP/1.1 403 Forbidden\r\n\r\n${route.reason}\n`);
+      return;
+    }
     if (route?.kind !== 'connect') {
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       return;
     }
-    const browser = this.pick(route.browser, route.agent);
+    const pairing = route.auth.by === 'pairing' ? route.auth.pairing : undefined;
+    if (pairing === undefined && this.pairings.holding(route.agent) !== undefined) {
+      socket.end(`HTTP/1.1 409 Conflict\r\n\r\ntabrika: ${route.agent} is a paired agent's name; pick another\n`);
+      return;
+    }
+    const browser = pairing === undefined ? this.pick(route.browser, route.agent) : this.pairedBrowser(pairing);
+    if (!browser && pairing !== undefined) {
+      socket.end(
+        `HTTP/1.1 503 Service Unavailable\r\n\r\ntabrika: the browser this pairing is for (${pairing.browser}) is not connected\n`,
+      );
+      return;
+    }
     if (!browser) {
       const several = route.browser === undefined ? [] : this.matching(route.browser);
       if (several.length > 1) {
@@ -379,8 +467,14 @@ export class Relay {
       });
       const connected = new Agent(route.agent, route.allTabs, ws, browser, route.pace, route.webOnly);
       this.agents.add(connected);
+      if (pairing !== undefined) {
+        const live = this.pairedAgents.get(pairing.id) ?? new Set<Agent>();
+        live.add(connected);
+        this.pairedAgents.set(pairing.id, live);
+        ws.on('close', () => live.delete(connected));
+      }
       log(
-        `${route.agent} connected to ${browser.name}${route.allTabs ? ', all tabs' : ''}${route.webOnly ? ', web only' : ''}`,
+        `${route.agent} connected to ${browser.name}${route.allTabs ? ', all tabs' : ''}${route.webOnly ? ', web only' : ''}${pairing === undefined ? '' : ', paired'}`,
       );
       ws.on('close', () => {
         this.agents.delete(connected);
@@ -403,24 +497,219 @@ export class Relay {
     let body: unknown;
     try {
       const route = this.route(req);
-      if (route?.kind === 'proof' && req.method === 'GET') body = { proof: proofOf(this.config.token, route.nonce) };
-      else if (route?.kind === 'status' && req.method === 'GET') body = this.status(route.agent, route.browser);
-      else if (route?.kind === 'done' && req.method === 'POST') body = { closed: await this.done(route.agent) };
-      else if (route?.kind === 'downloads' && req.method === 'GET') {
-        body = { downloads: this.browsers.flatMap((browser) => browser.downloadsOf(route.agent)) };
+      const only = (auth: Auth) => (auth.by === 'pairing' ? auth.pairing : undefined);
+      if (route?.kind === 'pairPage' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(PAIR_PAGE);
+        return;
+      }
+      if (route?.kind === 'refused') [status, body] = [403, { error: route.reason }];
+      else if (route?.kind === 'proof' && req.method === 'GET') {
+        const proof =
+          route.pairing === undefined
+            ? proofOf(this.config.token, route.nonce)
+            : this.pairings.proof(route.pairing, route.nonce);
+        [status, body] = proof === undefined ? [404, { error: 'no such pairing' }] : [200, { proof }];
+      } else if (route?.kind === 'status' && req.method === 'GET') {
+        body = this.status(route.agent, route.browser, only(route.auth));
+      } else if (route?.kind === 'done' && req.method === 'POST') {
+        body = { closed: await this.done(route.agent, only(route.auth)) };
+      } else if (route?.kind === 'downloads' && req.method === 'GET') {
+        const pairing = only(route.auth);
+        const browsers =
+          pairing === undefined ? this.browsers : [this.pairedBrowser(pairing)].filter((b) => b !== undefined);
+        body = { downloads: browsers.flatMap((browser) => browser.downloadsOf(route.agent)) };
+      } else if (route?.kind === 'pair' && req.method === 'POST') [status, body] = await this.ask(await readBody(req));
+      else if (route?.kind === 'pairState' && req.method === 'GET') {
+        const view = isPairingId(route.id) ? this.pairings.claimView(route.id, route.claim) : undefined;
+        [status, body] = view === undefined ? [404, { error: 'no such pairing' }] : [200, view];
+      } else if (route?.kind === 'pairAck' && req.method === 'POST') {
+        const acked = isPairingId(route.id) && this.pairings.ack(route.id, route.claim);
+        [status, body] = acked ? [200, { acked }] : [404, { error: 'no such pairing' }];
+      } else if (route?.kind === 'pairings' && req.method === 'GET') {
+        body = {
+          pairings: [...this.pairings.waiting(), ...this.pairings.allowed()].map(
+            ({ id, agent, state, browser, until }) => ({
+              id,
+              agent,
+              state,
+              ...(browser === undefined ? {} : { browser }),
+              ...(until === undefined ? {} : { until }),
+            }),
+          ),
+        };
+      } else if (route?.kind === 'unpair' && req.method === 'POST') {
+        const pairing = this.pairings.holding(route.agent);
+        if (pairing !== undefined) await this.endPairing(pairing, 'ended by tabrika unpair');
+        body = { ended: pairing === undefined ? 0 : 1 };
       } else [status, body] = [404, { error: 'not found' }];
     } catch (error) {
-      log('request failed:', error);
-      [status, body] = [500, { error: error instanceof Error ? error.message : String(error) }];
+      if (error instanceof PairingError) [status, body] = [error.status, { error: error.message }];
+      else {
+        log('request failed:', error);
+        [status, body] = [500, { error: error instanceof Error ? error.message : String(error) }];
+      }
     }
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   }
 
-  /** The agent is done: its tabs close, in every browser. A browser that fails is skipped. */
-  private async done(agent: string): Promise<number> {
+  /** `POST /pair` `{"agent","forMs"?}`: a new pairing waiting for the person. Anyone on the Mac may ask; only the
+   * person's click on the extension's page answers (ws#14736 D3). */
+  private async ask(body: unknown): Promise<[number, unknown]> {
+    const { agent, forMs, expect } = (typeof body === 'object' && body !== null ? body : {}) as {
+      agent?: unknown;
+      forMs?: unknown;
+      expect?: unknown;
+    };
+    if (typeof agent !== 'string' || !isAgentName(agent)) return [400, { error: 'tabrika: name the agent to pair' }];
+    if (forMs !== undefined && typeof forMs !== 'number') return [400, { error: 'tabrika: forMs is a number' }];
+    if (expect !== undefined && typeof expect !== 'string')
+      return [400, { error: 'tabrika: expect is a browser name' }];
+    if ([...this.agents].some((each) => each.name === agent && !this.isPaired(each))) {
+      return [409, { error: `tabrika: an agent named ${agent} is connected with the relay token; pick another name` }];
+    }
+    // A name with tabs left open (an agent that never ran `tabrika done`) would hand them to the paired agent.
+    const leftIn = await this.browsersWithTabsOf(agent);
+    if (leftIn.length > 0) {
+      return [409, { error: `tabrika: tabs of ${agent} are still open in ${leftIn.join(', ')}; pick another name` }];
+    }
+    const { pairing, code, claim } = this.pairings.ask(agent, forMs ?? DEFAULT_FOR_MS, expect);
+    log(`${agent}: a pairing link is out (${pairing.id}), waiting 10 minutes for the person`);
+    const link = `http://127.0.0.1:${this.config.port}/pair/${pairing.id}#${code}`;
+    return [201, { id: pairing.id, link, claim, codeUntil: pairing.codeUntil }];
+  }
+
+  /** The browsers where tabs of this agent name are open; a browser that does not answer counts as none. */
+  private async browsersWithTabsOf(agent: string): Promise<string[]> {
+    const found = await Promise.all(
+      this.browsers.map(async (browser) =>
+        (await browser.tabsOf(agent).catch(() => [])).length > 0 ? browser.name : undefined,
+      ),
+    );
+    return found.filter((name) => name !== undefined);
+  }
+
+  private isPaired(agent: Agent): boolean {
+    for (const live of this.pairedAgents.values()) if (live.has(agent)) return true;
+    return false;
+  }
+
+  /** A pairing link opened, answered or ended in a browser. */
+  private pairingEvent(
+    browser: Browser,
+    event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairEnd' }>,
+  ): void {
+    if (event.event === 'pairEnd') {
+      const pairing = this.pairings.live(event.id);
+      if (pairing !== undefined && pairing.install === browser.install && browser.install !== '') {
+        void this.endPairing(pairing, 'the person ended it from the extension menu');
+      }
+      return;
+    }
+    if (event.event === 'pairOpened') {
+      const shown = this.pairings.prompt(event.id, event.code);
+      if (shown.state === 'ask') {
+        const tabs = (this.prompts.get(event.id) ?? []).filter(
+          (tab) => !(tab.browser === browser && tab.tabId === event.tabId),
+        );
+        this.prompts.set(event.id, [...tabs, { browser, tabId: event.tabId }]);
+      }
+      log(`${browser.name}: a pairing link opened in tab ${event.tabId} (${shown.state})`);
+      this.sendPrompt(browser, event.tabId, event.id, shown.state, shown.pairing);
+      return;
+    }
+    if (browser.install === '') {
+      log(`${browser.name}: a pairing answer from an extension older than 0.7.0 is ignored`);
+      return;
+    }
+    const result = this.pairings.answer(event.id, event.code, event.allow, browser.install, browser.name);
+    const pairing = result.pairing;
+    if (pairing === undefined) return;
+    const tabs = this.prompts.get(event.id) ?? [];
+    if (result.state === 'allowed' || result.state === 'refused') {
+      this.prompts.delete(event.id);
+      for (const tab of tabs) {
+        const answered = tab.browser === browser;
+        this.sendPrompt(tab.browser, tab.tabId, event.id, answered ? result.state : 'used', pairing);
+      }
+    }
+    if (result.state === 'allowed') {
+      log(`${pairing.agent}: paired with ${browser.name} until ${pairing.until}`);
+      this.options.notify?.(
+        `Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`,
+      );
+      this.sendPairings(browser);
+    } else if (result.state === 'refused') log(`${pairing.agent}: no pairing with ${browser.name} (${pairing.why})`);
+  }
+
+  /** Shows a pairing link's page in a tab, in its state. */
+  private sendPrompt(
+    browser: Browser,
+    tabId: number,
+    id: string,
+    state: PromptState,
+    pairing: Pairing | undefined,
+  ): void {
+    const until =
+      pairing?.until ?? (pairing === undefined ? undefined : new Date(Date.now() + pairing.forMs).toISOString());
+    browser.link
+      .request('pairPrompt', {
+        tabId,
+        id,
+        state,
+        ...(pairing === undefined ? {} : { agent: pairing.agent }),
+        ...(until === undefined ? {} : { until }),
+        browser: browser.name,
+      })
+      .catch((error: unknown) => log(`${browser.name}: a pairing page did not update:`, error));
+  }
+
+  /** Sends a browser profile its port and live pairings, for its icon menu; an extension older than 0.7.0 gets none. */
+  private sendPairings(browser: Browser): void {
+    if (browser.install === '') return;
+    const list: PairingItem[] = this.pairings
+      .allowed(browser.install)
+      .map(({ id, agent, until }) => ({ id, agent, until: until ?? '' }));
+    browser.link
+      .request('pairings', { port: this.config.port, list })
+      .catch((error: unknown) => log(`${browser.name}: its pairings were not sent:`, error));
+  }
+
+  /** Ends a pairing now. */
+  private async endPairing(pairing: Pairing, why: string): Promise<void> {
+    this.pairings.end(pairing, why);
+    await this.pairingEnded(pairing);
+  }
+
+  /** A pairing ended (by the person, by `tabrika unpair`, or by its time): its connections close, its tabs close, and
+   * the person is told. A link nobody answered only updates its pages. */
+  private async pairingEnded(pairing: Pairing): Promise<void> {
+    if (pairing.state === 'expired') {
+      for (const tab of this.prompts.get(pairing.id) ?? [])
+        this.sendPrompt(tab.browser, tab.tabId, pairing.id, 'expired', pairing);
+      this.prompts.delete(pairing.id);
+      log(`${pairing.agent}: the pairing link ${pairing.id} expired`);
+      return;
+    }
+    for (const agent of this.pairedAgents.get(pairing.id) ?? [])
+      agent.close(`tabrika: this pairing ended: ${pairing.why}`);
+    this.pairedAgents.delete(pairing.id);
+    log(`${pairing.agent}: pairing ended (${pairing.why})`);
+    if (pairing.install === undefined) return;
+    this.options.notify?.(`Tabrika: ${pairing.agent}'s access to ${pairing.browser} ended`);
+    const browser = this.pairedBrowser(pairing);
+    if (browser === undefined) return;
+    this.sendPairings(browser);
+    await this.done(pairing.agent, pairing).catch((error: unknown) => log(`${pairing.agent}: tabs not closed:`, error));
+  }
+
+  /** The agent is done: its tabs close, in every browser (in its own only, for a paired agent). A browser that fails is
+   * skipped. */
+  private async done(agent: string, pairing?: Pairing): Promise<number> {
     this.memory.forgetAgent(agent);
+    const browsers =
+      pairing === undefined ? this.browsers : [this.pairedBrowser(pairing)].filter((browser) => browser !== undefined);
     const closed = await Promise.allSettled(
-      this.browsers.map(async (browser) => {
+      browsers.map(async (browser) => {
         const tabs = await browser.tabsOf(agent);
         const results = await Promise.allSettled(tabs.map((target) => browser.closeTab(target.tabId)));
         return results.filter(({ status }) => status === 'fulfilled').length;
@@ -444,25 +733,81 @@ export class Relay {
     const hosts = [`127.0.0.1:${this.config.port}`, `localhost:${this.config.port}`];
     if (req.headers.origin !== undefined || !hosts.includes(req.headers.host ?? '')) return undefined;
     const { pathname, searchParams } = new URL(req.url ?? '/', 'http://relay');
+    const pair = PAIR_ROUTE.exec(pathname);
+    if (pair) {
+      const [, id, step] = pair;
+      if (id === undefined) return { kind: 'pair' };
+      if (step === undefined) return { kind: 'pairPage' };
+      const claim = /^Claim (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+      return { kind: step === 'state' ? 'pairState' : 'pairAck', id, claim };
+    }
     const [, kind, value = ''] = ROUTE.exec(pathname) ?? [];
-    if (kind === 'proof') return NONCE.test(value) ? { kind: 'proof', nonce: value } : undefined;
-    if (!this.isToken(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '')) return undefined;
+    if (kind === 'proof') {
+      const pairing = searchParams.get('pairing') ?? undefined;
+      if (!NONCE.test(value) || (pairing !== undefined && !isPairingId(pairing))) return undefined;
+      return { kind: 'proof', nonce: value, pairing };
+    }
+    const auth = this.auth(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '');
+    if (auth === undefined) return undefined;
+    const paired = auth.by === 'pairing' ? auth.pairing : undefined;
+    if (kind === 'pairings' || kind === 'unpair') {
+      if (paired !== undefined)
+        return { kind: 'refused', reason: 'tabrika: a paired agent cannot list or end pairings' };
+      if (kind === 'pairings') return value === '' ? { kind: 'pairings' } : undefined;
+      return isAgentName(value) ? { kind: 'unpair', agent: value } : undefined;
+    }
     if (kind === 'status') {
       const agent = searchParams.get('agent') ?? undefined;
       if (value !== '' || (agent !== undefined && !isAgentName(agent))) return undefined;
-      return { kind: 'status', agent, browser: searchParams.get('browser') ?? undefined };
+      if (paired !== undefined && agent !== undefined && agent !== paired.agent) {
+        return { kind: 'refused', reason: `tabrika: this pairing is for ${paired.agent} only` };
+      }
+      return { kind: 'status', agent, browser: searchParams.get('browser') ?? undefined, auth };
     }
     if (kind === undefined || !isAgentName(value)) return undefined;
-    if (kind === 'done') return { kind: 'done', agent: value };
-    if (kind === 'downloads') return { kind: 'downloads', agent: value };
+    if (paired !== undefined && value !== paired.agent) {
+      return { kind: 'refused', reason: `tabrika: this pairing is for ${paired.agent} only` };
+    }
+    if (kind === 'done') return { kind: 'done', agent: value, auth };
+    if (kind === 'downloads') return { kind: 'downloads', agent: value, auth };
     const browser = searchParams.get('browser') ?? undefined;
+    const allTabs = searchParams.get('tabs') === 'all';
+    if (paired !== undefined) {
+      if (allTabs)
+        return { kind: 'refused', reason: "tabrika: a paired agent sees its own tabs only, never the person's" };
+      const bound = this.pairedBrowser(paired);
+      if (browser !== undefined && bound !== undefined && !bound.name.toLowerCase().includes(browser.toLowerCase())) {
+        return { kind: 'refused', reason: `tabrika: this pairing is for ${paired.browser} only` };
+      }
+    }
     const pace = searchParams.get('pace') === 'polite' ? 'polite' : 'fast';
-    const webOnly = searchParams.get('web') === 'only';
-    return { kind: 'connect', agent: value, browser, allTabs: searchParams.get('tabs') === 'all', pace, webOnly };
+    // A paired agent reaches the web only: a file: page or an upload could read this Mac's relay token and leave the
+    // pairing's bounds (ws#14736 review).
+    const webOnly = paired !== undefined || searchParams.get('web') === 'only';
+    return { kind: 'connect', agent: value, browser, allTabs, pace, webOnly, auth };
   }
 
-  private isToken(candidate: string): boolean {
+  /** The relay token, or the token of a live pairing. */
+  private auth(candidate: string): Auth | undefined {
     const given = Buffer.from(candidate);
-    return given.length === this.config.token.length && timingSafeEqual(given, this.config.token);
+    if (given.length === this.config.token.length && timingSafeEqual(given, this.config.token)) return { by: 'token' };
+    const pairing = this.pairings.byToken(candidate);
+    return pairing === undefined ? undefined : { by: 'pairing', pairing };
+  }
+}
+
+/** A request's JSON body, at most MAX_BODY bytes; undefined when it is empty or not JSON. */
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new PairingError(413, 'tabrika: the request is too large');
+    chunks.push(chunk as Buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return undefined;
   }
 }

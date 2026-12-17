@@ -96,6 +96,7 @@ export class FakeExtension {
     version = VERSION,
     profile?: string,
     build?: string,
+    install?: string,
   ): Promise<FakeExtension> {
     const socket = netConnect(socketPath);
     await new Promise((resolve) => socket.once('connect', resolve));
@@ -108,6 +109,7 @@ export class FakeExtension {
       ...(version === '' ? {} : { version }),
       ...(profile === undefined ? {} : { profile }),
       ...(build === undefined ? {} : { build }),
+      ...(install === undefined ? {} : { install }),
     });
     return extension;
   }
@@ -184,6 +186,9 @@ export class FakeExtension {
         return { result: this.saved.get(request.url) ?? null };
       case 'reload':
         return { result: this.reloadAnswer };
+      case 'pairPrompt':
+      case 'pairings':
+        return { result: null };
     }
   }
 }

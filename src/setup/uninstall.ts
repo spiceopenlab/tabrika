@@ -9,7 +9,8 @@ import { OPT_OUT, SIGNERS } from '../update/update.ts';
 import { BROWSER_FOLDERS, HOST_NAME, RELAY_LABEL, SKILL_FOLDERS } from './files.ts';
 
 /** The files Tabrika writes in its state folder (src/relay/config.ts, src/relay/memory.ts, src/setup/main.ts,
- * src/cli/main.ts, src/update), and nothing else of it. */
+ * src/relay/pairing.ts, src/cli/main.ts, src/update), and nothing else of it. Removing pairings.json with the relay
+ * ends every pairing. */
 export const STATE_FILES: readonly string[] = [
   'token',
   'port',
@@ -18,6 +19,7 @@ export const STATE_FILES: readonly string[] = [
   'relay.sock',
   'memory.json',
   'memory.json.new',
+  'pairings.json',
   'agents',
   'update.lock',
   'update-checked',

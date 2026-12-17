@@ -149,16 +149,18 @@ Any agent-browser command works after `tabrika`. `tabrika download` replaces age
 browser it did not launch: it follows the download the click starts in the agent's own tab (never one of yours),
 waits for the browser to save it where it saves every download, and copies the file to the path. The browser's copy
 stays in your downloads folder, like any download. `tabrika downloads` lists what the agent's tabs downloaded. The
-browser shows its downloads bubble when a download starts, and on macOS that brings it to the front, so while an agent
-works and you are in another app the extension keeps the bubble quiet (its `downloads.ui` permission); it is back the
-moment you return to the browser, and every download stays listed on the downloads page.
+browser shows its downloads bubble when a download starts, so while an agent works and you are in another app, and
+while an agent's download runs, the extension keeps the bubble quiet (its `downloads.ui` permission); it is back the
+moment you return to the browser, and every download stays listed on the downloads page. A download can still bring
+the browser to the front for a second or two (see the known limits below).
 
-| Variable           | Effect                                                                                                                                    |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `TABRIKA_AGENT`    | The agent's name. Give each parallel subagent its own. By default it comes from the Claude Code session, the terminal pane or the folder. |
-| `TABRIKA_TABS=all` | The agent sees and can use your open tabs too, not only its own.                                                                          |
-| `TABRIKA_BROWSER`  | The browser or profile to use when several are connected, by any part of its name that only it has: `brave`, `edge`, a profile's account. |
-| `TABRIKA_PACE`     | `polite` spaces the agent's page loads of one site 3 s apart (shared by every polite agent). The default, `fast`, loads at once.          |
+| Variable             | Effect                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `TABRIKA_AGENT`      | The agent's name. Give each parallel subagent its own. By default it comes from the Claude Code session, the terminal pane or the folder. |
+| `TABRIKA_TABS=all`   | The agent sees and can use your open tabs too, not only its own.                                                                          |
+| `TABRIKA_BROWSER`    | The browser or profile to use when several are connected, by any part of its name that only it has: `brave`, `edge`, a profile's account. |
+| `TABRIKA_PACE`       | `polite` spaces the agent's page loads of one site 3 s apart (shared by every polite agent). The default, `fast`, loads at once.          |
+| `TABRIKA_TOKEN_FILE` | A paired agent's token file (below): the agent works with it alone, never with `~/.tabrika/token`.                                        |
 
 ### Modes
 
@@ -177,6 +179,23 @@ moment you return to the browser, and every download stays listed on the downloa
   --profile "Profile 1"` adds Tabrika to another profile.
 - **Pace:** fast or polite (above). Every agent leaves a site alone when it answers "too many requests" (429, or 503 with
   Retry-After), for the time it gives or 30 s doubling; a load in that time fails with how long is left.
+
+### Pairing an agent by a link
+
+An agent that cannot read `~/.tabrika` (one in a sandbox) can still get one browser profile, by your click:
+
+```sh
+tabrika pair malo --token-file ~/malo/tabrika.json   # prints a link that works once, for 10 minutes
+TABRIKA_TOKEN_FILE=~/malo/tabrika.json tabrika open https://example.com
+```
+
+Open the link in the profile the agent may use. Tabrika's own page says which agent asks, until when, and what Allow
+grants: the agent can then do in that profile what you can, on every site you are signed in to, and what it does shows
+as yours. Nothing happens until you click Allow; Refuse, or closing the tab, gives it nothing. The agent works in that
+profile alone, on the web only (no `file:` page, no file of the Mac in a form), in its own background tabs, never yours; the Mac shows a notification at every Allow and every end. A
+pairing lasts 8 hours (`--for 2h`, up to 7 days) and ends sooner from the Tabrika icon's menu (right click, End),
+with `tabrika unpair malo`, or with `tabrika uninstall`; its tabs close when it ends. `tabrika pairings` lists them.
+`--expect <browser>` ends a pairing at once when it is allowed in another browser than the one named.
 
 ### When the connection drops
 
@@ -218,6 +237,13 @@ pages and upload any file you can read, as an agent with a shell could; the MCP 
 These are guardrails against a confused or misled agent, not a security boundary: an agent that holds the token can
 still run JavaScript in the tabs it sees.
 
+**A paired agent** (above) holds no relay token: its pairing's token works only for its own agent name, in the browser
+profile where you clicked Allow, on its own tabs, on the web only, until the pairing ends. Anyone on the Mac may ask for a link; only a
+trusted click on the extension's page answers it, never a click sent by a script, and no agent may open that page or a
+pairing link. An agent that can click for you (macOS automation such as System Events) could still allow its own link:
+the notification at every Allow shows a pairing you did not make. The relay keeps only hashes of the link's code, the
+asker's claim and the token, in `~/.tabrika/pairings.json`.
+
 **Updates** are signed releases only (Install, above). **Report a security problem** privately, as
 [SECURITY.md](SECURITY.md) says.
 
@@ -240,6 +266,10 @@ agent is attached to any tab.
 - **A download is found by its address:** the browser's list of downloads does not say which tab started one, so the
   file of an agent's download is the newest one saved from the same address since it started. A download of yours from
   that same address in the same seconds could be taken for it.
+- **A download can take the front for a second or two:** in Chrome 159 on macOS, 3 of 4 test downloads in an agent's
+  background tab brought Chrome to the front for 1 to 2 s, then your app took it back by itself (17 Dec 2026). The
+  downloads bubble is quiet during an agent's download (the relay's log says so at each one), so something else in the
+  browser does it; the cause is not found yet. Keep typing in another app in mind while an agent downloads.
 - **Only Chromium browsers.** Safari and Firefox need other routes.
 - **Tested with agent-browser.** Playwright and Puppeteer expect browser contexts and browser-wide auto-attach, which
   the relay does not emulate yet.

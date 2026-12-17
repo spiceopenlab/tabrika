@@ -7,10 +7,23 @@ import { randomBytes } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { readTokenFile } from '../cli/pair.ts';
 import { cliEnvironment, createServer, type Result } from './server.ts';
 
-/** Fixed for the process's life: every call lands in the same session and tabs. */
-const AGENT = process.env.TABRIKA_AGENT || `mcp-${randomBytes(3).toString('hex')}`;
+/** Fixed for the process's life: every call lands in the same session and tabs. A paired agent is the one its token
+ * file names (TABRIKA_TOKEN_FILE). */
+const AGENT = pairedAgent() ?? (process.env.TABRIKA_AGENT || `mcp-${randomBytes(3).toString('hex')}`);
+
+function pairedAgent(): string | undefined {
+  const file = process.env.TABRIKA_TOKEN_FILE;
+  if (!file) return undefined;
+  try {
+    return readTokenFile(file).agent;
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(2);
+  }
+}
 const CLI = fileURLToPath(new URL('../cli/main.ts', import.meta.url));
 /** How long closing the tabs may take before the server exits anyway. */
 const DONE_MS = 20_000;

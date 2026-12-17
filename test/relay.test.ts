@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { request as httpRequest } from 'node:http';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { proofOf } from '../src/relay/config.ts';
 import { GUARD_BINDING } from '../src/relay/guard.ts';
 import { isLook } from '../src/relay/memory.ts';
+import { pairingProof } from '../src/relay/pairing.ts';
 import type { RelayStatus } from '../src/relay/relay.ts';
+import { Relay } from '../src/relay/relay.ts';
 import { agentsAtWork } from '../src/setup/relay-busy.ts';
 import { VERSION } from '../src/version/version.ts';
 import { AgentClient, AUTH, FakeExtension, refusal, startRelay, type TestRelay, TOKEN, until } from './helpers.ts';
@@ -1219,5 +1222,353 @@ describe('when the browser leaves', () => {
     const closed = new Promise<number>((resolve) => client.ws.once('close', resolve));
     extension.close();
     assert.equal(await closed, 1011);
+  });
+});
+
+describe('pairing by a link (ws#14736)', () => {
+  const BRAVE = 'Brave Browser (gabriel)';
+  const INSTALL_A = 'A'.repeat(22);
+  const INSTALL_B = 'B'.repeat(22);
+  let brave: FakeExtension;
+  let edge: FakeExtension;
+
+  const base = () => `http://127.0.0.1:${relay.config.port}`;
+  type Answer = { status: number; body: Record<string, unknown> };
+  async function call(path: string, init: RequestInit = {}): Promise<Answer> {
+    const response = await fetch(`${base()}${path}`, init);
+    return { status: response.status, body: (await response.json().catch(() => ({}))) as Record<string, unknown> };
+  }
+  const post = (path: string, body?: unknown, headers: Record<string, string> = {}) =>
+    call(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+  type Link = { id: string; code: string; claim: string };
+  async function linkFor(agentName: string, extra: Record<string, unknown> = {}): Promise<Link> {
+    const { status, body } = await post('/pair', { agent: agentName, ...extra });
+    assert.equal(status, 201, JSON.stringify(body));
+    const [, id = '', code = ''] = /\/pair\/([^#]+)#(.+)$/.exec(String(body.link)) ?? [];
+    return { id, code, claim: String(body.claim) };
+  }
+  const state = (link: Link) => call(`/pair/${link.id}/state`, { headers: { authorization: `Claim ${link.claim}` } });
+
+  /** The person opens the link in `where` and clicks Allow; the asker takes the token. */
+  async function allow(where: FakeExtension, link: Link, tabId = 70): Promise<string> {
+    where.send({ event: 'pairOpened', tabId, id: link.id, code: link.code });
+    await until(
+      () => where.sent('pairPrompt').some((prompt) => prompt.id === link.id && prompt.state === 'ask'),
+      'the ask',
+    );
+    where.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    const allowed = await until(async () => {
+      const { body } = await state(link);
+      return body.state === 'allowed' ? body : undefined;
+    }, 'the Allow');
+    assert.equal((await post(`/pair/${link.id}/ack`, undefined, { authorization: `Claim ${link.claim}` })).status, 200);
+    return String(allowed.token);
+  }
+
+  async function paired(agentName = 'malo', where = brave): Promise<Link & { token: string }> {
+    const link = await linkFor(agentName);
+    return { ...link, token: await allow(where, link) };
+  }
+
+  beforeEach(async () => {
+    brave = await FakeExtension.connect(
+      relay.config.socketPath,
+      'Brave Browser',
+      VERSION,
+      'gabriel',
+      undefined,
+      INSTALL_A,
+    );
+    edge = await FakeExtension.connect(
+      relay.config.socketPath,
+      'Microsoft Edge',
+      VERSION,
+      undefined,
+      undefined,
+      INSTALL_B,
+    );
+    await until(() => relay.relay.browserNames().length === 3, 'three browsers');
+  });
+
+  afterEach(() => {
+    brave.close();
+    edge.close();
+  });
+
+  it('gives the token to the claim alone, once allowed, and never for an unanswered link', async () => {
+    const link = await linkFor('malo');
+    assert.deepEqual((await state(link)).body, { state: 'waiting' });
+    assert.equal((await call(`/pair/${link.id}/state`, { headers: { authorization: 'Claim wrong' } })).status, 404);
+    const token = await allow(brave, link);
+    assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+    const after = (await state(link)).body;
+    assert.equal(after.state, 'allowed');
+    assert.equal(after.token, undefined, 'no token after the ack');
+    assert.equal(after.browser, BRAVE);
+  });
+
+  it('lets a paired token work for its agent, in its browser, on its own tabs only', async () => {
+    const { token } = await paired();
+    const malo = await AgentClient.connect(relay.url('/devtools/browser/malo'), bearer(token));
+    agents.push(malo);
+    await malo.run('Target.createTarget', { url: 'https://example.com' });
+    assert.equal(brave.sent('openTab').length, 1);
+    assert.equal(edge.sent('openTab').length + extension.sent('openTab').length, 0);
+    assert.equal(await refusal(relay.url('/devtools/browser/other'), bearer(token)), 403);
+    assert.equal(await refusal(relay.url('/devtools/browser/malo?tabs=all'), bearer(token)), 403);
+    assert.equal(await refusal(relay.url('/devtools/browser/malo?browser=edge'), bearer(token)), 403);
+    // the relay token still does all of them
+    const other = await agent('other', '?tabs=all&browser=edge');
+    assert.ok(await other.run('Target.getTargets'));
+  });
+
+  it('keeps a paired agent on the web: no file: page, no file of the Mac in a form', async () => {
+    const { token } = await paired();
+    const malo = await AgentClient.connect(relay.url('/devtools/browser/malo'), bearer(token));
+    agents.push(malo);
+    const file = await malo.call('Target.createTarget', { url: 'file:///Users/someone/.tabrika/token' });
+    assert.match(file.error?.message ?? '', /web addresses only/);
+    const target = await malo.run('Target.createTarget', { url: 'https://example.com' });
+    const session = await malo.attach(String(target.targetId));
+    const went = await malo.call('Page.navigate', { url: 'file:///etc/hosts' }, session);
+    assert.match(went.error?.message ?? '', /web addresses only/);
+    const upload = await malo.call('DOM.setFileInputFiles', { files: ['/etc/hosts'], nodeId: 1 }, session);
+    assert.match(upload.error?.message ?? '', /works with the web only/);
+  });
+
+  it('names and touches only the bound browser in status, done and downloads', async () => {
+    const { token } = await paired();
+    const status = (await call('/status?agent=malo', { headers: bearer(token) })).body as unknown as RelayStatus;
+    assert.deepEqual(
+      status.browsers.map(({ name }) => name),
+      [BRAVE],
+    );
+    assert.equal((await call('/status?agent=other', { headers: bearer(token) })).status, 403);
+    brave.addTab('https://a.example', 'malo');
+    edge.addTab('https://b.example', 'malo');
+    assert.deepEqual((await post('/done/malo', undefined, bearer(token))).body, { closed: 1 });
+    assert.equal(edge.sent('closeTab').length, 0);
+    assert.equal((await call('/downloads/malo', { headers: bearer(token) })).status, 200);
+    assert.equal((await post('/done/other', undefined, bearer(token))).status, 403);
+    assert.equal((await call('/pairings', { headers: bearer(token) })).status, 403);
+  });
+
+  it('keeps one pairing per name, apart from the relay token, and at most 5 waiting', async () => {
+    await agent('busy');
+    assert.equal((await post('/pair', { agent: 'busy' })).status, 409);
+    await linkFor('malo');
+    assert.equal((await post('/pair', { agent: 'malo' })).status, 409);
+    assert.equal(await refusal(relay.url('/devtools/browser/malo')), 409);
+    for (const name of ['p2', 'p3', 'p4', 'p5']) await linkFor(name);
+    assert.equal((await post('/pair', { agent: 'p6' })).status, 409);
+  });
+
+  it('refuses a name whose tabs are still open, so a paired agent never inherits them', async () => {
+    edge.addTab('https://left.example', 'claude');
+    const answer = await post('/pair', { agent: 'claude' });
+    assert.equal(answer.status, 409);
+    assert.match(String(answer.body.error), /still open in Microsoft Edge/);
+  });
+
+  it('shows a link answered twice, or from a second browser, as used', async () => {
+    const link = await linkFor('malo');
+    await allow(brave, link);
+    edge.send({ event: 'pairOpened', tabId: 9, id: link.id, code: link.code });
+    await until(
+      () => edge.sent('pairPrompt').some(({ state: shown }) => shown === 'used'),
+      'used in the second browser',
+    );
+    edge.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await state(link)).body.browser, BRAVE);
+    brave.send({ event: 'pairOpened', tabId: 71, id: link.id, code: 'x'.repeat(43) });
+    await until(() => brave.sent('pairPrompt').some(({ state: shown }) => shown === 'unknown'), 'a wrong code');
+  });
+
+  it('ignores an answer from an extension older than 0.7.0, which has no install id', async () => {
+    const link = await linkFor('malo');
+    extension.send({ event: 'pairOpened', tabId: 5, id: link.id, code: link.code });
+    extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await state(link)).body.state, 'waiting');
+  });
+
+  it('ends a pairing allowed in another browser than --expect names', async () => {
+    const link = await linkFor('malo', { expect: 'edge' });
+    brave.send({ event: 'pairOpened', tabId: 70, id: link.id, code: link.code });
+    brave.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    const ended = await until(async () => {
+      const { body } = await state(link);
+      return body.state === 'ended' ? body : undefined;
+    }, 'the end');
+    assert.match(String(ended.why), /not in the expected edge/);
+    assert.equal(ended.token, undefined);
+  });
+
+  it('proves a pairing with the hash of its token, and nothing for another', async () => {
+    const { id, token } = await paired();
+    const nonce = 'ab'.repeat(16);
+    assert.deepEqual((await call(`/proof/${nonce}?pairing=${id}`)).body, { proof: pairingProof(token, nonce) });
+    assert.equal((await call(`/proof/${nonce}?pairing=${'C'.repeat(22)}`)).status, 404);
+    assert.deepEqual((await call(`/proof/${nonce}`)).body, { proof: proofOf(relay.config.token, nonce) });
+  });
+
+  it('refuses the new routes from a web page or another host name', async () => {
+    const answer = await post('/pair', { agent: 'malo' }, { origin: 'https://evil.example' });
+    assert.notEqual(answer.status, 201);
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: relay.config.port,
+          path: '/pair',
+          method: 'POST',
+          headers: { host: 'evil.example' },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.once('error', reject);
+      req.end(JSON.stringify({ agent: 'malo' }));
+    });
+    assert.notEqual(status, 201);
+    assert.equal(relay.relay.status().agents, 0);
+    const link = await linkFor('malo');
+    const claim = { authorization: `Claim ${link.claim}`, origin: 'https://evil.example' };
+    assert.notEqual((await call(`/pair/${link.id}/state`, { headers: claim })).status, 200);
+    assert.notEqual((await post(`/pair/${link.id}/ack`, undefined, claim)).status, 200);
+  });
+
+  it('keeps a pairing bound to its install across a relay restart', async () => {
+    const { token } = await paired();
+    brave.close();
+    edge.close();
+    extension.close();
+    await relay.relay.close();
+    // the same folder and port: the helper's stop closes only the relay it started, so this one closes here
+    const again = new Relay(relay.config, { quietMs: 0 });
+    await again.listen();
+    try {
+      edge = await FakeExtension.connect(
+        relay.config.socketPath,
+        'Microsoft Edge',
+        VERSION,
+        undefined,
+        undefined,
+        INSTALL_B,
+      );
+      extension = await FakeExtension.connect(relay.config.socketPath);
+      await until(() => again.browserNames().length === 2, 'two browsers back');
+      assert.equal(await refusal(relay.url('/devtools/browser/malo'), bearer(token)), 503);
+      brave = await FakeExtension.connect(
+        relay.config.socketPath,
+        'Brave Browser',
+        VERSION,
+        'renamed',
+        undefined,
+        INSTALL_A,
+      );
+      await until(() => again.browserNames().length === 3, 'brave back');
+      const malo = await AgentClient.connect(relay.url('/devtools/browser/malo'), bearer(token));
+      agents.push(malo);
+      await malo.run('Target.createTarget', { url: 'https://example.com' });
+      assert.equal(brave.sent('openTab').length, 1);
+    } finally {
+      await again.close();
+    }
+  });
+
+  it('ends a pairing by tabrika unpair: its connection closes, its tabs close, its token stops', async () => {
+    const { token } = await paired();
+    const malo = await AgentClient.connect(relay.url('/devtools/browser/malo'), bearer(token));
+    agents.push(malo);
+    await malo.run('Target.createTarget', { url: 'https://example.com' });
+    const closed = new Promise((resolve) => malo.ws.once('close', resolve));
+    assert.deepEqual((await post('/unpair/malo', undefined, AUTH)).body, { ended: 1 });
+    await closed;
+    await until(() => brave.sent('closeTab').length === 1, 'its tab to close');
+    assert.equal(await refusal(relay.url('/devtools/browser/malo'), bearer(token)), 403);
+    assert.deepEqual(brave.sent('pairings').at(-1)?.list, []);
+  });
+
+  it("ends a pairing from its own browser's menu, never from another's", async () => {
+    const { id, token } = await paired();
+    edge.send({ event: 'pairEnd', id });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await call('/status?agent=malo', { headers: bearer(token) })).status, 200);
+    brave.send({ event: 'pairEnd', id });
+    await until(async () => (await call('/status?agent=malo', { headers: bearer(token) })).status !== 200, 'the end');
+    assert.equal(await refusal(relay.url('/devtools/browser/malo'), bearer(token)), 403);
+  });
+
+  it('refuses any agent an extension page or a pairing link', async () => {
+    const client = await agent('a');
+    const opened = await client.call('Target.createTarget', {
+      url: 'chrome-extension://kiccmdmdcjmpgmpephebbgcpliooogcp/page/pair.html',
+    });
+    assert.match(opened.error?.message ?? '', /never open an extension page or a pairing link/);
+    const target = await client.run('Target.createTarget', { url: 'https://example.com' });
+    const session = await client.attach(String(target.targetId));
+    const port = relay.config.port;
+    for (const url of [
+      `http://localhost:${port}/pair/x#y`,
+      `http://127.1:${port}/pair/x#y`,
+      `http://127.0.0.1:${port}/pa\tir/x`,
+    ]) {
+      const went = await client.call('Page.navigate', { url }, session);
+      assert.match(went.error?.message ?? '', /never open an extension page or a pairing link/, url);
+    }
+    assert.equal((await client.call('Page.navigate', { url: 'http://127.0.0.1:9/pairs' }, session)).error, undefined);
+  });
+});
+
+describe('a pairing past its time (ws#14736)', () => {
+  it('lapses: its connection closes, its tabs close, and the person is told', async () => {
+    let now = Date.now();
+    const notices: string[] = [];
+    const timed = await startRelay({ clock: () => now, notify: (text) => notices.push(text) });
+    const brave = await FakeExtension.connect(
+      timed.config.socketPath,
+      'Brave Browser',
+      VERSION,
+      'gabriel',
+      undefined,
+      'A'.repeat(22),
+    );
+    try {
+      await until(() => timed.relay.browserNames().length === 1, 'brave');
+      const base = `http://127.0.0.1:${timed.config.port}`;
+      const asked = (await (
+        await fetch(`${base}/pair`, { method: 'POST', body: JSON.stringify({ agent: 'malo', forMs: 60_000 }) })
+      ).json()) as { link: string; claim: string };
+      const [, id = '', code = ''] = /\/pair\/([^#]+)#(.+)$/.exec(asked.link) ?? [];
+      brave.send({ event: 'pairOpened', tabId: 3, id, code });
+      brave.send({ event: 'pairAnswer', id, code, allow: true });
+      const claim = { authorization: `Claim ${asked.claim}` };
+      const token = await until(async () => {
+        const body = (await (await fetch(`${base}/pair/${id}/state`, { headers: claim })).json()) as { token?: string };
+        return body.token;
+      }, 'the token');
+      await fetch(`${base}/pair/${id}/ack`, { method: 'POST', headers: claim });
+      assert.match(notices[0] ?? '', /^Tabrika: malo can now use Brave Browser \(gabriel\) until /);
+      const malo = await AgentClient.connect(timed.url('/devtools/browser/malo'), { authorization: `Bearer ${token}` });
+      await malo.run('Target.createTarget', { url: 'https://example.com' });
+      const closed = new Promise((resolve) => malo.ws.once('close', resolve));
+      now += 61_000;
+      await closed;
+      await until(() => brave.sent('closeTab').length === 1, 'its tab to close', 2000);
+      assert.equal(notices.at(-1), "Tabrika: malo's access to Brave Browser (gabriel) ended");
+    } finally {
+      brave.close();
+      await timed.stop();
+    }
   });
 });

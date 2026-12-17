@@ -40,6 +40,29 @@ export interface Operations {
    * it reloaded for it and still runs another build (the browser kept its old code: only the person's Reload click
    * helps). An extension older than 0.2.0 answers nothing useful. */
   reload: { request: { version: string; build?: string }; result: boolean | 'stale' };
+  /** What a pairing link's page shows in tab `tabId` (0.7.0): sent when the extension reports the link, and again at
+   * each change of its state. */
+  pairPrompt: { request: PairPrompt; result: null };
+  /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items. */
+  pairings: { request: { port: number; list: PairingItem[] }; result: null };
+}
+
+/** A pairing link's page (ws#14736). `state`: `ask` while it can be answered; `allowed`, `refused`, `used`, `expired` or
+ * `unknown` after. `until`: when an allowed pairing would end, ISO 8601. */
+export interface PairPrompt {
+  tabId: number;
+  id: string;
+  state: 'ask' | 'allowed' | 'refused' | 'used' | 'expired' | 'unknown';
+  agent?: string;
+  until?: string;
+  browser?: string;
+}
+
+/** A live pairing of this browser profile, for its End item. */
+export interface PairingItem {
+  id: string;
+  agent: string;
+  until: string;
 }
 
 /** A downloaded file: its absolute path and its size in bytes. */
@@ -59,7 +82,16 @@ export type Event =
   /** `profile`: the account the browser profile is signed in to, else a short name of its own: two profiles of one
    * browser are two browsers to the relay. */
   /** `build`: the fingerprint of the code it runs (src/version/build.ts), none before 0.3.0. */
-  | { event: 'hello'; browser: string; userAgent: string; version?: string; profile?: string; build?: string }
+  /** `install`: a random id this profile's extension keeps, which a pairing binds to (0.7.0). */
+  | {
+      event: 'hello';
+      browser: string;
+      userAgent: string;
+      version?: string;
+      profile?: string;
+      build?: string;
+      install?: string;
+    }
   | ({ event: 'cdp' } & Command)
   /** The debugger left a tab: the tab closed, went to a page it cannot debug, the person clicked Cancel on the browser's
    * "started debugging this browser" bar (`reason: 'canceled_by_user'`), or another extension kept putting its frame in
@@ -75,6 +107,12 @@ export type Event =
   | { event: 'tabUpdated'; target: Target }
   | { event: 'tabRemoved'; tabId: number }
   /** What the downloads bubble is as an agent's download begins or ends, for the relay's log (0.6.4). */
-  | { event: 'downloadsBubble'; why: string; quiet: boolean; focus: string; agentDownloads: number };
+  | { event: 'downloadsBubble'; why: string; quiet: boolean; focus: string; agentDownloads: number }
+  /** A tab that is not an agent's and not debugged went to one of the relay's pairing links (0.7.0). */
+  | { event: 'pairOpened'; tabId: number; id: string; code: string }
+  /** The person clicked Allow or Refuse on a pairing link's page. */
+  | { event: 'pairAnswer'; id: string; code: string; allow: boolean }
+  /** The person ended a pairing from the icon's menu. */
+  | { event: 'pairEnd'; id: string };
 
 export type ExtensionMessage = Reply | Event;

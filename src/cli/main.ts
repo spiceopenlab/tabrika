@@ -18,7 +18,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Download } from '../relay/browser.ts';
-import { type Config, homeOf, loadConfig, proofOf } from '../relay/config.ts';
+import { type Config, DEFAULT_PORT, homeOf, loadConfig, proofOf } from '../relay/config.ts';
+import { pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import { reloadAsk } from '../relay/reload-ask.ts';
 import { agentsAtWork } from '../setup/relay-busy.ts';
@@ -27,6 +28,7 @@ import { due } from '../update/update.ts';
 import { VERSION } from '../version/version.ts';
 import { agentName } from './agent-name.ts';
 import { INSTALLABLE, isInstalled, openExtensionsPage, setup } from './install.ts';
+import { type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
 import { agentBrowserProblem, pathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
 
@@ -43,6 +45,11 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
   tabrika update                           bring Tabrika to the newest version now (it also does so by itself)
   tabrika mcp [add claude|codex]           serve the same tools over MCP, or add that server to Claude Code or Codex
   tabrika done                             close your tabs and end your browser session
+  tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]
+                                           ask for a link that lets an agent without access to this Mac's Tabrika
+                                           use the browser profile where the person opens it and clicks Allow
+  tabrika pairings                         the agents paired by a link, and until when
+  tabrika unpair <agent>                   end that agent's pairing now and close its tabs
   tabrika uninstall [--yes [--now]]        list what Tabrika put on this Mac; with --yes, remove it (--now: even
                                            while agents work)
   tabrika name                             your agent name
@@ -51,7 +58,8 @@ An agent sees only the tabs it opened. TABRIKA_TABS=all lets it see and use the 
 TABRIKA_AGENT names the agent (give each parallel subagent its own). TABRIKA_BROWSER picks the browser when several
 are connected, by any part of its name: chrome, brave, edge, or a profile's account (e.g. gmail). An agent stays in the
 browser it started in until \`tabrika done\`. TABRIKA_PACE=polite spaces its page loads of one site (3 s apart, shared
-by every agent); every agent leaves a site alone for a while when it answers "too many requests".`;
+by every agent); every agent leaves a site alone for a while when it answers "too many requests".
+TABRIKA_TOKEN_FILE=<path> makes a paired agent use its pairing's token file instead of this Mac's Tabrika token.`;
 
 const RELAY_JOB = 'dev.tabrika.relay';
 /** How long a click has to start a download, and the download to finish. */
@@ -66,8 +74,12 @@ class RelayClient {
   /** Whose status to ask for, and the browser it asked for: the relay then says whether that agent's browser is here. */
   private readonly forAgent: string;
 
-  constructor(config: Config, agent?: string, browser?: string) {
+  /** The pairing whose token this client holds, when it is a paired agent's. */
+  private readonly pairing: string | undefined;
+
+  constructor(config: Config, agent?: string, browser?: string, pairing?: string) {
     this.config = config;
+    this.pairing = pairing;
     this.base = `http://127.0.0.1:${config.port}`;
     const query = new URLSearchParams();
     if (agent !== undefined) query.set('agent', agent);
@@ -132,7 +144,8 @@ class RelayClient {
   async ensure(): Promise<RelayStatus | undefined> {
     let status = await this.status();
     if (status) return status;
-    spawnSync('launchctl', ['kickstart', `gui/${process.getuid?.()}/${RELAY_JOB}`]);
+    // a paired agent's relay is the person's to start
+    if (this.pairing === undefined) spawnSync('launchctl', ['kickstart', `gui/${process.getuid?.()}/${RELAY_JOB}`]);
     for (let tries = 0; tries < 20 && !status; tries++) {
       await sleep(250);
       status = await this.status();
@@ -166,9 +179,37 @@ class RelayClient {
   /** The program on the port proves it holds the token, before the token is sent to it. Throws when nothing answers. */
   private async isRelay(): Promise<boolean> {
     const nonce = randomBytes(16).toString('hex');
-    const response = await fetch(`${this.base}/proof/${nonce}`, { signal: AbortSignal.timeout(2000) });
+    const query = this.pairing === undefined ? '' : `?pairing=${this.pairing}`;
+    const response = await fetch(`${this.base}/proof/${nonce}${query}`, { signal: AbortSignal.timeout(2000) });
+    if (this.pairing !== undefined && response.status === 404) {
+      return fail(3, 'tabrika: your pairing has ended. Run tabrika pair again and send the person the new link.');
+    }
     const { proof } = (await response.json().catch(() => ({}))) as { proof?: unknown };
-    return response.ok && proof === proofOf(this.config.token, nonce);
+    const expected =
+      this.pairing === undefined
+        ? proofOf(this.config.token, nonce)
+        : pairingProof(this.config.token.toString(), nonce);
+    return response.ok && proof === expected;
+  }
+
+  /** The pairings, waiting or live (relay token). */
+  async pairings(): Promise<{ agent: string; state: string; browser?: string; until?: string }[]> {
+    if (!(await this.isRelay())) return fail(4, `tabrika: another program answers on port ${this.config.port}.`);
+    const response = await fetch(`${this.base}/pairings`, { headers: this.headers, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return fail(4, `tabrika: the relay did not list its pairings (${response.status}).`);
+    return ((await response.json()) as { pairings: { agent: string; state: string }[] }).pairings;
+  }
+
+  /** Ends an agent's pairing (relay token): 1 when there was one. */
+  async unpair(agent: string): Promise<number> {
+    if (!(await this.isRelay())) return fail(4, `tabrika: another program answers on port ${this.config.port}.`);
+    const response = await fetch(`${this.base}/unpair/${agent}`, {
+      method: 'POST',
+      headers: this.headers,
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return fail(4, `tabrika: the relay did not end it (${response.status}).`);
+    return ((await response.json()) as { ended: number }).ended;
   }
 }
 
@@ -417,15 +458,61 @@ function checkForUpdate(config: Config): void {
 const NO_BROWSER =
   'tabrika: no browser is connected. Open Chrome, Brave or Edge with the Tabrika extension on (chrome://extensions).';
 
+/** The port of this Mac's relay, read without its token: TABRIKA_PORT, else the one setup saved, else 9339. */
+function relayPort(): number {
+  const saved = (() => {
+    try {
+      return readFileSync(join(homeOf(), 'port'), 'utf8').trim();
+    } catch {
+      return '';
+    }
+  })();
+  const port = Number(process.env.TABRIKA_PORT || saved || DEFAULT_PORT);
+  return Number.isInteger(port) && port > 0 && port < 65_536 ? port : DEFAULT_PORT;
+}
+
+/** A paired agent's settings, from its token file: no file of this Mac's Tabrika is read or made. */
+function pairedConfig(paired: Paired, tokenFile: string): Config {
+  const home = join(dirname(resolve(tokenFile)), `.tabrika-${paired.agent}`);
+  return { home, socketPath: '', port: paired.port, token: Buffer.from(paired.token) };
+}
+
+/** The commands a paired agent may not run: they need this Mac's own Tabrika. */
+const NOT_PAIRED = new Set(['install', 'update', 'uninstall', 'pairings', 'unpair']);
+
 async function main(argv: string[]): Promise<number> {
+  if (argv[0] === 'pair') {
+    const options = parsePairArgs(argv.slice(1));
+    if (typeof options === 'string') return fail(2, options);
+    return pair(options, relayPort(), {
+      fetch,
+      sleep,
+      now: Date.now,
+      out: (line) => console.log(line),
+      err: (line) => console.error(line),
+    });
+  }
+  const tokenFile = process.env.TABRIKA_TOKEN_FILE || undefined;
+  let paired: Paired | undefined;
+  if (tokenFile !== undefined) {
+    try {
+      paired = readTokenFile(tokenFile);
+    } catch (error) {
+      return fail(2, (error as Error).message);
+    }
+    if (NOT_PAIRED.has(argv[0] ?? ''))
+      return fail(2, `tabrika: a paired agent (TABRIKA_TOKEN_FILE) cannot run ${argv[0]}`);
+    if (process.env.TABRIKA_TABS === 'all')
+      return fail(2, "tabrika: a paired agent sees its own tabs only, never the person's");
+  }
   if (argv[0] === 'uninstall') return uninstall(argv.slice(1));
-  const config = loadConfig();
-  const agent = agentName(process.env, process.cwd());
-  const relay = new RelayClient(config, agent, process.env.TABRIKA_BROWSER || undefined);
+  const config = paired === undefined || tokenFile === undefined ? loadConfig() : pairedConfig(paired, tokenFile);
+  const agent = paired?.agent ?? agentName(process.env, process.cwd());
+  const relay = new RelayClient(config, agent, process.env.TABRIKA_BROWSER || undefined, paired?.pairing);
   const cdpUrl = relay.cdpUrl(
     agent,
     process.env.TABRIKA_BROWSER || undefined,
-    process.env.TABRIKA_TABS === 'all',
+    paired === undefined && process.env.TABRIKA_TABS === 'all',
     process.env.TABRIKA_PACE === 'polite',
     process.env.TABRIKA_WEB_ONLY === '1',
   );
@@ -476,6 +563,21 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'mcp':
       return mcp(argv.slice(1));
+    case 'pairings': {
+      for (const { agent: name, state, browser: where, until } of await relay.pairings()) {
+        console.log(`${name}\t${state}\t${where ?? '-'}\t${until ?? '-'}`);
+      }
+      return 0;
+    }
+    case 'unpair': {
+      const name = argv[1];
+      if (name === undefined || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) return fail(2, 'usage: tabrika unpair <agent>');
+      const ended = await relay.unpair(name);
+      console.log(
+        ended > 0 ? `tabrika: ended ${name}'s pairing and closed its tabs` : `tabrika: ${name} has no pairing`,
+      );
+      return 0;
+    }
     case 'done': {
       const closed = (await relay.withBrowser()) ? await relay.done(agent) : 0;
       browser.end();
@@ -485,7 +587,7 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
-  checkForUpdate(config);
+  if (paired === undefined) checkForUpdate(config);
   await relay.start();
   const status = await relay.withBrowser();
   if (status === undefined) return fail(3, NO_BROWSER);

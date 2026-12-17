@@ -119,6 +119,14 @@ export class Browser {
     return this.link.build;
   }
 
+  /** The random id of this browser profile's extension, which pairings bind to; empty before 0.7.0. */
+  get install(): string {
+    return this.link.install;
+  }
+
+  /** Where the relay hears of pairing links and answers in this browser (relay.ts). */
+  onPairing: (event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairEnd' }>) => void = () => {};
+
   /** Its extension runs old code and cannot reload itself: agents wait until the person reloads it once. */
   needsReload = false;
 
@@ -423,6 +431,11 @@ export class Browser {
         log(
           `${this.name}: downloads bubble ${event.quiet ? 'quiet' : 'shown'} as ${event.why} (${event.focus}, agent downloads: ${event.agentDownloads})`,
         );
+        break;
+      case 'pairOpened':
+      case 'pairAnswer':
+      case 'pairEnd':
+        this.onPairing(event);
         break;
       case 'hello':
         break;

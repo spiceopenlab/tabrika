@@ -150,6 +150,28 @@ export function webOnlyRefusal(method: string, params: Record<string, unknown>):
     : 'tabrika: this agent opens web addresses only (http, https)';
 }
 
+/** An extension's own page, or a relay's pairing link (`/pair/…` on 127.0.0.1 or localhost, any port). */
+/** A host that is this computer, as the browser reads it (`127.1` and `0x7f.1` come out as 127.x.x.x). */
+const LOOPBACK = /^(127(\.\d{1,3}){3}|localhost|\[::1\]|0\.0\.0\.0)$/i;
+
+/** For every agent: why the command is refused, or undefined. No agent opens an extension's page or a relay's pairing
+ * link from its own commands (ws#14736). This only narrows what an agent tries: what keeps a pairing the person's is
+ * the extension (it shows its consent page in no agent's or debugged tab) and the trusted click it waits for. */
+export function pairingRefusal(method: string, params: Record<string, unknown>): string | undefined {
+  if (method !== 'Target.createTarget' && method !== 'Page.navigate') return undefined;
+  if (typeof params.url !== 'string') return undefined;
+  let url: URL;
+  try {
+    url = new URL(params.url); // read as the browser reads it: tabs, newlines and short IPv4 forms normalised
+  } catch {
+    return undefined;
+  }
+  const refused =
+    url.protocol === 'chrome-extension:' ||
+    (/^https?:$/.test(url.protocol) && LOOPBACK.test(url.hostname) && /^\/pair(\/|$)/i.test(url.pathname));
+  return refused ? 'tabrika: agents never open an extension page or a pairing link' : undefined;
+}
+
 const COOKIE_HEADER = /^(cookie|cookie2|set-cookie|set-cookie2)$/i;
 const COOKIE_LINE = /^(cookie|cookie2|set-cookie|set-cookie2)\s*:[^\r\n]*(\r?\n)?/gim;
 type Json = Record<string, unknown>;

@@ -16,6 +16,9 @@ public issue for it.
   (`src/relay/policy.ts`) and refuses every other by name. Methods that read or change your cookies, site data,
   permissions or certificate checks are always refused, cookie headers are taken out of the network events and
   headers an agent sees or sets, and an agent's name is never one an object already answers to.
+- **A paired agent gets one profile, by your click.** An agent paired by a link holds no relay token: its token works
+  only for its agent name, in the profile where you clicked Allow on the extension's own page, on its own tabs and on
+  the web only (no `file:` page, so it cannot read this Mac's token through the browser), until it lapses or you end it, and the Mac shows a notification at every Allow and every end.
 - **MCP agents stay on the web.** The MCP server's agents open web addresses only (never `file:`), put no file of the
   Mac in a form, run only page actions and reads with the flags each command needs, and never your tabs, whatever
   your environment says. The relay holds them to the first two as well.
@@ -31,6 +34,11 @@ any agent name, ask for all your tabs, and run JavaScript in any tab it sees, an
 Keeping agents apart and away from your tabs is what the `tabrika` command and the MCP server do for agents that use
 them, not a wall against a program that holds the token. Give it only to agents you trust with the sites open in your
 browser. The command filter guards against a confused or misled agent; it is not a sandbox.
+
+**A click is the only check of a pairing.** The extension's page answers only a trusted click, and no agent may open it
+or a pairing link, but an agent on this Mac that can click for you (macOS automation, System Events) could allow a
+link it asked for. The notification at every Allow is how you see a pairing you did not make; end it from the
+Tabrika icon's menu or with `tabrika unpair`.
 
 **A command-line agent reaches what you reach.** Through the `tabrika` command an agent may open local `file:` pages
 (the extension's "Allow access to file URLs") and upload any file you can read: an agent with a shell on your Mac can

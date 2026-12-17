@@ -25,6 +25,8 @@ export class ExtensionLink {
   profile = '';
   /** The fingerprint of the extension's code; empty before 0.3.0. */
   build = '';
+  /** The random id this browser profile's extension keeps, which pairings bind to; empty before 0.7.0. */
+  install = '';
   /** Settles when the extension has said which browser it is. */
   readonly ready: Promise<void>;
   onEvent: (event: Event) => void = () => {};
@@ -90,7 +92,8 @@ export class ExtensionLink {
   }
 
   private dispatch(message: ExtensionMessage): void {
-    if ('id' in message) {
+    // An event names itself; a reply has no `event` (pairing events carry an `id` of their own, a string).
+    if (!('event' in message)) {
       if ('error' in message) this.settle(message.id, new Error(message.error));
       else this.settle(message.id, undefined, message.result);
       return;
@@ -101,6 +104,8 @@ export class ExtensionLink {
       this.version = message.version ?? '';
       this.profile = message.profile ?? '';
       this.build = message.build ?? '';
+      this.install =
+        typeof message.install === 'string' && /^[A-Za-z0-9_-]{22}$/.test(message.install) ? message.install : '';
       this.settleHello();
       return;
     }

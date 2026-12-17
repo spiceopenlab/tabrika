@@ -5,12 +5,30 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.7.0 (2026-12-17)
+
+- **Pairing by a link.** An agent that cannot read this Mac's Tabrika token (a sandboxed one) runs
+  `tabrika pair <agent> --token-file <path>` and gets a link that works once, for 10 minutes. You open it in the browser
+  profile the agent may use: Tabrika's own page says what Allow grants, and only your click on Allow pairs it. The agent
+  then works with `TABRIKA_TOKEN_FILE=<path>` in that profile alone, on the web only (no `file:` page, no file of the Mac
+  in a form), in its own background tabs, for 8 hours by default
+  (`--for`, up to 7 days), until you end it from the Tabrika icon's menu or with `tabrika unpair <agent>`; its tabs
+  close when it ends. The Mac shows a notification at every Allow and every end. `tabrika pairings` lists them. The
+  relay keeps only hashes of the link's code, the asker's claim and the token (`~/.tabrika/pairings.json`, yours alone).
+- No agent may open an extension's page or a pairing link (`chrome-extension:` addresses and the relay's `/pair/`), so
+  none can answer a link in your stead from its tabs.
+- The extension keeps a random id per browser profile, which a pairing binds to, and uses the `contextMenus`
+  permission for the End items in its icon's menu.
+- The skill and the extension's button title name the agents' group 🪟, as the code does since 0.6.2.
+
 ## 0.6.4 (2026-12-17)
 
-- A download in an agent's tab no longer brings the browser to the front for a few seconds when it finishes: the
-  browser's downloads bubble stays quiet while an agent's download runs and five seconds after, whatever the browser
-  says of its focus. Seen on 17 Dec in Chrome 159 on macOS: the person's app lost the front for 1 to 3 s as 3 of 4 test
-  downloads finished, though the rule that keeps the bubble quiet while the person is in another app was in place.
+- The browser's downloads bubble stays quiet while an agent's download runs and five seconds after, whatever the
+  browser says of its focus. This was meant to stop a download in an agent's tab from bringing the browser to the front,
+  seen on 17 Dec in Chrome 159 on macOS (3 of 4 test downloads took the front for 1 to 3 s). It does not: measured after
+  this release, the bubble was quiet at every download (the log line below) and 3 of 4 downloads still took the front
+  for 1 to 2 s, about 2 s after they began, before the person's app took it back. The cause is not the bubble and is not
+  found yet; see the known limits in the README.
 - The relay's log says, as each agent download begins and ends, whether the bubble is quiet and how many browser windows
   say they have focus, so a download that still takes the front shows why.
 

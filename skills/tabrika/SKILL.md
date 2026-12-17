@@ -7,7 +7,7 @@ description: Drive the person's own browser (Chrome, Brave or Edge, any of their
 # tabrika: the person's own browser, in background tabs
 
 `tabrika <command> [args]` runs an [agent-browser](https://github.com/vercel-labs/agent-browser) command in the person's
-real browser. Each agent gets its own background tabs, in a collapsed tab group titled 🌶️; the browser never comes to
+real browser. Each agent gets its own background tabs, in a collapsed tab group titled 🪟; the browser never comes to
 the front, so the person keeps working while agents browse. Never call `agent-browser` yourself for their browser.
 
 ## Start
@@ -34,6 +34,21 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **A Mac without Tabrika** (or a person who asks to install it): `npx tabrika install chrome` (or `brave`, `edge`), as
   the README's "Install (macOS)" says, in the code folder or at https://github.com/spiceopenlab/tabrika#install-macos .
   Ask before installing anything with Homebrew; the clicks on the extensions page are the person's.
+
+## A paired agent (no access to this Mac's Tabrika)
+
+An agent that cannot read `~/.tabrika` (a sandboxed one) asks the person for one browser profile by a link:
+
+```bash
+tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]
+```
+
+It prints a link that works once, for 10 minutes. Send it to the person with what you need the browser for; they open
+it in the profile you may use and click Allow there. Wait for their click: never open the link yourself and never click
+Allow for them, by any means. Then run every command with `TABRIKA_TOKEN_FILE=<path>`: you work in that profile alone,
+on the web only (no `file:` page, no upload of a file of the Mac), in your own tabs (`TABRIKA_TABS=all` is refused), until the time `tabrika pair` printed or until the person ends it from
+the Tabrika icon's menu; your tabs then close. The token file is a secret: never print, copy or commit it. `tabrika
+pairings` and `tabrika unpair <agent>` need this Mac's own token: they are the person's.
 
 ## The loop
 
