@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Download } from '../relay/browser.ts';
-import { type Config, DEFAULT_PORT, homeOf, loadConfig, proofOf } from '../relay/config.ts';
+import { type Config, configIfValid, configOrExit, DEFAULT_PORT, homeOf, proofOf } from '../relay/config.ts';
 import { pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import { reloadAsk } from '../relay/reload-ask.ts';
@@ -420,8 +420,9 @@ async function uninstall(argv: string[]): Promise<number> {
   const where = { user: homedir(), state, root };
   const parts = installedParts(where);
   const problem = stateProblem(where);
-  // the relay is asked only when it can be: its token is there
-  const working = existsSync(join(state, 'token')) ? await agentsAtWork(loadConfig()) : undefined;
+  // the relay is asked only when it can be: its token is there and valid (a bad one never stops the removal)
+  const config = existsSync(join(state, 'token')) ? configIfValid() : undefined;
+  const working = config === undefined ? undefined : await agentsAtWork(config);
   if (!argv.includes('--yes')) {
     console.log(parts.length === 0 ? 'Nothing of Tabrika is set up on this Mac.' : 'Tabrika put these on this Mac:');
     for (const { what, path } of parts) console.log(`  ${what}: ${path}`);
@@ -605,7 +606,7 @@ async function main(args: string[]): Promise<number> {
     paired = await remotePaired(file, tokenFile, argv[0] ?? '');
   }
   if (argv[0] === 'uninstall') return uninstall(argv.slice(1));
-  const config = paired === undefined || tokenFile === undefined ? loadConfig() : pairedConfig(paired, tokenFile);
+  const config = paired === undefined || tokenFile === undefined ? configOrExit() : pairedConfig(paired, tokenFile);
   const agent = paired?.agent ?? agentName(process.env, process.cwd());
   const relay = new RelayClient(config, agent, process.env.TABRIKA_BROWSER || undefined, paired?.pairing, remote);
   const cdpUrl = relay.cdpUrl(

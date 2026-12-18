@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { agentBrowserProblem, atLeast, pathAdvice } from '../src/cli/prerequisites.ts';
 import { CdpError, parseRequest, toCdpError } from '../src/relay/cdp.ts';
-import { loadConfig } from '../src/relay/config.ts';
+import { configIfValid, loadConfig } from '../src/relay/config.ts';
 import { encodeFrame, FrameReader, MAX_TO_EXTENSION } from '../src/relay/frames.ts';
 import { guardedUrl } from '../src/relay/guard.ts';
 import { eventWithoutCookies, verdict } from '../src/relay/policy.ts';
@@ -138,8 +139,74 @@ describe('loadConfig', () => {
     }
   });
 
+  it('refuses a token file that is empty or holds anything but 64 hex characters, and trims a CRLF', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-'));
+    try {
+      const token = join(home, 'token');
+      for (const text of ['', '\n', 'not a token\n', `${'a'.repeat(63)}\n`, `${'A'.repeat(64)}\n`]) {
+        writeFileSync(token, text);
+        assert.throws(
+          () => loadConfig({ TABRIKA_HOME: home }),
+          /^Error: tabrika: the token in .*token is not valid: remove that file, then run `tabrika install <browser>` again/,
+          JSON.stringify(text),
+        );
+      }
+      for (const end of ['\n', '\r\n']) {
+        writeFileSync(token, `${'0f'.repeat(32)}${end}`);
+        assert.equal(loadConfig({ TABRIKA_HOME: home }).token.toString(), '0f'.repeat(32));
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a port that is not one', () => {
     assert.throws(() => loadConfig({ TABRIKA_HOME: tmpdir(), TABRIKA_PORT: 'abc' }), /not a port/);
+  });
+
+  it('gives two first starts at once the same token, and leaves no draft beside it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-'));
+    const config = new URL('../src/relay/config.ts', import.meta.url).href;
+    const script = `import { loadConfig } from ${JSON.stringify(config)}; process.stdout.write(loadConfig({ TABRIKA_HOME: process.argv[1] }).token.toString());`;
+    const start = () =>
+      new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, ['--input-type=module', '-e', script, home]);
+        let out = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          out += chunk.toString();
+        });
+        child.once('error', reject);
+        child.once('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`exit ${code}`))));
+      });
+    try {
+      const tokens = await Promise.all([start(), start(), start()]);
+      assert.match(tokens[0] ?? '', /^[0-9a-f]{64}$/);
+      assert.deepEqual(new Set(tokens).size, 1);
+      assert.deepEqual(readdirSync(home), ['token']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('stops the relay with the one line, no stack, and lets uninstall past a bad token', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-'));
+    try {
+      writeFileSync(join(home, 'token'), '\n');
+      const relay = spawnSync(process.execPath, [new URL('../src/relay/main.ts', import.meta.url).pathname], {
+        env: { ...process.env, TABRIKA_HOME: home },
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+      assert.equal(relay.status, 1);
+      assert.equal(
+        relay.stderr,
+        `tabrika: the token in ${join(home, 'token')} is not valid: remove that file, then run \`tabrika install <browser>\` again to make a new one\n`,
+      );
+      assert.equal(configIfValid({ TABRIKA_HOME: home }), undefined);
+      assert.equal(configIfValid({ TABRIKA_HOME: home, TABRIKA_PORT: 'abc' }), undefined);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

@@ -20,7 +20,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathAdvice } from '../cli/prerequisites.ts';
-import { homeOf, loadConfig } from '../relay/config.ts';
+import { configOrExit, homeOf } from '../relay/config.ts';
 import { SIGNERS } from '../update/update.ts';
 import {
   BROWSER_FOLDERS,
@@ -42,7 +42,7 @@ if (values.port !== undefined) {
   mkdirSync(homeOf(), { recursive: true, mode: 0o700 });
   writeFileSync(join(homeOf(), 'port'), `${values.port}\n`);
 }
-const config = loadConfig();
+const config = configOrExit();
 const node = process.execPath;
 
 // The release keys the next update checks a new release against (src/update/update.ts): this folder's own, which came

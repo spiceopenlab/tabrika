@@ -5,6 +5,16 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.9.1 (2026-12-18)
+
+- **A token file must hold a whole token.** An empty or unreadable `~/.tabrika/token` made the token empty, and the
+  relay then took a request that sent none. The token is now written whole and linked into place, so no reader finds it
+  half made, and a file that does not hold 64 hex characters stops the relay, setup and the CLI with one line: remove
+  that file, then run `tabrika install <browser>` again to make a new one. `tabrika uninstall` still runs past it.
+- **No shared folders on another computer.** No agent, local, paired or the MCP server's, opens a `file://host/`
+  address, a `\\host\share` or `//host/share` path, uploads from one or downloads to one: on Windows such a path sends
+  the person's sign-in to that host. Local files (`file:///…`) open as before.
+
 ## 0.9.0 (2026-12-18)
 
 - **A meeting point of your own.** Tabrika names no meeting point any more: whoever wants an agent on another computer

@@ -14,7 +14,7 @@ import {
 } from './cdp.ts';
 import { debug } from './log.ts';
 import type { Pace } from './pace.ts';
-import { commandWithoutCookies, pairingRefusal, verdict, webOnlyRefusal } from './policy.ts';
+import { commandWithoutCookies, pairingRefusal, shareRefusal, verdict, webOnlyRefusal } from './policy.ts';
 
 export class Agent implements Client {
   readonly name: string;
@@ -80,7 +80,10 @@ export class Agent implements Client {
   }
 
   private async run({ method, params, sessionId }: CdpRequest): Promise<unknown> {
-    const limited = pairingRefusal(method, params) ?? (this.webOnly ? webOnlyRefusal(method, params) : undefined);
+    const limited =
+      pairingRefusal(method, params) ??
+      shareRefusal(method, params) ??
+      (this.webOnly ? webOnlyRefusal(method, params) : undefined);
     if (limited !== undefined) throw new CdpError(limited);
     switch (verdict(method, sessionId === undefined ? 'browser' : 'tab')) {
       case 'drop':

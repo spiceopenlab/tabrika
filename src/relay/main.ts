@@ -4,13 +4,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { folderBuild, relayCode } from '../version/build.ts';
 import { declared } from '../version/version.ts';
-import { loadConfig } from './config.ts';
+import { configOrExit } from './config.ts';
 import { log, toggleDebug } from './log.ts';
 import { Relay } from './relay.ts';
 
 const packageJson = new URL('../../package.json', import.meta.url);
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const relay = new Relay(loadConfig(), {
+const relay = new Relay(configOrExit(), {
   folderVersion: () => declared(readFileSync(packageJson, 'utf8')),
   folderBuild: () => folderBuild(root),
   folderCode: () => relayCode(root),

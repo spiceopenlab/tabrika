@@ -172,6 +172,41 @@ export function pairingRefusal(method: string, params: Record<string, unknown>):
   return refused ? 'tabrika: agents never open an extension page or a pairing link' : undefined;
 }
 
+/** A path on another computer's shared folder: `\\host\share`, `//host/share`, and the `\\?\` and `\\.\` device forms. */
+const SHARE_PATH = /^[\\/]{2}/;
+
+/** Whether a URL or a path reaches a shared folder on another computer: `file://host/…` with a host that is not this
+ * computer, or a `\\host\…` or `//host/…` path. */
+function onAnotherComputer(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  if (SHARE_PATH.test(text)) return true;
+  if (!/^file:/i.test(text)) return false;
+  try {
+    const { hostname } = new URL(text);
+    return hostname !== '' && hostname.toLowerCase() !== 'localhost';
+  } catch {
+    return true; // a file: URL the browser might read in its own way
+  }
+}
+
+/** For every agent, on every system: why the command is refused, or undefined. No agent opens, uploads from or
+ * downloads to a shared folder on another computer: Windows sends the person's sign-in (NTLM) to any host such a path
+ * names, and a Mac gains nothing from them either. */
+export function shareRefusal(method: string, params: Record<string, unknown>): string | undefined {
+  const values =
+    method === 'Target.createTarget' || method === 'Page.navigate'
+      ? [params.url]
+      : method === 'DOM.setFileInputFiles'
+        ? Array.isArray(params.files)
+          ? params.files
+          : []
+        : method === 'Browser.setDownloadBehavior' || method === 'Page.setDownloadBehavior'
+          ? [params.downloadPath]
+          : [];
+  return values.some(onAnotherComputer) ? 'tabrika: a shared folder on another computer is not allowed' : undefined;
+}
+
 const COOKIE_HEADER = /^(cookie|cookie2|set-cookie|set-cookie2)$/i;
 const COOKIE_LINE = /^(cookie|cookie2|set-cookie|set-cookie2)\s*:[^\r\n]*(\r?\n)?/gim;
 type Json = Record<string, unknown>;
