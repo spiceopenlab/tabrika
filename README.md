@@ -5,7 +5,8 @@
 <p align="center">Let AI agents use your own browser, with your sign-ins, in background tabs.</p>
 
 Agents drive it with [agent-browser](https://github.com/vercel-labs/agent-browser). Tabrika gives them your running
-Chrome, Brave or Edge instead of a fresh browser, and keeps their work out of your way.
+Chrome, Brave or Edge instead of a fresh browser, and keeps their work out of your way. It runs on macOS and on
+Windows 10 and 11.
 
 - **Your environment:** your cookies and sessions, in your own browser profile. Nothing is copied.
 - **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled 🪟 per window, one
@@ -13,14 +14,14 @@ Chrome, Brave or Edge instead of a fresh browser, and keeps their work out of yo
   Drag a tab out of the group and it is yours again: no agent sees it.
 - **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
   Chrome gives a hidden tab. The page believes it has focus; your own tabs are never touched.
-- **No prompt per run:** you load the extension once. Agents on your Mac never need you to click Allow; an agent
+- **No prompt per run:** you load the extension once. Agents on your own computer never need you to click Allow; an agent
   elsewhere asks once, by a link you allow (Pairing, below).
 - **Many agents at once:** each agent has its own tabs and its own session.
 
 ## How it works
 
 ```
-agent-browser ──WebSocket, 127.0.0.1, token──▶ relay ──Unix socket──▶ native host ──▶ extension ──chrome.debugger──▶ tab
+agent-browser ──WebSocket, 127.0.0.1, token──▶ relay ──local link──▶ native host ──▶ extension ──chrome.debugger──▶ tab
 ```
 
 - The **extension** attaches Chrome's debugger to tabs and runs Chrome DevTools Protocol commands in them. It opens no
@@ -33,8 +34,9 @@ agent-browser ──WebSocket, 127.0.0.1, token──▶ relay ──Unix socket
   the agents' tabs only. A page that keeps putting the frame back (a password manager on a sign-in or confirm page) is
   left to that extension and to you after 20 drops in a minute, and the agent is told which extension it is and to
   ask you to do that step in a tab of your own.
-- The **native host** pipes bytes between the extension and the relay's socket.
-- The **relay** runs in the background (a launchd job). Agents connect to it as if it were the browser itself: it
+- The **native host** pipes bytes between the extension and the relay: through a Unix socket on macOS, through a port on
+  127.0.0.1 on Windows.
+- The **relay** runs in the background (a launchd job on macOS, started at sign-in on Windows). Agents connect to it as if it were the browser itself: it
   answers the browser-wide commands and sends each tab's commands to the extension.
 - The **`tabrika` command** runs agent-browser with the right connection, one session per agent.
 
@@ -119,7 +121,7 @@ Then it sets itself up again (install, build, relay restart), and the extension 
 reloads itself from the folder. The tag must be that version's own (a signed tag copied under another name is
 refused) and carry an SSH signature (no other kind is accepted). Each release's tag is signed by the release job, with
 a key only `main` may use; a merge reaches no installed copy until its release is signed. A folder on another branch or with changes of its own (a developer's
-checkout) is left alone. `tabrika update` updates now; the log is `~/Library/Logs/tabrika-update.log`, with the reason
+checkout) is left alone. `tabrika update` updates now; the log is `~/Library/Logs/tabrika-update.log` (in `logs`, in Tabrika's folder, on Windows), with the reason
 for any release left aside; `touch ~/.tabrika/no-auto-update` turns it off.
 
 **What reaches the browser, and the one click that may be left.** The build gives the extension's code a fingerprint
@@ -129,12 +131,82 @@ connected but silent for 10 minutes: its connection is closed and it reconnects 
 browser's extension reloads itself from the folder, also only then (`chrome.runtime.reload`, the same as its Reload button; a restart of the browser is
 not enough, as a browser keeps running an extension's cached code). An extension too old to reload itself (before
 0.2.0, or the first 0.2.0 builds) cannot be updated from outside: the relay refuses agents in that browser, says so to
-each agent, and shows a notification on the Mac (at most hourly) with the one click to make on the browser's extensions
+each agent, and shows a notification on your computer (at most hourly) with the one click to make on the browser's extensions
 page. After that click it updates itself.
 
-**The skill.** Setup links `skills/tabrika` into the skills folder of each coding agent on the Mac (`~/.claude/skills`,
-`~/.codex/skills`, `~/.agents/skills`), so every agent knows every command, the QA recipe for phone and desktop
+**The skill.** Setup links `skills/tabrika` into the skills folder of each coding agent on the computer (`~/.claude/skills`,
+`~/.codex/skills`, `~/.agents/skills`; junctions on Windows), so every agent knows every command, the QA recipe for phone and desktop
 ([references/qa.md](skills/tabrika/references/qa.md)) and the rules; it follows the folder's updates.
+
+## Install (Windows)
+
+**1. What the PC needs.** Windows 10 (1809 or later) or Windows 11, x64; Chrome, Brave or Edge 125 or later;
+[Node](https://nodejs.org) 24 or later and [Git for Windows](https://git-scm.com/download/win), each from its own
+installer. The install checks the other tools it needs (pnpm, and
+[agent-browser](https://github.com/vercel-labs/agent-browser) 0.45 or later) and names any that is missing.
+
+**2. Install, one line.** In PowerShell or Git Bash. It downloads Tabrika into `%LOCALAPPDATA%\Tabrika\app`, checks that
+it is a signed release before running any of it, sets it up, opens the browser and puts the extension's folder on the
+clipboard:
+
+```sh
+npx tabrika install chrome
+```
+
+For another browser: `npx tabrika install edge` or `npx tabrika install brave`.
+
+**3. Three clicks in the browser, by the person.** Windows cannot open the extensions page for you, so in the address
+bar of the browser the install opened, type `chrome://extensions` (`edge://extensions` or `brave://extensions`). Turn on
+**Developer mode** (top right), click **Load unpacked**, and paste the folder from the clipboard into the dialog's
+address bar. Then on Tabrika's card click **Details** and turn on **Allow access to file URLs**. The command waits
+until the extension connects and says `✓ Tabrika <version> works in Google Chrome.` Run the install again for each
+other browser.
+
+**4. The command on the PATH.** The install adds `%LOCALAPPDATA%\Tabrika\bin` to your own PATH (your user's, never the
+whole PC's) and says so; open a new terminal. `tabrika` works the same from PowerShell and Git Bash.
+In PowerShell, `tabrika` is a `.cmd` command, so an argument holding `&`, `|`, `<` or `>` (a link with a query, say)
+needs a second pair of quotes: `tabrika open '"https://example.com/?a=1&b=2"'`. Git Bash needs nothing more.
+
+**5. Check.** `tabrika status` lists the connected browsers. `pnpm smoke chrome` in `%LOCALAPPDATA%\Tabrika\app` drives
+a small page in a background tab. On Windows it skips its read of the front window and says so, so watch your screen
+while it runs.
+
+**Where Tabrika lives.** In `%LOCALAPPDATA%\Tabrika`, which stays on this PC (it is not copied with a roaming profile):
+`app` (the code), `bin` (the command), `logs`, and the token and state in the folder itself. Where this README says
+`~/.tabrika`, Windows uses this folder. Setup gives it an access list for you and for Windows' SYSTEM account, and the
+relay and the host check it each time they start.
+
+**Starting.** The relay starts when you sign in to Windows, from your own `Run` key (no administrator, no service, no
+scheduled task); at sign-in a console may show for a moment. `tabrika status` starts it when it is not running.
+Setup and the relay refuse to run in an administrator window: use a normal one.
+
+**Updates** are automatic and signed, as on the Mac (see Updates, above), with Git for Windows' own `ssh-keygen`
+checking each release's signature.
+
+**Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it runs the
+install line and tells you the clicks of step 3:
+
+> Install Tabrika on this PC, following https://github.com/spiceopenlab/tabrika#install-windows . Run the install line,
+> tell me what to type and click in the browser and wait for it, then run `tabrika status` in a new terminal.
+
+**If your PC has a company policy.** A policy can turn off Developer mode or user-level native hosts. Tabrika then
+cannot load, and the install names the policy that blocks it.
+
+**If the install stops.**
+
+| It says                                               | Do                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `run this in a normal window, not as administrator`   | Close that window and run the install line in a normal PowerShell or Git Bash         |
+| `the copy is not a signed release`                    | Nothing of it ran and it is removed; try again later, and tell us if it says so again |
+| `ssh-keygen 7.7 is too old to check a signed release` | Update Git for Windows from its own installer, then run the install line again        |
+| The access list is named in the message               | Run `tabrika install <browser>` again: it sets the list again                         |
+| `tabrika: command not found` after the install        | Open a new terminal: the PATH entry of step 4 reaches only programs started after it  |
+| It waits, and the extension never connects            | Check the clicks of step 3, Allow access to file URLs included; it waits 10 minutes   |
+| `no browser is connected` later                       | Open the browser; Tabrika connects when it starts                                     |
+
+**Remove.** `tabrika uninstall` lists what Tabrika put on the PC (the relay, the native host's registry entries, the
+`Run` entry, the PATH entry, the skill's links, the folders it made); `tabrika uninstall --yes` removes them. The
+extension in each browser stays until you remove it on the browser's extensions page (Remove, on Tabrika's card).
 
 ## Use
 
@@ -169,10 +241,10 @@ the browser to the front for a second or two (see the known limits below).
   one, about 150 to 200 ms a click.
 - **Screenshot, then act:** `tabrika screenshot --annotate <file>.png` numbers the page's elements on the picture
   (`[N]` is ref `@eN`), for what a snapshot does not list (a canvas, a chart); `mouse` acts at coordinates.
-- **MCP:** `tabrika mcp` serves the same commands as `browser_*` tools over stdio, on this Mac only, with the
+- **MCP:** `tabrika mcp` serves the same commands as `browser_*` tools over stdio, on this computer only, with the
   `@modelcontextprotocol/sdk` (and zod, the schema library it requires); `tabrika mcp add claude` or `tabrika mcp add
   codex` adds it to that tool. Each server is an agent of its own, and closes its tabs when it stops. A client of it may
-  have no shell, so it gets the web and nothing of the Mac: web addresses only, downloads into a new folder of the
+  have no shell, so it gets the web and nothing of the computer: web addresses only, downloads into a new folder of the
   server's own, and from `browser_run` only page actions and reads, with no launch flag.
 - **Profiles:** each browser profile with Tabrika is a browser of its own, named by the account it is signed in to
   (`Google Chrome (you@example.com)`), and `tabrika status` shows that name to the agent. `TABRIKA_BROWSER` picks one by
@@ -183,10 +255,10 @@ the browser to the front for a second or two (see the known limits below).
 
 ### Pairing: one browser profile for one agent, on your click
 
-Agents on your own Mac need no pairing: they use Tabrika as above. Pair an agent when it should not get that much:
+Agents on your own computer need no pairing: they use Tabrika as above. Pair an agent when it should not get that much:
 
 - **an agent on another computer** (a server, a cloud machine, a colleague's laptop), or
-- **an agent on this Mac in a sandbox**, which cannot read `~/.tabrika`.
+- **an agent on this computer in a sandbox**, which cannot read `~/.tabrika`.
 
 It works like adding a device to a VPN by a link:
 
@@ -200,15 +272,15 @@ It works like adding a device to a VPN by a link:
 What a pairing gives the agent:
 
 - **One profile, on the web, in its own tabs.** It can do in that profile what you can, on every site you are signed in
-  to, and what it does shows as yours. It never sees your tabs, a `file:` page or a file of your Mac.
+  to, and what it does shows as yours. It never sees your tabs, a `file:` page or a file of your computer.
 - **For a set time.** 8 hours by default; the agent can ask for another length with `--for` (from 1 minute to 7 days).
-- **Seen and ended by you.** The Mac shows a notification at every Allow and every end. End it from the Tabrika icon's
+- **Seen and ended by you.** Your computer shows a notification at every Allow and every end. End it from the Tabrika icon's
   menu (right click, End), with `tabrika unpair <name>`, or with `tabrika uninstall`; its tabs close when it ends.
   `tabrika pairings` lists them.
 
 The link works once, for 10 minutes, and only in a tab of yours (never in an agent's).
 
-#### An agent on this Mac
+#### An agent on this computer
 
 ```sh
 tabrika pair my-agent --token-file ~/my-agent/tabrika.json   # prints http://127.0.0.1:<port>/pair/...
@@ -241,7 +313,7 @@ but the token file.
    on the Workers Free plan, at `tabrika-pair.<your account>.workers.dev`.
 2. Optional: give it a name of yours. In Cloudflare, open the Worker, then Settings, Domains & Routes, Add, Custom
    domain, and type a name in one of your domains, such as `tabrika.example.com`.
-3. On the Mac whose browser the agents will use:
+3. On the computer whose browser the agents will use:
 
    ```sh
    tabrika meeting-point tabrika.example.com   # checks that it answers, then saves it
@@ -267,7 +339,9 @@ told to check the page. An update restarts the relay only once no agent is at wo
 **Who can drive your browser:** any program running as you that can read `~/.tabrika/token`. The relay listens on
 127.0.0.1 only. It refuses requests from web pages (they send an `Origin` header) and through other host names (DNS
 rebinding). Before the CLI sends the token, the relay must prove it holds it, so a program that took the relay's port
-gets nothing. The folder `~/.tabrika` and the relay's socket are private to you.
+gets nothing. The folder `~/.tabrika` and the relay's socket are private to you. On Windows the folder is `%LOCALAPPDATA%\Tabrika`,
+with an access list that names you and SYSTEM, and the extension's link is a port on 127.0.0.1 that the host and the
+relay each prove they hold the token on before any message passes; [SECURITY.md](SECURITY.md) says what that holds.
 
 **What an agent can do:** whatever a script on the page can do, in the tabs it sees. By default that is only the tabs it
 opened; with `TABRIKA_TABS=all`, every tab. That includes reading the page, and any cookie a page script can read.
@@ -283,7 +357,7 @@ pages and upload any file you can read, as an agent with a shell could; the MCP 
   permissions, turning off certificate checks, and takes cookie headers out of the network events an agent gets and of
   the headers it sets;
 - for an agent limited to the web (the MCP server's), it refuses any address but http, https and about:blank, and
-  putting a file of the Mac in a form;
+  putting a file of the computer in a form;
 - it ignores bringing a window or tab to the front, resizing or closing windows, changing where downloads are saved;
 - it refuses closing a tab the agent did not open.
 
@@ -291,7 +365,7 @@ These are guardrails against a confused or misled agent, not a security boundary
 still run JavaScript in the tabs it sees.
 
 **A paired agent** (above) holds no relay token: its pairing's token works only for its own agent name, in the browser
-profile where you clicked Allow, on its own tabs, on the web only, until the pairing ends. Anyone on the Mac may ask for a link; only a
+profile where you clicked Allow, on its own tabs, on the web only, until the pairing ends. Anyone on the computer may ask for a link; only a
 trusted click on the extension's page answers it, never a click sent by a script, and no agent may open that page or a
 pairing link. An agent that can click for you (macOS automation such as System Events) could still allow its own link:
 the notification at every Allow shows a pairing you did not make. The relay keeps only hashes of the link's code, the
@@ -331,7 +405,8 @@ agent is attached to any tab.
 - **Only Chromium browsers.** Safari and Firefox need other routes.
 - **Tested with agent-browser.** Playwright and Puppeteer expect browser contexts and browser-wide auto-attach, which
   the relay does not emulate yet.
-- **macOS only** for setup: the relay job is a launchd agent and the host manifests go in macOS paths.
+- **macOS, and Windows 10 (1809 or later) and 11 on x64.** Windows on ARM works only through x64 emulation, which is untested.
+  There is no Linux build.
 
 ## Develop
 
@@ -340,7 +415,7 @@ pnpm check            # typecheck, lint, and the versions agree
 pnpm test             # relay, protocol, update, version and setup tests, against a fake extension
 pnpm smoke chrome     # drive a small page in a connected browser (chrome, brave, edge): open, read, click, type,
                       # phone format, screenshot, done; the app at the front stays the same
-pnpm run relay        # run the relay in the foreground (stop the launchd job first)
+pnpm run relay        # run the relay in the foreground (on macOS, stop the launchd job first)
 ```
 
 The logo, a window and a cursor, is our own drawing in `extension/icons/tabrika.svg` (no emoji set's art). After changing it, `pnpm icons` renders the extension's PNGs (needs
@@ -355,7 +430,8 @@ refuses a pull request that ships code with its base's version, and gives each n
 differs, `tabrika status` says how to bring it level (`pnpm run setup` restarts the relay; the extension reloads on its
 browser's extensions page, or when the browser restarts).
 
-The relay logs to `~/Library/Logs/tabrika-relay.log`. `kill -USR1 <relay pid>` turns on logging of each command.
+The relay logs to `~/Library/Logs/tabrika-relay.log` on macOS, and to `logs` in Tabrika's folder on Windows.
+On macOS, `kill -USR1 <relay pid>` turns on logging of each command.
 
 **This repository holds the releases**, one commit and one signed tag each, copied from the repository Tabrika is
 developed in. Open an issue for a bug, a question or a method an agent needs; a pull request is welcome as a proposal,

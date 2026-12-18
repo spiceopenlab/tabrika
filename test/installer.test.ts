@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -15,7 +16,33 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { checkRelease, fetchRelease, installedAt, missingTools, type Run } from '../installer/src/release.ts';
+import {
+  checkRelease,
+  fetchRelease,
+  type Git,
+  installedAt,
+  MAC_GIT,
+  missingTools,
+  type Run,
+  systemProblem,
+} from '../installer/src/release.ts';
+import {
+  findTool,
+  gitEnv,
+  INSTALLED_BY,
+  installedOnWindows,
+  makeHooksFolder,
+  markInstall,
+  moveHeld,
+  pathFolders,
+  sshTooOld,
+  type ToolRun,
+  usrBinOf,
+  windowsAdvice,
+  windowsGit,
+  windowsHome,
+  windowsOptions,
+} from '../installer/src/windows.ts';
 import { git, signTag } from '../src/update/release.ts';
 import {
   buildInstaller,
@@ -139,6 +166,57 @@ describe('the npm installer', () => {
       rmSync(join(repo, 'stray.txt'));
       commit('1.4.0');
       assert.match(publishable(repo, '1.3.0') ?? '', /HEAD is not v1\.3\.0/);
+    });
+
+    it('clones on Windows with a private hooks folder, never /dev/null, and its line ends kept in the copy', () => {
+      commit('1.5.0');
+      ok(signTag(repo, 'v1.5.0', 'Tabrika 1.5.0', keyOf('release')));
+      const hooks = join(dir, 'no-hooks');
+      assert.equal(makeHooksFolder(hooks), undefined);
+      // Windows' options with this computer's paths: the real git and ssh-keygen run them
+      const tools: Git = { ...MAC_GIT, ...windowsOptions('/usr/bin', hooks), signing: MAC_GIT.signing };
+      const ran: string[][] = [];
+      const quiet: Run = (command, args, cwd) => {
+        ran.push([command, ...args]);
+        return spawnSync(command, args, { cwd, stdio: 'ignore' }).status === 0;
+      };
+      let held = 0;
+      const busy = (from: string, to: string) => {
+        held += 1;
+        if (held < 3) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+        renameSync(from, to);
+      };
+      const app = join(dir, 'windows-app');
+      const move = (from: string, to: string) => moveHeld(from, to, { rename: busy, sleep: () => undefined });
+      assert.deepEqual(fetchRelease({ app, repository: repo, signers, min: '1.0.0', git: tools, move }, quiet), {
+        tag: 'v1.5.0',
+      });
+      assert.equal(held, 3, 'the move is tried again while a file is held');
+      assert.ok(ran.flat().every((arg) => !arg.includes('/dev/null')));
+      assert.equal(git(app, 'config', 'core.hooksPath').out, hooks);
+      assert.equal(git(app, 'config', 'core.autocrlf').out, 'false');
+      assert.equal(git(app, 'config', 'core.eol').out, 'lf');
+      assert.equal(git(app, 'config', 'core.fsmonitor').out, 'false');
+      assert.equal(git(app, 'config', 'transfer.fsckObjects').out, 'true');
+      markInstall(app);
+      assert.ok(existsSync(join(app, '.git', INSTALLED_BY)));
+      assert.equal(git(app, 'status', '--porcelain').out, '', 'the mark is no change of the tree');
+
+      const stuck = join(dir, 'stuck-app');
+      const never = (from: string, to: string) =>
+        moveHeld(from, to, {
+          rename: () => {
+            throw Object.assign(new Error('held'), { code: 'EPERM' });
+          },
+          sleep: () => undefined,
+          tries: 3,
+        });
+      assert.match(
+        fetchRelease({ app: stuck, repository: repo, signers, min: '1.0.0', git: tools, move: never }, quiet).problem ??
+          '',
+        /held one of its files .*\(EPERM\): run this again/,
+      );
+      assert.ok(!existsSync(stuck) && !existsSync(`${stuck}.partial`));
     });
   });
 
@@ -266,5 +344,318 @@ describe('the npm installer', () => {
     assert.deepEqual(ran.at(-1), { line: 'npm publish <dir> --access public --ignore-scripts', shown: true });
     assert.ok(folder !== '' && !existsSync(folder), 'the package folder is removed');
     assert.equal(readdirSync(tmpdir()).filter((name) => name.startsWith('tabrika-installer-')).length, before);
+  });
+});
+
+describe('the npm installer on Windows', () => {
+  const NODE = 'C:\\Program Files\\nodejs\\node.exe';
+  const GIT = 'C:\\Program Files\\Git\\cmd\\git.exe';
+  const USR_BIN = 'C:\\Program Files\\Git\\usr\\bin';
+  const HOOKS = 'C:\\Users\\gabri\\AppData\\Local\\Tabrika\\no-hooks';
+  /** A PC's files, by their Windows paths. */
+  const pc = (files: Record<string, string>) => ({
+    isFile: (path: string) => path in files,
+    read: (path: string) => {
+      const text = files[path];
+      if (text === undefined) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+      return text;
+    },
+  });
+  /** git and ssh as Git for Windows answers, with what each was run with. */
+  const answers = (sshVersion: string, execPath = 'C:/Program Files/Git/mingw64/libexec/git-core\n') => {
+    const ran: { line: string[]; env: NodeJS.ProcessEnv }[] = [];
+    const run: ToolRun = (file, args, env) => {
+      ran.push({ line: [file, ...args], env });
+      return file === GIT
+        ? { status: 0, stdout: execPath, stderr: '' }
+        : { status: 0, stdout: '', stderr: `${sshVersion}\r\n` };
+    };
+    return { ran, run };
+  };
+  const gitForWindows = (path: string) => path.startsWith(`${USR_BIN}\\`);
+
+  it('runs on macOS and on Windows 10 1809 or later, and stops with one line anywhere else', () => {
+    assert.equal(systemProblem('darwin', '25.0.0'), undefined);
+    assert.equal(systemProblem('win32', '10.0.26100'), undefined);
+    assert.equal(systemProblem('win32', '10.0.17763'), undefined);
+    assert.equal(`tabrika: ${systemProblem('linux', '6.8.0')}`, 'tabrika: Tabrika runs on macOS and Windows');
+    assert.equal(systemProblem('win32', '10.0.17134'), 'Tabrika needs Windows 10 version 1809 or later');
+    assert.equal(systemProblem('win32', '6.3.9600'), 'Tabrika needs Windows 10 version 1809 or later');
+  });
+
+  it('keeps its folders in %LOCALAPPDATA%\\Tabrika, out of the roaming profile', () => {
+    assert.equal(
+      windowsHome({ LOCALAPPDATA: 'C:\\Users\\Gabriel Klein\\AppData\\Local' }, 'C:\\Users\\Gabriel Klein'),
+      'C:\\Users\\Gabriel Klein\\AppData\\Local\\Tabrika',
+    );
+    assert.equal(windowsHome({}, 'C:\\Users\\gabri'), 'C:\\Users\\gabri\\AppData\\Local\\Tabrika');
+    assert.equal(
+      windowsHome({ LOCALAPPDATA: 'AppData' }, 'C:\\Users\\gabri'),
+      'C:\\Users\\gabri\\AppData\\Local\\Tabrika',
+    );
+  });
+
+  it('finds each tool by an absolute path: an .exe as it is, a .cmd by what it runs, never a .bat', () => {
+    const files = pc({
+      [GIT]: '',
+      'C:\\npm\\agent-browser.cmd': '@echo off\r\n"%~dp0\\node_modules\\agent-browser\\bin\\agent-browser.exe" %*\r\n',
+      'C:\\npm\\node_modules\\agent-browser\\bin\\agent-browser.exe': '',
+      // npm's own form, install scripts blocked: the Node beside it is named first, the tool's script after
+      'C:\\npm2\\agent-browser.cmd':
+        '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n)\r\n"%_prog%"  "%dp0%\\node_modules\\agent-browser\\bin\\agent-browser.js" %*\r\n',
+      'C:\\npm2\\node_modules\\agent-browser\\bin\\agent-browser.js': '',
+      'C:\\tools\\bin\\pnpm.cmd':
+        '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\..\\pnpm\\bin\\pnpm.cjs" %*\r\n) ELSE (\r\n  node  "%~dp0\\..\\pnpm\\bin\\pnpm.cjs" %*\r\n)\r\n',
+      'C:\\tools\\pnpm\\bin\\pnpm.cjs': '',
+      'C:\\tools\\x.bat': '',
+      'C:\\gone\\pnpm.cmd': '"%~dp0\\node_modules\\pnpm\\bin\\pnpm.cjs" %*',
+    });
+    const find = (name: string, path: string) => findTool(name, { path, node: NODE, ...files });
+    assert.deepEqual(find('git', 'C:\\Program Files\\Git\\cmd'), { file: GIT, prefix: [] });
+    assert.deepEqual(find('agent-browser', 'C:\\npm'), {
+      file: 'C:\\npm\\node_modules\\agent-browser\\bin\\agent-browser.exe',
+      prefix: [],
+    });
+    assert.deepEqual(find('agent-browser', 'C:\\npm2'), {
+      file: NODE,
+      prefix: ['C:\\npm2\\node_modules\\agent-browser\\bin\\agent-browser.js'],
+    });
+    assert.deepEqual(find('pnpm', 'C:\\tools\\bin'), { file: NODE, prefix: ['C:\\tools\\pnpm\\bin\\pnpm.cjs'] });
+    assert.equal(`tabrika: ${find('x', 'C:\\tools')}`, 'tabrika: x is a batch file, which Tabrika does not run');
+    assert.match(String(find('pnpm', 'C:\\gone')), /pnpm\.cmd runs no program Tabrika can find/);
+    assert.equal(find('git', 'C:\\nowhere'), undefined);
+  });
+
+  it("searches only absolute PATH folders, never the current folder, a relative one or a project's node_modules\\.bin", () => {
+    assert.deepEqual(
+      pathFolders('.;bin;;"C:\\Program Files\\Git\\cmd";C:\\work\\repo\\node_modules\\.bin;\\\\server\\share;C:/npm'),
+      ['C:\\Program Files\\Git\\cmd', 'C:\\npm'],
+    );
+    const everywhere = { isFile: () => true, read: () => '' };
+    assert.equal(
+      findTool('git', { path: '.;bin;;C:\\work\\repo\\node_modules\\.bin', node: NODE, ...everywhere }),
+      undefined,
+    );
+  });
+
+  it('says what to install first: Git for Windows and npm packages, never Homebrew', () => {
+    const all = windowsAdvice(missingTools({}));
+    assert.match(
+      all,
+      /^install these first, then run this again:\n {2}Git for Windows: https:\/\/git-scm\.com\/download\/win\n {2}npm install --global pnpm agent-browser/,
+    );
+    assert.doesNotMatch(all, /brew/);
+    assert.doesNotMatch(windowsAdvice(['agent-browser']), /Git for Windows/);
+  });
+
+  it('finds ssh-keygen and false.exe in <Git>\\usr\\bin from git --exec-path, never beside git.exe', () => {
+    assert.equal(usrBinOf('C:/Program Files/Git/mingw64/libexec/git-core\n'), USR_BIN);
+    // newer Git for Windows releases, as on GitHub's Windows runner
+    assert.equal(usrBinOf('C:/Program Files/Git/ucrt64/libexec/git-core\n'), USR_BIN);
+    assert.equal(
+      usrBinOf('C:\\Users\\gabri\\scoop\\apps\\git\\current\\clangarm64\\libexec\\git-core\\'),
+      'C:\\Users\\gabri\\scoop\\apps\\git\\current\\usr\\bin',
+    );
+    // at a drive's root, usr\bin is the very folder any user may create
+    assert.equal(usrBinOf('C:\\mingw64\\libexec\\git-core'), undefined);
+    assert.equal(usrBinOf('/usr/libexec/git-core'), undefined);
+    assert.equal(usrBinOf('C:\\Program Files\\Git\\cmd'), undefined);
+  });
+
+  it("reads ssh-keygen's OpenSSH version: 8.2 or later, else one line with the numbers it read", () => {
+    assert.equal(sshTooOld('OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2'), undefined);
+    assert.equal(sshTooOld('OpenSSH_9.9p1, OpenSSL 3.2.3 3 Sep 2024'), undefined);
+    assert.equal(sshTooOld('OpenSSH_8.2p1 Ubuntu-4ubuntu0.13, OpenSSL 1.1.1f  31 Mar 2020'), undefined);
+    assert.equal(
+      `tabrika: ${sshTooOld('OpenSSH_for_Windows_7.7p1, LibreSSL 2.6.5')}`,
+      'tabrika: ssh-keygen 7.7 is too old to check a signed release (8.2 or later)',
+    );
+    assert.equal(sshTooOld('OpenSSH_8.1p1'), 'ssh-keygen 8.1 is too old to check a signed release (8.2 or later)');
+    assert.match(sshTooOld('') ?? '', /did not say its version/);
+  });
+
+  it("checks a release with Git for Windows' own ssh-keygen and false.exe, its line ends and private hooks (AT7)", () => {
+    for (const version of ['OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2', 'OpenSSH_9.9p1, OpenSSL 3.2.3 3 Sep 2024']) {
+      const { ran, run } = answers(version);
+      const setup = windowsGit(
+        { git: GIT, hooks: HOOKS, env: { PATH: 'C:\\x', GIT_DIR: 'C:\\evil', GIT_EXEC_PATH: 'C:\\evil' } },
+        run,
+        gitForWindows,
+      );
+      assert.ok(typeof setup !== 'string', String(setup));
+      assert.equal(setup.file, GIT);
+      assert.equal(setup.scrub, true);
+      assert.deepEqual(setup.always, [
+        '-c',
+        'core.autocrlf=false',
+        '-c',
+        'core.eol=lf',
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        `core.hooksPath=${HOOKS}`,
+      ]);
+      assert.deepEqual(setup.signing, [
+        '-c',
+        `gpg.ssh.program=${USR_BIN}\\ssh-keygen.exe`,
+        '-c',
+        `gpg.program=${USR_BIN}\\false.exe`,
+        '-c',
+        `gpg.openpgp.program=${USR_BIN}\\false.exe`,
+        '-c',
+        `gpg.x509.program=${USR_BIN}\\false.exe`,
+      ]);
+      assert.deepEqual(setup.clone, setup.always);
+      const list = [...setup.always, ...setup.signing, ...setup.clone];
+      assert.ok(
+        list.every((option) => !option.includes('/usr/bin') && !option.includes('/dev/null')),
+        list.join(' '),
+      );
+      // git's own folder found from git, ssh's version from beside ssh-keygen, both with git's variables cleaned
+      assert.deepEqual(
+        ran.map(({ line }) => line),
+        [
+          [GIT, '--exec-path'],
+          [`${USR_BIN}\\ssh.exe`, '-V'],
+        ],
+      );
+      for (const { env } of ran) assert.deepEqual(env, { PATH: 'C:\\x', GIT_NO_REPLACE_OBJECTS: '1' });
+    }
+  });
+
+  it('stops on Windows when ssh-keygen is too old, missing, or git is not Git for Windows', () => {
+    const old = windowsGit(
+      { git: GIT, hooks: HOOKS, env: {} },
+      answers('OpenSSH_for_Windows_7.7p1').run,
+      gitForWindows,
+    );
+    assert.equal(`tabrika: ${old}`, 'tabrika: ssh-keygen 7.7 is too old to check a signed release (8.2 or later)');
+    assert.match(
+      String(windowsGit({ git: GIT, hooks: HOOKS, env: {} }, answers('OpenSSH_9.9p1').run, () => false)),
+      /no ssh-keygen\.exe in C:\\Program Files\\Git\\usr\\bin/,
+    );
+    assert.match(
+      String(
+        windowsGit(
+          { git: GIT, hooks: HOOKS, env: {} },
+          answers('OpenSSH_9.9p1', '/usr/libexec/git-core').run,
+          gitForWindows,
+        ),
+      ),
+      /is not Git for Windows/,
+    );
+  });
+
+  it("keeps the Mac's git exactly as it was", () => {
+    assert.deepEqual(MAC_GIT, {
+      file: 'git',
+      always: [],
+      signing: [
+        '-c',
+        'gpg.ssh.program=/usr/bin/ssh-keygen',
+        '-c',
+        'gpg.program=/usr/bin/false',
+        '-c',
+        'gpg.openpgp.program=/usr/bin/false',
+        '-c',
+        'gpg.x509.program=/usr/bin/false',
+      ],
+      clone: ['-c', 'core.hooksPath=/dev/null'],
+      scrub: false,
+    });
+  });
+
+  it('drops every git variable but who commits, so none points git at another config, store, tree or ssh', () => {
+    assert.deepEqual(
+      gitEnv({
+        Path: 'C:\\Windows',
+        GIT_DIR: 'C:\\x',
+        GIT_WORK_TREE: 'C:\\x',
+        GIT_OBJECT_DIRECTORY: 'C:\\x',
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: 'C:\\x',
+        GIT_CONFIG_GLOBAL: 'C:\\x',
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'gpg.ssh.program',
+        GIT_CONFIG_VALUE_0: 'C:\\x',
+        GIT_EXEC_PATH: 'C:\\x',
+        git_ssh_command: 'C:\\x',
+        GIT_SSH: 'C:\\x',
+        GIT_NO_REPLACE_OBJECTS: '0',
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      }),
+      {
+        Path: 'C:\\Windows',
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+        GIT_NO_REPLACE_OBJECTS: '1',
+      },
+    );
+  });
+
+  it('makes an empty hooks folder, and refuses one that holds anything', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-hooks-'));
+    try {
+      const hooks = join(home, 'no-hooks');
+      assert.equal(makeHooksFolder(hooks), undefined);
+      assert.equal(makeHooksFolder(hooks), undefined);
+      writeFileSync(join(hooks, 'post-checkout'), '');
+      assert.match(makeHooksFolder(hooks) ?? '', /must be empty, and holds post-checkout/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('tries a held move again, then says so; any other error is thrown', () => {
+    let tries = 0;
+    const sleeps: number[] = [];
+    const flaky = () => {
+      tries += 1;
+      if (tries < 3) throw Object.assign(new Error('held'), { code: tries === 1 ? 'EBUSY' : 'EPERM' });
+    };
+    assert.equal(moveHeld('a', 'b', { rename: flaky, sleep: (ms) => sleeps.push(ms) }), undefined);
+    assert.equal(sleeps.length, 2);
+    const held = () => {
+      throw Object.assign(new Error('held'), { code: 'EACCES' });
+    };
+    assert.match(
+      moveHeld('a', 'b', { rename: held, sleep: () => undefined, tries: 2 }) ?? '',
+      /\(EACCES\): run this again/,
+    );
+    const gone = () => {
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    };
+    assert.throws(() => moveHeld('a', 'b', { rename: gone }), /gone/);
+  });
+
+  it("finds an earlier Windows install through its tabrika.cmd's target, and nothing else", () => {
+    const home = 'C:\\Users\\gabri\\AppData\\Local\\Tabrika';
+    const command = `${home}\\bin\\tabrika.cmd`;
+    const at = (text: string | undefined, env: NodeJS.ProcessEnv = {}, cli = `${home}\\app\\src\\cli\\main.ts`) =>
+      installedOnWindows(home, env, pc({ ...(text === undefined ? {} : { [command]: text }), [cli]: '' }));
+    assert.equal(at(`@echo off\r\n"${NODE}" "${home}\\app\\src\\cli\\main.ts" %*\r\n`), `${home}\\app`);
+    assert.equal(at(`@echo off\r\n"${NODE}" "%~dp0..\\app\\src\\cli\\main.ts" %*\r\n`), `${home}\\app`);
+    // the line setup writes now, which ends the batch on it
+    assert.equal(at(`@echo off\r\n"${NODE}" "${home}\\app\\src\\cli\\main.ts" %* & exit /b\r\n`), `${home}\\app`);
+    const zoe = 'C:\\Users\\Zo\u00eb\\AppData\\Local';
+    assert.equal(
+      at(
+        `@echo off\r\n"${NODE}" "%LOCALAPPDATA%\\Tabrika\\app\\src\\cli\\main.ts" %*\r\n`,
+        { LOCALAPPDATA: zoe },
+        `${zoe}\\Tabrika\\app\\src\\cli\\main.ts`,
+      ),
+      `${zoe}\\Tabrika\\app`,
+    );
+    assert.equal(
+      at(
+        `"${NODE}" "C:\\Users\\a%%b\\code\\tabrika\\src\\cli\\main.ts" %*`,
+        {},
+        'C:\\Users\\a%b\\code\\tabrika\\src\\cli\\main.ts',
+      ),
+      'C:\\Users\\a%b\\code\\tabrika',
+    );
+    assert.equal(at(undefined), undefined);
+    assert.equal(at(`"${NODE}" "${home}\\app\\other.js" %*`), undefined);
+    assert.equal(at(`"${NODE}" "${home}\\elsewhere\\src\\cli\\main.ts" %*`), undefined);
   });
 });

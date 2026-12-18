@@ -2,11 +2,14 @@
 // relay token; the person opens the link in the browser profile the agent may use and clicks Allow; the pairing's
 // token goes to the file, and TABRIKA_TOKEN_FILE=<path> then makes `tabrika` and `tabrika mcp` work with it alone.
 // With --remote the agent is on another computer and pairs through the meeting point (src/cli/tunnel.ts); its token
-// file holds its seat there and the pairing's key, and is replaced only by a rename under a lock.
+// file holds its seat there and the pairing's key, and is replaced only by a rename under a lock. A token file is the
+// person's alone: mode 600 on macOS, an access list of the person and SYSTEM on Windows (./windows.ts).
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { type System, systemOf } from '../platform/system.ts';
 import { meetingPointHost } from '../relay/config.ts';
 import { MAX_FOR_MS, parseDuration } from '../relay/pairing.ts';
+import { othersWhoCanRead, writeSecretFile } from './windows.ts';
 
 /** A pairing's token file, mode 600, written once by `tabrika pair`. */
 export interface TokenFile {
@@ -47,11 +50,16 @@ const SECRET = /^[A-Za-z0-9_-]{43}$/;
 /** A DNS name with at least one dot, its last label not a number: never an address. */
 const HOST_NAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i;
 
-/** The token file at `path`, checked; throws a message for the person when it is not one. */
-export function readTokenFile(path: string): AnyTokenFile {
+/** The token file at `path`, checked; throws a message for the person when it is not one. On Windows, whose modes say
+ * nothing, its access list must let no one but the person, SYSTEM and Administrators in. */
+export function readTokenFile(path: string, system: System = systemOf()): AnyTokenFile {
   let file: Partial<TokenFile> & Partial<RemoteTokenFile>;
   const mode = statSync(path, { throwIfNoEntry: false })?.mode;
-  if (mode !== undefined && (mode & 0o077) !== 0) {
+  if (system === 'win32') {
+    const others = mode === undefined ? undefined : othersWhoCanRead(path);
+    if (others !== undefined)
+      throw new Error(`tabrika: ${path} is readable by others (${others}): ask for a new pairing`);
+  } else if (mode !== undefined && (mode & 0o077) !== 0) {
     throw new Error(`tabrika: ${path} is readable by others: chmod 600 it, or ask for a new pairing`);
   }
   try {
@@ -101,9 +109,9 @@ const remoteFields = ({ v, remote, pairing, agentSeat, agent, key }: RemoteToken
 
 const fileText = (file: RemoteTokenFile): string => `${JSON.stringify(remoteFields(file))}\n`;
 
-/** Writes a new remote token file, mode 600; throws (EEXIST) when anything is at the path already. */
+/** Writes a new remote token file, the person's alone; throws (EEXIST) when anything is at the path already. */
 export function writeNewTokenFile(path: string, file: RemoteTokenFile): void {
-  writeFileSync(path, fileText(file), { mode: 0o600, flag: 'wx' });
+  writeSecretFile(path, fileText(file));
 }
 
 /** How long a replacement waits for another's lock, and how old a lock may be before it is taken over (a tabrika that
@@ -141,6 +149,11 @@ export async function updateTokenFile(
     const current = readTokenFile(path);
     if (!isRemote(current)) throw new Error(`tabrika: ${path} is not a remote pairing's token file`);
     const next = remoteFields(change(current));
+    if (systemOf() === 'win32') {
+      // drafted in Tabrika's own folder and moved over the file from there, never written beside it
+      writeSecretFile(path, fileText(next), { replace: true });
+      return next;
+    }
     rmSync(tmp, { force: true });
     writeFileSync(tmp, fileText(next), { mode: 0o600, flag: 'wx' });
     renameSync(tmp, path);
@@ -280,7 +293,8 @@ export async function pair(options: PairOptions, port: number, io: PairIo): Prom
     if (response.status !== 201) return failed(io, 3, body.error ?? `tabrika: the relay refused (${response.status})`);
     asked = body as Asked;
   } catch {
-    return failed(io, 4, `tabrika: the relay does not answer on port ${port}. Is Tabrika running on this Mac?`);
+    const computer = systemOf() === 'win32' ? 'PC' : 'Mac';
+    return failed(io, 4, `tabrika: the relay does not answer on port ${port}. Is Tabrika running on this ${computer}?`);
   }
   io.out(
     `Open this link in the browser profile ${options.agent} may use, and click Allow there. It works once, for 10 minutes:`,
@@ -326,7 +340,7 @@ async function keep(
 ): Promise<number> {
   const file: TokenFile = { v: 1, relay: base, pairing: asked.id, token: state.token ?? '', agent: options.agent };
   try {
-    writeFileSync(options.tokenFile, `${JSON.stringify(file)}\n`, { mode: 0o600, flag: 'wx' });
+    writeSecretFile(options.tokenFile, `${JSON.stringify(file)}\n`);
   } catch (error) {
     return failed(io, 2, `tabrika: cannot write ${options.tokenFile}: ${(error as Error).message}; nothing kept`);
   }

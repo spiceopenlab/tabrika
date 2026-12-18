@@ -1,5 +1,6 @@
-// Installs Tabrika for this user: the relay as a LaunchAgent, the native messaging host for each browser installed,
-// the `tabrika` command and the agents' skill. Run it again after moving this folder or changing Node.
+// Installs Tabrika for this user: the relay as a LaunchAgent (on Windows, started now and at each sign-in), the native
+// messaging host for each browser installed, the `tabrika` command and the agents' skill. Run it again after moving
+// this folder or changing Node.
 //   pnpm run setup [--port 9340] [--keep-relay]
 // --keep-relay (the automatic update's): a relay whose job is unchanged keeps running; it restarts itself on the new
 // code once no agent is at work (Relay's `onStale`: none connected, or all silent for 10 minutes with no command
@@ -12,15 +13,22 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { pathAdvice } from '../cli/prerequisites.ts';
-import { configOrExit, homeOf } from '../relay/config.ts';
+import { pathAdvice, windowsPathAdvice } from '../cli/prerequisites.ts';
+import { makePrivateFolders, markRelayStarted, NO_SID, toolPath } from '../cli/windows.ts';
+import { currentSid, elevationRefusal } from '../platform/acl.ts';
+import { pathOf, readTools, resolveCommand, spawnOptions, writeTools } from '../platform/command.ts';
+import { requireSupported, windowsFolders } from '../platform/system.ts';
+import { configIfValid, configOrExit, homeOf } from '../relay/config.ts';
+import { relayAnswers, startRelay, stopRelay } from '../relay/start.ts';
 import { SIGNERS } from '../update/update.ts';
 import {
   BROWSER_FOLDERS,
@@ -33,11 +41,13 @@ import {
   SKILL_FOLDERS,
 } from './files.ts';
 import { agentsAtWork } from './relay-busy.ts';
+import { isTabrikaSkill, linksTo, windowsSetup } from './windows.ts';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const LIBRARY = join(homedir(), 'Library');
 
 const { values } = parseArgs({ options: { port: { type: 'string' }, 'keep-relay': { type: 'boolean' } } });
+if (requireSupported() === 'win32') process.exit(await setUpWindows());
 if (values.port !== undefined) {
   mkdirSync(homeOf(), { recursive: true, mode: 0o700 });
   writeFileSync(join(homeOf(), 'port'), `${values.port}\n`);
@@ -126,3 +136,115 @@ console.log(`Tabrika is set up.
 Once per browser, \`tabrika install chrome\` (or brave, edge) loads the extension, id ${id}; it updates itself after.`);
 const advice = pathAdvice(process.env.PATH ?? '', homedir());
 if (advice !== undefined) console.log(`\n${advice}`);
+
+/** Setup on Windows (src/setup/windows.ts says what it makes): Tabrika's folder made and given to the person alone
+ * before the token exists, then the host and its registry values, the tools found, the command on the PATH, the
+ * skill's junctions, the relay's start at sign-in, and the relay restarted on this code. Never run as administrator,
+ * where what it made would belong to Administrators. The exit status. */
+async function setUpWindows(): Promise<number> {
+  const env = process.env;
+  const profile = homedir();
+  const stop = (line: string): number => {
+    console.error(line);
+    return 1;
+  };
+  const refusal = elevationRefusal('win32');
+  if (refusal !== undefined) return stop(refusal);
+  const sid = currentSid();
+  if (sid === undefined) return stop(NO_SID);
+  const { key } = JSON.parse(readFileSync(join(ROOT, 'extension/manifest.json'), 'utf8')) as { key: string };
+  const id = extensionId(key);
+  const home = homeOf(env, 'win32');
+  const plan = windowsSetup({
+    root: ROOT,
+    node: process.execPath,
+    env,
+    profile,
+    folders: windowsFolders(env, profile),
+    home,
+    extension: id,
+  });
+  if (typeof plan === 'string') return stop(plan);
+  const unshared = makePrivateFolders(plan.folders, profile, sid);
+  if (unshared !== undefined) return stop(unshared);
+  // The relay of the port saved before, stopped below when --port changes it.
+  const before = values.port !== undefined && existsSync(join(home, 'token')) ? configIfValid(env, 'win32') : undefined;
+  if (values.port !== undefined) writeFileSync(join(home, 'port'), `${values.port}\n`);
+  const config = configOrExit(env, 'win32');
+  writeFileSync(join(config.home, SIGNERS), readFileSync(join(ROOT, SIGNERS), 'utf8'));
+
+  for (const { path, text } of plan.files) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  }
+  const failed: string[] = [];
+  for (const { what, run } of plan.runs) {
+    const result = spawnSync(run.file, run.args, spawnOptions({ env: run.env, encoding: 'utf8', timeout: 30_000 }));
+    if (result.status !== 0) {
+      const said = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim() || result.error?.message || 'no reason given';
+      failed.push(`could not set ${what}: ${said}`);
+    }
+  }
+
+  // git, pnpm and agent-browser by their full paths, found again now: the update and the CLI run them from tools.json.
+  const tools = readTools(config.home);
+  for (const name of ['git', 'pnpm', 'agent-browser']) {
+    const found = resolveCommand(name, { system: 'win32', path: toolPath(env) });
+    if (typeof found === 'string') {
+      delete tools[name];
+      console.warn(found);
+    } else tools[name] = found.prefix[0] ?? found.file;
+  }
+  writeTools(config.home, tools);
+
+  // The skill, as a junction in each coding agent's skills folder on this PC (a junction needs no administrator, a
+  // link does). Something else already named tabrika there is left alone.
+  const skills: string[] = [];
+  for (const link of plan.skillLinks) {
+    if (!existsSync(dirname(dirname(link)))) continue;
+    mkdirSync(dirname(link), { recursive: true });
+    const current = lstatSync(link, { throwIfNoEntry: false });
+    if (current !== undefined) {
+      const target = current.isSymbolicLink() ? readlinkSync(link) : undefined;
+      if (target !== undefined && linksTo(target, plan.skill)) {
+        skills.push(link);
+        continue;
+      }
+      if (target === undefined || !isTabrikaSkill(target)) {
+        console.warn(`left ${link} as it is: it is not Tabrika's link`);
+        continue;
+      }
+      try {
+        unlinkSync(link); // a junction to another folder of Tabrika's (it was moved): its target stays
+      } catch {
+        rmdirSync(link);
+      }
+    }
+    symlinkSync(plan.skill, link, 'junction');
+    skills.push(link);
+  }
+
+  // The relay, restarted on this code and port; with --keep-relay and agents at work it restarts itself once idle.
+  const busy = values['keep-relay'] === true && ((await agentsAtWork(config)) ?? 0) > 0;
+  if (!busy) {
+    if (before !== undefined && before.port !== config.port) await stopRelay(before);
+    if (!(await stopRelay(config)) && (await relayAnswers(config))) {
+      failed.push('the relay running did not stop, so it still runs the code it started with: sign out and in again');
+    } else {
+      startRelay({ system: 'win32', env, home: config.home });
+      markRelayStarted(config.home);
+    }
+  }
+
+  console.log(`Tabrika is set up.
+  relay:    127.0.0.1:${config.port} (started now and at each sign-in, log in ${join(config.home, 'logs')})
+  host:     ${plan.host}, for Chrome, Edge, Brave and Chromium
+  command:  ${plan.command} (and ${join(plan.bin, 'tabrika')} for Git Bash), its folder now on your PATH
+  skill:    ${skills.join(', ') || 'no coding agent found'}
+
+Once per browser, \`tabrika install chrome\` (or brave, edge) loads the extension, id ${id}; it updates itself after.`);
+  const advice = windowsPathAdvice(pathOf(env), plan.bin);
+  if (advice !== undefined) console.log(`\n${advice}`);
+  for (const line of failed) console.error(`tabrika: ${line}`);
+  return failed.length === 0 ? 0 : 1;
+}

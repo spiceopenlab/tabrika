@@ -31,20 +31,25 @@ tabrika open <url>        # opens <url> in a background tab of yours
   in a loop.
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
-- **A Mac without Tabrika** (or a person who asks to install it): `npx tabrika install chrome` (or `brave`, `edge`), as
-  the README's "Install (macOS)" says, in the code folder or at https://github.com/spiceopenlab/tabrika#install-macos .
-  Ask before installing anything with Homebrew; the clicks on the extensions page are the person's.
+- **A computer without Tabrika** (or a person who asks to install it): `npx tabrika install chrome` (or `brave`, `edge`),
+  as the README's "Install (macOS)" or "Install (Windows)" says, in the code folder or at
+  https://github.com/spiceopenlab/tabrika#install-macos or https://github.com/spiceopenlab/tabrika#install-windows .
+  On a Mac, ask before installing anything with Homebrew; on Windows, Node and Git for Windows come from their own
+  installers, so ask first there too. The clicks in the browser are the person's.
 
-## A paired agent (on another computer, or without access to this Mac's Tabrika)
+On Windows in PowerShell, `tabrika` is a `.cmd` command: put a second pair of quotes around an argument that holds `&`,
+`|`, `<` or `>`, such as a link with a query (`tabrika open '"https://example.com/?a=1&b=2"'`). Git Bash needs none.
 
-When you cannot read `~/.tabrika` (a sandbox), or you run on another computer than the person's browser, ask the
+## A paired agent (on another computer, or without access to this computer's Tabrika)
+
+When you cannot read `~/.tabrika` (`%LOCALAPPDATA%\Tabrika` on Windows; a sandbox), or you run on another computer than the person's browser, ask the
 person for one browser profile by a link.
 
 1. Ask for the link:
-   - on the person's Mac: `tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]`;
+   - on the person's own computer: `tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]`;
    - on another computer: `tabrika pair <agent> --remote <their meeting point> --token-file <path> [--for 8h]`. The
      meeting point is the address the person gave you (or `--remote` with `TABRIKA_MEETING_POINT` set to it). If they
-     have none, point them to the README's "A meeting point of your own". `--expect` is for the person's Mac only.
+     have none, point them to the README's "A meeting point of your own". `--expect` is for the person's own computer only.
 2. Send the link to the person in a private message, never a channel, with what you need the browser for. It works
    once, for 10 minutes. They open it in the profile you may use and click Allow there. Never open the link yourself
    and never click Allow for them, by any means.
@@ -58,7 +63,7 @@ person for one browser profile by a link.
    close.
 
 The token file is a secret: never print, copy or commit it. `tabrika pairings`, `tabrika unpair <agent>` and
-`tabrika meeting-point` are the person's: they need their own Mac's token.
+`tabrika meeting-point` are the person's: they need their own computer's token.
 
 ## The loop
 
@@ -78,7 +83,7 @@ screenshots; take a screenshot for what only a picture shows (layout, colour, an
 `click @eN`. What has no label: `mouse move <x> <y>`, `mouse down left`, `mouse up left` at the picture's coordinates.
 
 **As an MCP server**, for a tool that speaks MCP rather than a shell: `tabrika mcp` serves the same commands as
-`browser_*` tools on this Mac only (`browser_screenshot` returns the picture itself); `tabrika mcp add claude` or
+`browser_*` tools on this computer only (`browser_screenshot` returns the picture itself); `tabrika mcp add claude` or
 `tabrika mcp add codex` adds it to that tool. Each MCP server is an agent of its own, and its tabs close when it stops.
 Through MCP: web addresses only, `browser_download` puts the file in a new folder of its own and says where, and
 `browser_run` runs page actions and reads only.
@@ -133,17 +138,17 @@ tab you did not open. Do not try another way round: say what you needed.
 
 ## When something goes wrong
 
-| You see                                                   | Do                                                                                                                          |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `tabrika status` says the extension or the relay is older | Nothing: it updates itself once no agent works (an agent silent 10 min counts as not working); `tabrika update` to force it |
-| `runs old code that cannot update itself`                 | Tell the person the one click it names (Reload on Tabrika, on the browser's extensions page); never click it yourself       |
-| `no browser is connected`                                 | Ask the person to open the browser; if it is new, `tabrika install <browser>`                                               |
-| A pause, then the answer                                  | Nothing: a lost connection reconnects by itself, up to 10 tries (about 30 s), on the same tabs in the same format           |
-| `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                         |
-| `tabrika: command not found`                              | Run `~/.local/bin/tabrika` instead, and tell the person the PATH line the README's install step 4 gives                     |
-| `agent-browser is not installed` (or `is older than`)     | Ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again                        |
-| `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                                |
-| `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                                   |
-| `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                         |
-| A sign-in page where the person is normally signed in     | Stop and ask the person to sign in; never type their password                                                               |
-| `the connection dropped during the command and is back`   | Check the page (`snapshot -i`) before you repeat an action that changes something                                           |
+| You see                                                   | Do                                                                                                                                                                                                             |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tabrika status` says the extension or the relay is older | Nothing: it updates itself once no agent works (an agent silent 10 min counts as not working); `tabrika update` to force it                                                                                    |
+| `runs old code that cannot update itself`                 | Tell the person the one click it names (Reload on Tabrika, on the browser's extensions page); never click it yourself                                                                                          |
+| `no browser is connected`                                 | Ask the person to open the browser; if it is new, `tabrika install <browser>`                                                                                                                                  |
+| A pause, then the answer                                  | Nothing: a lost connection reconnects by itself, up to 10 tries (about 30 s), on the same tabs in the same format                                                                                              |
+| `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                                                                                                            |
+| `tabrika: command not found`                              | On a Mac run `~/.local/bin/tabrika` instead, and tell the person the PATH line the README's install step 4 gives; on Windows, open a new terminal (the install added `%LOCALAPPDATA%\Tabrika\bin` to the PATH) |
+| `agent-browser is not installed` (or `is older than`)     | On a Mac ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again; on Windows, to install or update it, then try again                                             |
+| `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                                                                                                                   |
+| `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                                                                                                                      |
+| `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                                                                                                            |
+| A sign-in page where the person is normally signed in     | Stop and ask the person to sign in; never type their password                                                                                                                                                  |
+| `the connection dropped during the command and is back`   | Check the page (`snapshot -i`) before you repeat an action that changes something                                                                                                                              |

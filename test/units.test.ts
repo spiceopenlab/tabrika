@@ -1,16 +1,29 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { type ChildProcess, type SpawnOptions, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { agentBrowserProblem, atLeast, pathAdvice } from '../src/cli/prerequisites.ts';
+import { type AclFiles, ELEVATED, type IcaclsRunner, type WhoamiReader } from '../src/platform/acl.ts';
 import { CdpError, parseRequest, toCdpError } from '../src/relay/cdp.ts';
-import { configIfValid, loadConfig } from '../src/relay/config.ts';
+import {
+  type Config,
+  ConfigError,
+  configIfValid,
+  homeOf,
+  linkOf,
+  loadConfig,
+  savedLinkPort,
+} from '../src/relay/config.ts';
 import { encodeFrame, FrameReader, MAX_TO_EXTENSION } from '../src/relay/frames.ts';
 import { guardedUrl } from '../src/relay/guard.ts';
+import { makeWay } from '../src/relay/main.ts';
 import { eventWithoutCookies, verdict } from '../src/relay/policy.ts';
+import { Relay } from '../src/relay/relay.ts';
 import { SessionState } from '../src/relay/session-state.ts';
+import { bindRetrying, notifier, relayAnswers, type Spawner, startProblem, stopRelay } from '../src/relay/start.ts';
+import { AUTH, freePort, TOKEN, startRelay as testRelay, until } from './helpers.ts';
 
 describe('frames', () => {
   it('reads messages split anywhere and joined together', () => {
@@ -303,5 +316,321 @@ describe('what a Mac needs first', () => {
     assert.match(advice, /\/Users\/someone\/\.local\/bin, which is not on your PATH/);
     assert.match(advice, /export PATH="\$HOME\/\.local\/bin:\$PATH"' >> ~\/\.zprofile/);
     assert.equal(pathAdvice('/usr/bin:/Users/someone/.local/bin/:/bin', '/Users/someone'), undefined);
+  });
+});
+
+describe('the extension link by system', () => {
+  it("is the socket on macOS and loopback TCP on Windows, whose port the relay saves in Tabrika's folder", () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-'));
+    try {
+      assert.equal(loadConfig({ TABRIKA_HOME: home }, 'darwin').link, 'socket');
+      assert.equal(linkOf('darwin'), 'socket');
+      assert.equal(linkOf('win32'), 'tcp');
+      assert.equal(
+        homeOf({ TABRIKA_HOME: 'C:\\Users\\gabri\\tb' }, 'win32'),
+        'C:\\Users\\gabri\\tb',
+        'TABRIKA_HOME still wins',
+      );
+      assert.equal(homeOf({ TABRIKA_HOME: '/x' }, 'darwin'), '/x');
+      assert.equal(
+        homeOf({ LOCALAPPDATA: 'C:\\Users\\gabri\\AppData\\Local' }, 'win32'),
+        'C:\\Users\\gabri\\AppData\\Local\\Tabrika',
+      );
+      const ports: [string, number | undefined][] = [
+        ['50123\n', 50123],
+        ['50123\r\n', 50123],
+        ['', undefined],
+        ['0\n', undefined],
+        ['70000\n', undefined],
+        ['-1\n', undefined],
+        ['12ab\n', undefined],
+      ];
+      for (const [text, port] of ports) {
+        writeFileSync(join(home, 'link-port'), text);
+        assert.equal(savedLinkPort(home), port, JSON.stringify(text));
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the folder on Windows', () => {
+  it('is refused outside the profile before anything is made or read there, by a path check alone', () => {
+    const profile = 'C:\\Users\\gabri';
+    for (const home of ['C:\\tb', 'D:\\Users\\gabri\\Tabrika', 'C:\\Users\\gabriel', 'tb', '\\\\server\\share\\tb']) {
+      const env = { TABRIKA_HOME: home };
+      assert.throws(
+        () => loadConfig(env, 'win32', profile),
+        (error: unknown) =>
+          error instanceof ConfigError &&
+          error.message ===
+            `tabrika: ${home} is outside your profile folder (${profile}), where another account could own it: keep Tabrika's folder in your profile (leave TABRIKA_HOME unset)`,
+        home,
+      );
+      assert.equal(configIfValid(env, 'win32', profile), undefined, home);
+      // Nothing was made: off Windows such a name would be a folder in the current one.
+      assert.equal(existsSync(home), false, home);
+    }
+  });
+});
+
+describe('the checks at start on Windows', () => {
+  const HOME = 'C:\\Users\\gabri\\AppData\\Local\\Tabrika';
+  const PROFILE = 'C:\\Users\\gabri';
+  const ME = 'S-1-5-21-1004336348-1177238915-682003330-1001';
+  const ALONE = `D:PAI(A;OICI;FA;;;${ME})(A;OICI;FA;;;SY)`;
+  /** whoami for the person, its window at this integrity level (8192 normal, 12288 as administrator). */
+  const whoami =
+    (level: number): WhoamiReader =>
+    (args) =>
+      args[0] === '/user'
+        ? `"pc\\gabri","${ME}"\r\n`
+        : `"Mandatory Label\\Some Mandatory Level","Label","S-1-16-${level}",""\r\n`;
+  /** icacls whose `/save` writes this list. */
+  const icacls =
+    (sddl: string): IcaclsRunner =>
+    (args) => {
+      if (args[1] !== '/save' || args[2] === undefined) return false;
+      saved.set(args[2], Buffer.from(`Tabrika\r\n${sddl}\r\n`));
+      return true;
+    };
+  /** The files icacls saves a list into, kept in memory: the private folder is made in %LOCALAPPDATA%. */
+  const saved = new Map<string, Buffer>();
+  const files: AclFiles = {
+    makeFolder: (prefix) => `${prefix}1`,
+    read: (path) => {
+      const text = saved.get(path);
+      if (text === undefined) throw new Error(`no file ${path}`);
+      return text;
+    },
+    remove: (folder) => {
+      for (const path of saved.keys()) if (path.startsWith(folder)) saved.delete(path);
+    },
+  };
+  const place = { profile: PROFILE, env: { LOCALAPPDATA: `${PROFILE}\\AppData\\Local` }, files };
+  const windows = (elevation: boolean, level: number, sddl: string, home = HOME) =>
+    startProblem({ system: 'win32', home, ...place, elevation, whoami: whoami(level), icacls: icacls(sddl) });
+
+  it("pass for a folder that is the person's alone, and check nothing on macOS", () => {
+    assert.equal(windows(true, 8192, ALONE), undefined);
+    assert.equal(windows(true, 8192, `${ALONE}(A;OICI;FA;;;BA)`), undefined);
+    const never = () => assert.fail('nothing runs on macOS');
+    assert.equal(
+      startProblem({ system: 'darwin', home: '/x', elevation: true, whoami: never, icacls: never }),
+      undefined,
+    );
+  });
+
+  it('stop the relay run as administrator, never the host, which the browser starts', () => {
+    assert.equal(windows(true, 12288, ALONE), ELEVATED);
+    assert.equal(windows(false, 12288, ALONE), undefined);
+  });
+
+  it('stop both when the folder lets another account in, cannot be read, or is outside the profile', () => {
+    for (const elevation of [true, false]) {
+      assert.match(
+        windows(elevation, 8192, `${ALONE}(A;OICI;0x1301bf;;;AU)`) ?? '',
+        /lets S-1-5-11 \(Authenticated Users\) in/,
+      );
+      assert.match(
+        startProblem({
+          system: 'win32',
+          home: HOME,
+          ...place,
+          elevation,
+          whoami: whoami(8192),
+          icacls: () => false,
+        }) ?? '',
+        /could not read the access list/,
+      );
+      assert.match(windows(elevation, 8192, ALONE, 'D:\\Tabrika') ?? '', /is outside your profile folder/);
+    }
+    assert.match(
+      startProblem({ system: 'win32', home: HOME, ...place, elevation: false, whoami: () => undefined }) ?? '',
+      /^tabrika: could not tell which account runs this/,
+    );
+  });
+});
+
+describe('notifications', () => {
+  function recorder(): { run: Spawner; calls: { file: string; args: readonly string[]; options: SpawnOptions }[] } {
+    const calls: { file: string; args: readonly string[]; options: SpawnOptions }[] = [];
+    return {
+      calls,
+      run: (file, args, options) => {
+        calls.push({ file, args, options });
+        return { on: () => undefined };
+      },
+    };
+  }
+  const TEXT = 'Tabrika: "x"; $(calc) & del %TEMP% can now use Google Chrome';
+
+  it('show a toast on Windows whose text comes through the environment alone, with no window and no shell', () => {
+    const { run, calls } = recorder();
+    notifier('win32', { env: { SystemRoot: 'C:\\Windows' }, run })(TEXT);
+    const [call] = calls;
+    assert.ok(call);
+    assert.equal(call.file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    assert.ok(!call.args.some((arg) => arg.includes('calc') || arg.includes('Google Chrome')), 'never in the command');
+    assert.equal(call.options.env?.TABRIKA_TOAST_TEXT, TEXT);
+    assert.equal(call.options.env?.TABRIKA_TOAST_TITLE, 'Tabrika');
+    assert.equal(call.options.windowsHide, true);
+    assert.equal('shell' in call.options, false);
+  });
+
+  it('run osascript on a Mac, the text its argument', () => {
+    const { run, calls } = recorder();
+    notifier('darwin', { run })(TEXT);
+    assert.equal(calls[0]?.file, 'osascript');
+    assert.equal(calls[0]?.args.at(-1), TEXT);
+    assert.equal('shell' in (calls[0]?.options ?? {}), false);
+  });
+});
+
+describe("the relay's life", () => {
+  const MAIN = new URL('../src/relay/main.ts', import.meta.url).href;
+  /** Node's arguments that run the relay as on a Mac, whatever system runs the tests. */
+  const relayArgs = (options = '{}') => [
+    '--input-type=module',
+    '-e',
+    `import { runRelay } from ${JSON.stringify(MAIN)}; await runRelay({ platform: 'darwin', ...${options} });`,
+  ];
+  /** A temporary folder holding a token, and the config of a relay on it on a free port. */
+  async function folder(): Promise<{ config: Config; env: NodeJS.ProcessEnv }> {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-'));
+    writeFileSync(join(home, 'token'), `${TOKEN}\n`);
+    const port = await freePort();
+    const config = { home, socketPath: join(home, 'relay.sock'), port, token: Buffer.from(TOKEN) };
+    return { config, env: { ...process.env, TABRIKA_HOME: home, TABRIKA_PORT: String(port) } };
+  }
+  const exitOf = (child: ChildProcess): Promise<number | null> =>
+    new Promise((done) => {
+      if (child.exitCode !== null) done(child.exitCode);
+      else child.once('exit', (code) => done(code));
+    });
+
+  it('POST /stop answers 401 without the relay token; with it, it answers, then the relay closes', async () => {
+    const relay = await testRelay();
+    const at = (path: string) => `http://127.0.0.1:${relay.config.port}${path}`;
+    try {
+      assert.equal((await fetch(at('/stop'), { method: 'POST' })).status, 401);
+      const wrong = { authorization: `Bearer ${'b'.repeat(64)}` };
+      assert.equal((await fetch(at('/stop'), { method: 'POST', headers: wrong })).status, 401);
+      assert.equal((await fetch(at('/stop'), { headers: AUTH })).status, 404, 'a GET stops nothing');
+      assert.equal((await fetch(at('/status'), { headers: AUTH })).status, 200, 'still up');
+      const stopped = await fetch(at('/stop'), { method: 'POST', headers: AUTH });
+      assert.equal(stopped.status, 200);
+      assert.deepEqual(await stopped.json(), { pid: process.pid });
+      await until(
+        () =>
+          fetch(at('/status'), { headers: AUTH }).then(
+            () => undefined,
+            () => true,
+          ),
+        'the relay closed',
+        3_000,
+      );
+    } finally {
+      await relay.stop();
+    }
+  });
+
+  it('a second relay retries while the first holds the port, gives up after its time, and binds once it is free', async () => {
+    const first = await testRelay();
+    const second = new Relay(first.config, { quietMs: 0 });
+    const status = () => fetch(`http://127.0.0.1:${first.config.port}/status`, { headers: AUTH });
+    try {
+      const started = Date.now();
+      assert.equal(await bindRetrying(() => second.listen(), { ms: 300, every: 50 }), false);
+      assert.ok(Date.now() - started >= 300, 'it tried for its whole time');
+      assert.equal((await status()).status, 200, 'the first still answers');
+      const bound = bindRetrying(() => second.listen(), { ms: 5_000, every: 50 });
+      await new Promise((done) => setTimeout(done, 100));
+      await first.relay.close();
+      assert.equal(await bound, true);
+      assert.equal((await status()).status, 200, 'the second answers');
+      const refused = Object.assign(new Error('not a busy port'), { code: 'EPERM' });
+      await assert.rejects(
+        bindRetrying(() => Promise.reject(refused)),
+        /not a busy port/,
+      );
+    } finally {
+      await second.close();
+      await first.stop();
+    }
+  });
+
+  it('a relay asked to stop with its token closes and exits 0', async () => {
+    const { config, env } = await folder();
+    const child = spawn(process.execPath, relayArgs(), { env, stdio: 'ignore' });
+    const exited = exitOf(child);
+    try {
+      await until(() => relayAnswers(config), 'the relay answering', 15_000);
+      assert.equal(await stopRelay(config), true);
+      assert.equal(await exited, 0);
+      assert.equal(await relayAnswers(config), false);
+      assert.equal(await stopRelay(config), false, 'no relay: nothing to stop');
+    } finally {
+      child.kill();
+      rmSync(config.home, { recursive: true, force: true });
+    }
+  });
+
+  it('a second relay that finds the port held waits, then exits 1 with one line, leaving the first', async () => {
+    const first = await testRelay();
+    writeFileSync(join(first.config.home, 'token'), `${TOKEN}\n`);
+    const env = { ...process.env, TABRIKA_HOME: first.config.home, TABRIKA_PORT: String(first.config.port) };
+    const child = spawn(process.execPath, relayArgs('{ bindMs: 1000 }'), { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    try {
+      assert.equal(await exitOf(child), 1);
+      assert.equal(
+        stderr,
+        `tabrika: port ${first.config.port} was still taken after 1 s (another relay, or another program), so this relay does not run\n`,
+      );
+      assert.equal(await relayAnswers(first.config), true, 'the first still answers');
+    } finally {
+      child.kill();
+      await first.stop();
+    }
+  });
+
+  it('a relay that makes way for newer code starts its replacement, which answers once the old one is gone', async () => {
+    const { config, env } = await folder();
+    let replacement: ChildProcess | undefined;
+    const exits: number[] = [];
+    const old: Relay = new Relay(config, {
+      quietMs: 0,
+      folderVersion: () => '999.0.0',
+      // The relay's own step on Windows, with the replacement run as on a Mac and the exit kept for the test.
+      onStale: () => {
+        replacement = makeWay(
+          old,
+          { env, home: config.home, args: relayArgs('{ bindMs: 10000 }') },
+          { exit: (code) => exits.push(code) },
+        );
+      },
+    });
+    try {
+      await old.listen();
+      assert.equal(old.restartIfStale(), true);
+      await until(() => relayAnswers(config), 'the replacement answering', 15_000);
+      assert.ok(replacement?.pid !== undefined);
+      assert.deepEqual(exits, [0], 'the old one closed and exited 0, once');
+      await until(
+        () => /Tabrika relay on 127\.0\.0\.1:\d+/.test(readFileSync(join(config.home, 'logs', 'relay.log'), 'utf8')),
+        'its log in logs/relay.log',
+        3_000,
+      );
+      assert.equal(await stopRelay(config), true);
+    } finally {
+      await old.close();
+      replacement?.kill();
+      rmSync(config.home, { recursive: true, force: true });
+    }
   });
 });

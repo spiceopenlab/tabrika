@@ -3,18 +3,51 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { homeOf } from '../relay/config.ts';
+import { INSTALLED_BY } from '../../installer/src/windows.ts';
+import { cachedCommand, pathOf, readTools } from '../platform/command.ts';
+import { homeFor, systemOf } from '../platform/system.ts';
 import { declared } from '../version/version.ts';
-import { checkTag, git as gitIn } from './release.ts';
-import { type Checkout, chooseRelease, OPT_OUT, SIGNERS, skipReason } from './update.ts';
+import { backToRelease, checkTag, git as gitIn, gitSetup } from './release.ts';
+import { type Checkout, chooseRelease, mayReset, OPT_OUT, SIGNERS, skipReason } from './update.ts';
 
 const root = join(import.meta.dirname, '../..');
 const stamp = () => new Date().toISOString();
+const SYSTEM = systemOf();
+/** Tabrika's own folder: ~/.tabrika on macOS, %LOCALAPPDATA%\Tabrika on Windows, or TABRIKA_HOME. */
+const homeOf = () => homeFor(SYSTEM, process.env);
 
 const git = (...args: string[]) => gitIn(root, ...args);
 
-function run(command: string, args: string[]): boolean {
-  return spawnSync(command, args, { cwd: root, stdio: 'inherit' }).status === 0;
+/** Runs pnpm: by its name on macOS; on Windows by the path setup saved, or else found on PATH; never through a shell. */
+function pnpm(args: string[]): boolean {
+  const saved = SYSTEM === 'win32' ? readTools(homeOf()) : {};
+  const { command } = cachedCommand('pnpm', saved, {
+    system: SYSTEM,
+    path: pathOf(process.env),
+    node: process.execPath,
+  });
+  if (typeof command === 'string') {
+    console.error(`${stamp()} ${command.replace(/^tabrika: /, 'tabrika update: ')}.`);
+    return false;
+  }
+  return (
+    spawnSync(command.file, [...command.prefix, ...args], { cwd: root, stdio: 'inherit', windowsHide: true }).status ===
+    0
+  );
+}
+
+/** Whether the npm installer made this copy (its mark in .git), so nothing in its tree is a person's own work. */
+const installerCopy = () => existsSync(join(root, '.git', INSTALLED_BY));
+
+/** Puts the installer's copy, left half moved, back on its own signed release; whether it did. */
+function putBack(): boolean {
+  const back = backToRelease(root, join(homeOf(), SIGNERS));
+  if (back.problem !== undefined) {
+    console.error(`${stamp()} tabrika update: the folder is left half moved: ${back.problem}.`);
+    return false;
+  }
+  console.log(`${stamp()} tabrika update: the folder was left half moved; it is back on ${back.tag}.`);
+  return true;
 }
 
 const version = () => declared(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -34,11 +67,21 @@ function checkout(): Checkout {
     upstream: upstream.ok ? upstream.out : '',
     dirty: changes || ahead,
     origin: origin.ok ? origin.out : '',
+    ahead,
   };
 }
 
 function update(): number {
-  const skip = skipReason(checkout(), existsSync(join(homeOf(), OPT_OUT)));
+  const tools = gitSetup();
+  if (typeof tools === 'string') {
+    console.error(`${stamp()} tabrika update: cannot check a signed release here: ${tools}.`);
+    return 1;
+  }
+  const optedOut = existsSync(join(homeOf(), OPT_OUT));
+  let state = checkout();
+  // An earlier move an antivirus held (Windows): back on its own release first, then this check moves it again.
+  if (SYSTEM === 'win32' && mayReset(state, { installer: installerCopy(), optedOut }) && putBack()) state = checkout();
+  const skip = skipReason(state, optedOut);
   if (skip !== undefined) {
     console.log(`${stamp()} tabrika update: left as it is: ${skip}.`);
     return 0;
@@ -67,15 +110,17 @@ function update(): number {
   const moved = git('merge', '--ff-only', '--quiet', commits.get(choice.tag) ?? '');
   if (!moved.ok) {
     console.error(`${stamp()} tabrika update: main cannot move forward to ${choice.tag}: ${moved.out}`);
+    // On Windows another program may have held a file (EBUSY, EPERM): the next check tries again from its own release.
+    if (SYSTEM === 'win32' && installerCopy() && checkout().dirty) putBack();
     return 1;
   }
   if (lockHash() !== lock || !existsSync(join(root, 'node_modules'))) {
-    if (!run('pnpm', ['install', '--frozen-lockfile'])) return 1;
+    if (!pnpm(['install', '--frozen-lockfile'])) return 1;
   }
   // Builds the extension and sets up the new code. The relay keeps running while agents work and restarts on the new
   // code once none is connected, or at once when none is; each browser's extension then reloads itself (relay.ts,
   // `restartIfStale`).
-  if (!run('pnpm', ['run', '--silent', 'setup', '--keep-relay'])) return 1;
+  if (!pnpm(['run', '--silent', 'setup', '--keep-relay'])) return 1;
   console.log(`${stamp()} tabrika update: ${from} → ${version()}.`);
   return 0;
 }

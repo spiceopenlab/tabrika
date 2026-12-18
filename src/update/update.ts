@@ -23,6 +23,8 @@ export interface Checkout {
   dirty: boolean;
   /** Where origin points. */
   origin: string;
+  /** Whether some of those changes are commits; undefined when not known. */
+  ahead?: boolean;
 }
 
 /** The repos an installed Tabrika follows: the public one, and the private one it was prepared in. */
@@ -36,6 +38,24 @@ export function skipReason(checkout: Checkout, optedOut: boolean): string | unde
   if (checkout.dirty) return 'the folder has changes of its own';
   if (!TABRIKA_REPO.test(checkout.origin)) return `origin is ${checkout.origin || 'not set'}, not spiceopenlab/tabrika`;
   return undefined;
+}
+
+/**
+ * Whether a folder whose one fault is changes in its tree may be put back on its own signed release: a copy the
+ * installer made (`installer`, its mark), on main tracking origin/main, with no commit of its own, and updates on. On
+ * Windows an antivirus can hold a file while an update moves the tree, and the tree it leaves half moved would
+ * otherwise count as changes of its own for ever.
+ */
+export function mayReset(
+  checkout: Checkout,
+  { installer, optedOut }: { installer: boolean; optedOut: boolean },
+): boolean {
+  return (
+    installer &&
+    checkout.dirty &&
+    checkout.ahead === false &&
+    skipReason({ ...checkout, dirty: false }, optedOut) === undefined
+  );
 }
 
 /** Whether a check is due, given when the last one started (ms since the epoch). */

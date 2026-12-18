@@ -7,11 +7,12 @@ import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from '
 import { basename, join } from 'node:path';
 
 /** The files under `dir` (relative to `root`) that `keep` accepts, as paths relative to `root`, sorted; never a hidden
- * one (a Finder `.DS_Store` would change the fingerprint and reload every browser for nothing). */
+ * one (a Finder `.DS_Store` would change the fingerprint and reload every browser for nothing). On Windows the paths'
+ * parts are split by `\`. */
 export function filesIn(root: string, dir: string, keep: (file: string) => boolean = () => true): string[] {
   return readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })
     .map((file) => join(dir, file))
-    .filter((file) => !file.split('/').some((part) => part.startsWith('.')) && keep(file))
+    .filter((file) => !file.split(/[\\/]/).some((part) => part.startsWith('.')) && keep(file))
     .filter((file) => statSync(join(root, file)).isFile())
     .sort();
 }

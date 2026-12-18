@@ -4,11 +4,21 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isInside } from '../platform/acl.ts';
+import { homeFor, type System, systemOf } from '../platform/system.ts';
+
+/** How the browsers' host reaches the relay: a socket file only this user can open (macOS), or loopback TCP, where
+ * both ends prove they hold the token before any message passes (Windows; src/relay/link-proof.ts). */
+export type LinkKind = 'socket' | 'tcp';
 
 export interface Config {
-  /** Private to this user (mode 700): the token, the port, and the socket the extension's host connects to. */
+  /** Private to this user (mode 700 on macOS, its access list on Windows): the token, the port, and how the
+   * extension's host reaches the relay. */
   home: string;
+  /** The socket the host connects to on the socket link. */
   socketPath: string;
+  /** The extension's link; a config without one, as the tests build, takes the socket. */
+  link?: LinkKind;
   /** Agents connect to 127.0.0.1 on this port. */
   port: number;
   token: Buffer;
@@ -19,24 +29,62 @@ export const DEFAULT_PORT = 9339;
 /** A config Tabrika cannot run with: a file the person can fix, so its message is said alone, as one line. */
 export class ConfigError extends Error {}
 
-export function homeOf(env: NodeJS.ProcessEnv = process.env): string {
-  return env.TABRIKA_HOME || join(homedir(), '.tabrika');
+/** Tabrika's own folder: `~/.tabrika` on macOS, `%LOCALAPPDATA%\Tabrika` on Windows; TABRIKA_HOME wins on both. */
+export function homeOf(env: NodeJS.ProcessEnv = process.env, system: System = systemOf()): string {
+  return homeFor(system, env);
 }
 
-/** The port: TABRIKA_PORT, else the one `pnpm run setup` saved, else 9339. */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const home = homeOf(env);
+/** The extension's link on this system: the socket file on macOS, loopback TCP on Windows, which has no file a
+ * socket's mode keeps private. */
+export const linkOf = (system: System): LinkKind => (system === 'win32' ? 'tcp' : 'socket');
+
+/** Where the relay saves the port of its TCP link, for the host to read. */
+export const linkPortPath = (home: string): string => join(home, 'link-port');
+
+/** The port the relay saved for its TCP link, or undefined when there is none or it is not a port. */
+export function savedLinkPort(home: string): number | undefined {
+  const text = readText(linkPortPath(home));
+  if (text === undefined || !/^[0-9]{1,5}$/.test(text)) return undefined;
+  const port = Number(text);
+  return port >= 1 && port <= 65_535 ? port : undefined;
+}
+
+/** The port: TABRIKA_PORT, else the one `pnpm run setup` saved, else 9339. On Windows the folder must sit in the
+ * person's profile (`profile`, `os.homedir()`): one elsewhere inherits a list that lets other accounts in, so no token
+ * is made or read there. A path check alone; the list itself is read where it costs one icacls, by the relay and the
+ * host at start, never by each command. */
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  system: System = systemOf(),
+  profile: string = homedir(),
+): Config {
+  const home = homeOf(env, system);
+  if (system === 'win32' && !isInside(home, profile)) {
+    throw new ConfigError(
+      `tabrika: ${home} is outside your profile folder (${profile}), where another account could own it: keep Tabrika's folder in your profile (leave TABRIKA_HOME unset)`,
+    );
+  }
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const port = Number(env.TABRIKA_PORT || readText(join(home, 'port')) || DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new ConfigError(`tabrika: not a port: ${port}`);
-  return { home, socketPath: join(home, 'relay.sock'), port, token: Buffer.from(readToken(join(home, 'token'))) };
+  return {
+    home,
+    socketPath: join(home, 'relay.sock'),
+    link: linkOf(system),
+    port,
+    token: Buffer.from(readToken(join(home, 'token'))),
+  };
 }
 
 /** The config, or its one line on stderr and exit 1 when it is not valid: for the relay, setup and the CLI, whose
  * person fixes the file and needs no stack to do it. */
-export function configOrExit(env: NodeJS.ProcessEnv = process.env): Config {
+export function configOrExit(
+  env: NodeJS.ProcessEnv = process.env,
+  system: System = systemOf(),
+  profile: string = homedir(),
+): Config {
   try {
-    return loadConfig(env);
+    return loadConfig(env, system, profile);
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     console.error(error.message);
@@ -45,9 +93,13 @@ export function configOrExit(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /** The config, or undefined when it is not valid: for `tabrika uninstall`, which must still run past a bad token. */
-export function configIfValid(env: NodeJS.ProcessEnv = process.env): Config | undefined {
+export function configIfValid(
+  env: NodeJS.ProcessEnv = process.env,
+  system: System = systemOf(),
+  profile: string = homedir(),
+): Config | undefined {
   try {
-    return loadConfig(env);
+    return loadConfig(env, system, profile);
   } catch (error) {
     if (error instanceof ConfigError) return undefined;
     throw error;

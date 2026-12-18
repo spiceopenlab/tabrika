@@ -5,6 +5,20 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.10.0 (2026-12-18)
+
+- **Tabrika on Windows.** Windows 10 (1809 or later) and 11, x64, with Chrome, Edge or Brave: the same install line
+  (`npx tabrika install chrome`), the same three clicks in the browser, and the same signed updates as on the Mac. It
+  lives in `%LOCALAPPDATA%\Tabrika`, starts when you sign in from your own `Run` key, adds its `bin` folder to your own
+  PATH, works from PowerShell and Git Bash, and refuses an administrator window. `tabrika uninstall` takes it all away.
+  See "Install (Windows)" in the README.
+- **What keeps it yours on Windows.** Tabrika's folder gets an access list for you and SYSTEM alone, checked each time
+  the relay and the host start. The browser's host and the relay meet on a loopback port and each proves it holds the
+  token, tied to that very connection, before any message passes. Tools run by their full path, never through a shell
+  and never from the current folder or a project's `node_modules`. Releases are checked with Git for Windows' own
+  `ssh-keygen`, with line-end conversion off.
+- On the Mac nothing changes: the same files, the same launchd job, the same socket.
+
 ## 0.9.1 (2026-12-18)
 
 - **A token file must hold a whole token.** An empty or unreadable `~/.tabrika/token` made the token empty, and the

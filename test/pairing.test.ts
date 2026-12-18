@@ -151,7 +151,7 @@ describe('the pairing store', () => {
     const { pairing, code, claim } = pairings.ask('my-agent');
     pairings.answer(pairing.id, code, true, INSTALL, 'Chrome');
     const token = pairings.claimView(pairing.id, claim)?.token ?? '';
-    const again = new Pairings(file);
+    const again = new Pairings(file, () => Date.parse('2026-12-17T12:30:00Z'));
     assert.equal(again.byToken(token), undefined);
     assert.equal(again.claimView(pairing.id, claim)?.state, 'ended');
   });

@@ -1,10 +1,34 @@
-// `tabrika uninstall`: takes away what setup put on this Mac, found by looking, and only what is Tabrika's own: the
-// files it names in its state folder (never the folder's other contents), the links that point into this code folder,
-// the host entries it wrote. It says what only the person can take away: the extension in each browser (a browser lets
-// no program remove an extension) and the code folder.
+// `tabrika uninstall`: takes away what setup put on this Mac or PC, found by looking, and only what is Tabrika's own:
+// the files it names in its state folder (never the folder's other contents), the links that point into this code
+// folder, the host entries it wrote; on Windows also the registry values, the relay's start at sign-in and the
+// command's folder on the PATH. It says what only the person can take away: the extension in each browser (a browser
+// lets no program remove an extension) and the code folder.
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { RELAY_STARTING, toolCommand } from '../cli/windows.ts';
+import { argsOf, type Command, spawnOptions, TOOLS_FILE } from '../platform/command.ts';
+import type { Env, WindowsFolders } from '../platform/system.ts';
+import {
+  NATIVE_HOST_BROWSERS,
+  nativeHostKey,
+  pathRemoveRun,
+  RUN_KEY,
+  RUN_VALUE,
+  regDeleteHostArgs,
+  regDeleteRunArgs,
+  regExe,
+  type Run as WindowsRun,
+} from '../platform/windows.ts';
 import { OPT_OUT, SIGNERS } from '../update/update.ts';
 import { BROWSER_FOLDERS, HOST_NAME, RELAY_LABEL, SKILL_FOLDERS } from './files.ts';
 
@@ -24,6 +48,18 @@ export const STATE_FILES: readonly string[] = [
   'update.lock',
   'update-checked',
   OPT_OUT,
+];
+
+/** The files and folders Tabrika writes in its folder on Windows besides those: the host and its manifest, the tools
+ * found, the extension link's port, git's empty hooks folder, the logs and when a relay was last started. */
+export const WINDOWS_STATE_FILES: readonly string[] = [
+  'host.bat',
+  `${HOST_NAME}.json`,
+  TOOLS_FILE,
+  'link-port',
+  'no-hooks',
+  'logs',
+  RELAY_STARTING,
 ];
 
 export interface Where {
@@ -48,10 +84,10 @@ const real = (path: string): string => {
   }
 };
 
-/** Whether `inner` is `outer` or inside it. */
+/** Whether `inner` is `outer` or inside it. On Windows a path on another drive is relative to none, and stays absolute. */
 const within = (inner: string, outer: string): boolean => {
   const path = relative(outer, inner);
-  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !path.startsWith(sep));
+  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !path.startsWith(sep) && !isAbsolute(path));
 };
 
 /** Why the state folder cannot be Tabrika's own, or undefined when it can: a folder that holds the home folder, the
@@ -115,7 +151,7 @@ export function installedParts(where: Where): Part[] {
 export type Run = (command: string, args: string[]) => { ok: boolean; out: string };
 
 const run: Run = (command, args) => {
-  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 20_000 });
+  const result = spawnSync(command, args, spawnOptions({ encoding: 'utf8', timeout: 20_000 }));
   return { ok: result.status === 0, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
 };
 
@@ -148,6 +184,12 @@ export function removeParts(
     rmdirSync(state); // only when nothing else is left in it
     done.push(`removed the empty folder ${state}`);
   } catch {}
+  removeMcpServers(root, runner, done, failed);
+  return { done, failed };
+}
+
+/** Takes this folder's MCP server out of Claude Code and Codex: only the one `tabrika mcp add` made. */
+function removeMcpServers(root: string, runner: Run, done: string[], failed: string[]): void {
   const server = join(root, 'src/mcp/main.ts');
   const clients: [string, string, string[]][] = [
     ['claude', 'Claude Code', ['--scope', 'user']],
@@ -159,14 +201,165 @@ export function removeParts(
       done.push(`removed the tabrika MCP server from ${name}`);
     else failed.push(`could not remove the tabrika MCP server from ${name}: run  ${client} mcp remove tabrika`);
   }
-  return { done, failed };
 }
+
+const REMOVE_EXTENSION =
+  "In each browser with Tabrika, open its extensions page (chrome://extensions, brave://extensions, edge://extensions) and click Remove on Tabrika's card: a browser lets only you remove an extension.";
 
 /** What only the person can do, after. */
 export function leftToPerson(root: string): string[] {
   return [
-    "In each browser with Tabrika, open its extensions page (chrome://extensions, brave://extensions, edge://extensions) and click Remove on Tabrika's card: a browser lets only you remove an extension.",
+    REMOVE_EXTENSION,
     `The code folder stays: delete it with  rm -rf "${root}"`,
     'If you added ~/.local/bin to your PATH for Tabrika alone, take that line out of ~/.zprofile.',
+  ];
+}
+
+// On Windows.
+
+/** What a part on Windows is, which says how it is taken away. */
+export type WindowsPartKind = 'host' | 'run' | 'path' | 'link' | 'file';
+
+export interface WindowsPart extends Part {
+  kind: WindowsPartKind;
+}
+
+export interface WindowsWhere extends Where {
+  folders: WindowsFolders;
+  env: Env;
+}
+
+/** Runs reg or PowerShell: whether it worked, and what it printed. A test gives its own. */
+export type WindowsRunner = (run: WindowsRun) => { ok: boolean; out: string };
+
+const windowsRun: WindowsRunner = ({ file, args, env }) => {
+  const result = spawnSync(file, args, spawnOptions({ env, encoding: 'utf8', timeout: 30_000 }));
+  return { ok: result.status === 0, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
+};
+
+/** What Tabrika put on this PC: the registry values reg finds, the command and its folder on the PATH, the junctions
+ * that link this folder's skill, and the state folder's files, left out when the folder cannot be its own. */
+export function windowsParts(where: WindowsWhere, runner: WindowsRunner = windowsRun): WindowsPart[] {
+  const { user, state, root, folders, env } = where;
+  const reg = regExe(env);
+  const parts: WindowsPart[] = [];
+  for (const browser of NATIVE_HOST_BROWSERS) {
+    const key = nativeHostKey(browser);
+    if (runner({ file: reg, args: ['query', key, '/ve'], env: { ...env } }).ok)
+      parts.push({ path: key, what: `the native host's value for ${browser}`, kind: 'host' });
+  }
+  if (runner({ file: reg, args: ['query', RUN_KEY, '/v', RUN_VALUE], env: { ...env } }).ok) {
+    parts.push({
+      path: `${RUN_KEY}\\${RUN_VALUE}`,
+      what: "the relay's start at sign-in (the relay stopped first)",
+      kind: 'run',
+    });
+  }
+  for (const name of ['tabrika.cmd', 'tabrika']) {
+    const path = join(folders.bin, name);
+    if (existsSync(path)) parts.push({ path, what: 'the tabrika command', kind: 'file' });
+  }
+  if (existsSync(folders.bin))
+    parts.push({ path: folders.bin, what: "the command's folder on your PATH", kind: 'path' });
+  for (const folder of SKILL_FOLDERS) {
+    const link = join(user, folder, 'tabrika');
+    if (linkTo(link, join(root, 'skills/tabrika'))) parts.push({ path: link, what: "the agents' skill", kind: 'link' });
+  }
+  if (stateProblem(where) === undefined) {
+    const code = real(root);
+    for (const name of [...STATE_FILES, ...WINDOWS_STATE_FILES]) {
+      const path = join(state, name);
+      if (lstatSync(path, { throwIfNoEntry: false }) !== undefined && !within(code, real(path))) {
+        parts.push({ path, what: "Tabrika's state (token, memory, settings, logs)", kind: 'file' });
+      }
+    }
+  }
+  return parts;
+}
+
+/** Takes a junction or a link away, never what it points at. */
+function removeLink(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    rmdirSync(path); // a junction a system will not unlink: removing it as a folder leaves its target as it is
+  }
+}
+
+/** Runs a tool by the full path it has on this PC, as `removeMcpServers` asks; a tool not found answers nothing. */
+function byTool(runner: WindowsRunner, tool: (name: string) => Command | string, env: Env): Run {
+  return (name, args) => {
+    const command = tool(name);
+    if (typeof command === 'string') return { ok: false, out: '' };
+    return runner({ file: command.file, args: argsOf(command, args), env: { ...env } });
+  };
+}
+
+/** Takes the parts away on Windows, and this folder's MCP server out of Claude Code and Codex. The caller stops the
+ * relay first (`POST /stop`); when it could not, the relay's start at sign-in stays and the line says so. A file
+ * another program still holds is said, and the rest goes on. */
+export function removeWindowsParts(
+  parts: WindowsPart[],
+  { state, root, folders, env, relayStopped }: Omit<WindowsWhere, 'user'> & { relayStopped: boolean },
+  runner: WindowsRunner = windowsRun,
+  tool: (name: string) => Command | string = (name) => toolCommand(name, { system: 'win32', env }),
+): { done: string[]; failed: string[] } {
+  const done: string[] = [];
+  const failed: string[] = [];
+  const reg = regExe(env);
+  const kept = (what: string, why: string): void => void failed.push(`could not remove ${what}: ${why}`);
+  for (const { path, what, kind } of parts) {
+    if (kind === 'run') {
+      if (!relayStopped) {
+        failed.push(
+          'could not stop the relay, so its start at sign-in stays: sign out and in, then run  tabrika uninstall --yes  again',
+        );
+        continue;
+      }
+      if (runner({ file: reg, args: regDeleteRunArgs(), env: { ...env } }).ok) done.push(`removed ${what}: ${path}`);
+      else kept(what, 'reg could not delete it');
+    } else if (kind === 'host') {
+      const browser = NATIVE_HOST_BROWSERS.find((name) => nativeHostKey(name) === path);
+      if (browser !== undefined && runner({ file: reg, args: regDeleteHostArgs(browser), env: { ...env } }).ok)
+        done.push(`removed ${what}: ${path}`);
+      else kept(what, 'reg could not delete it');
+    } else if (kind === 'path') {
+      const change = pathRemoveRun(path, env);
+      if (typeof change === 'string') kept(what, change);
+      else if (runner(change).ok) done.push(`removed ${what}: ${path}`);
+      else kept(what, 'PowerShell could not change your PATH');
+    } else {
+      try {
+        if (kind === 'link') removeLink(path);
+        else rmSync(path, { recursive: true, force: true, maxRetries: 5 });
+        done.push(`removed ${what}: ${path}`);
+      } catch (error) {
+        kept(what, `${(error as Error).message}`);
+      }
+    }
+  }
+  // each folder Tabrika made, once nothing else is left in it
+  for (const folder of new Set([folders.bin, state, folders.root])) {
+    if (!existsSync(folder)) continue;
+    try {
+      rmdirSync(folder);
+      done.push(`removed the empty folder ${folder}`);
+    } catch {}
+  }
+  removeMcpServers(root, byTool(runner, tool, env), done, failed);
+  return { done, failed };
+}
+
+/** A path as PowerShell reads it inside single quotes, where nothing is expanded. */
+const powershellQuoted = (path: string): string => `'${path.replaceAll("'", "''")}'`;
+
+/** What only the person can do, after, on Windows. */
+export function leftToPersonOnWindows(root: string, state: string): string[] {
+  const after =
+    within(root, state) && real(root) !== real(state) ? `, then  Remove-Item ${powershellQuoted(state)}` : '';
+  return [
+    REMOVE_EXTENSION,
+    `The code folder stays: delete it in PowerShell with  Remove-Item -Recurse -Force ${powershellQuoted(root)}${after}`,
+    'Open a new terminal: one open now keeps the PATH it started with.',
   ];
 }

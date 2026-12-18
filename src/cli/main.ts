@@ -17,21 +17,33 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { argsOf, type Command, pathOf, spawnOptions } from '../platform/command.ts';
+import { requireSupported, systemOf, windowsFolders } from '../platform/system.ts';
 import type { Download } from '../relay/browser.ts';
 import { type Config, configIfValid, configOrExit, DEFAULT_PORT, homeOf, proofOf } from '../relay/config.ts';
 import { pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import { reloadAsk } from '../relay/reload-ask.ts';
 import { HttpMeetingPoint } from '../relay/remote.ts';
+import { startRelay, stopRelay } from '../relay/start.ts';
 import { agentsAtWork } from '../setup/relay-busy.ts';
-import { installedParts, leftToPerson, removeParts, stateProblem } from '../setup/uninstall.ts';
+import {
+  installedParts,
+  leftToPerson,
+  leftToPersonOnWindows,
+  type Part,
+  removeParts,
+  removeWindowsParts,
+  stateProblem,
+  windowsParts,
+} from '../setup/uninstall.ts';
 import { due } from '../update/update.ts';
 import { VERSION } from '../version/version.ts';
 import { agentName } from './agent-name.ts';
-import { INSTALLABLE, isInstalled, openExtensionsPage, setup } from './install.ts';
+import { EXTENSION_FOLDER, INSTALLABLE, isInstalled, openExtensionsPage, ROOT, setup } from './install.ts';
 import { meetingPointCommand } from './meeting-point.ts';
 import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
-import { agentBrowserProblem, pathAdvice } from './prerequisites.ts';
+import { agentBrowserProblem, pathAdvice, windowsPathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
 import {
   BROWSER_AWAY,
@@ -43,6 +55,23 @@ import {
   tunnelCommand,
   tunnelFor,
 } from './tunnel.ts';
+import {
+  findBrowser,
+  mayStartRelay,
+  openExtensionsPageOnWindows,
+  prepareFolders,
+  RELAY_START_MS,
+  secretPlaceProblem,
+  toolCommand,
+} from './windows.ts';
+
+/** Windows' paths, or the Mac's on any other system. The CLI never stops on Linux: an agent paired from a Linux machine
+ * (a sandbox, a container) runs it against a browser elsewhere. Setup, the relay and the host stop there instead, and
+ * an old Windows stops here. */
+const SYSTEM = systemOf() === 'win32' ? requireSupported() : systemOf();
+const WINDOWS = SYSTEM === 'win32';
+/** This computer, as a message names it. */
+const COMPUTER = WINDOWS ? 'PC' : 'Mac';
 
 const USAGE = `tabrika: drive your own browser (your sign-ins) in background tabs, with agent-browser.
 
@@ -168,13 +197,20 @@ class RelayClient {
     return hasBrowser(status) ? status : undefined;
   }
 
-  /** The relay's status, after asking launchd to start it if it does not answer; undefined if it still does not. */
+  /** The relay's status, after asking launchd (on Windows, the starter) to start it if it does not answer; undefined
+   * if it still does not. */
   async ensure(): Promise<RelayStatus | undefined> {
     let status = await this.status();
     if (status) return status;
     // a paired agent's relay is the person's to start
-    if (this.pairing === undefined) spawnSync('launchctl', ['kickstart', `gui/${process.getuid?.()}/${RELAY_JOB}`]);
-    for (let tries = 0; tries < 20 && !status; tries++) {
+    if (this.pairing === undefined) {
+      if (!WINDOWS) spawnSync('launchctl', ['kickstart', `gui/${process.getuid?.()}/${RELAY_JOB}`], spawnOptions());
+      // a relay another command started in the last 30 s may still be starting: it is waited for, never doubled
+      else if (mayStartRelay(this.config.home)) startRelay({ system: SYSTEM });
+    }
+    // a cold start on Windows (Node, whoami, icacls, an antivirus's first look) takes far longer than launchd's
+    const waitMs = WINDOWS && this.pairing === undefined ? RELAY_START_MS : 5000;
+    for (let tries = 0; tries < waitMs / 250 && !status; tries++) {
       await sleep(250);
       status = await this.status();
     }
@@ -260,33 +296,57 @@ class AgentBrowser {
   private readonly agent: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly cdpUrl: string;
+  private readonly home: string | undefined;
+  private found: Command | string | undefined;
 
-  constructor(agent: string, cdpUrl: string, headers: Record<string, string>) {
+  /** `home`: Tabrika's folder, whose tools.json keeps agent-browser's full path on Windows; none for a paired agent. */
+  constructor(agent: string, cdpUrl: string, headers: Record<string, string>, home?: string) {
     this.agent = agent;
     this.cdpUrl = cdpUrl;
+    this.home = home;
     // The token goes in a header, through the environment: never in a URL or on a command line.
     this.env = { ...process.env, AGENT_BROWSER_CDP_HEADERS: JSON.stringify(headers) };
   }
 
-  run(args: string[]): { status: number; stdout: string; stderr: string } {
-    const result = spawnSync('agent-browser', ['--session', this.agent, '--cdp', this.cdpUrl, ...args], {
-      encoding: 'utf8',
-      env: this.env,
-      maxBuffer: 256 * 1024 * 1024,
+  /** agent-browser by its name on macOS, by its full path on Windows (never one in the current folder), found once. */
+  private command(): Command | string {
+    this.found ??= toolCommand('agent-browser', {
+      system: SYSTEM,
+      env: process.env,
+      ...(this.home === undefined ? {} : { home: this.home }),
     });
+    return this.found;
+  }
+
+  run(args: string[]): { status: number; stdout: string; stderr: string } {
+    const command = this.command();
+    if (typeof command === 'string') return fail(5, command);
+    const result = spawnSync(
+      command.file,
+      argsOf(command, ['--session', this.agent, '--cdp', this.cdpUrl, ...args]),
+      spawnOptions({ encoding: 'utf8', env: this.env, maxBuffer: 256 * 1024 * 1024 }),
+    );
     if (result.error) {
       const missing = (result.error as NodeJS.ErrnoException).code === 'ENOENT';
       return fail(
         5,
-        `tabrika: ${missing ? agentBrowserProblem(undefined) : `cannot run agent-browser: ${result.error.message}`}`,
+        `tabrika: ${missing ? agentBrowserProblem(undefined, SYSTEM) : `cannot run agent-browser: ${result.error.message}`}`,
       );
     }
     return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
   }
 
+  /** What agent-browser printed for these arguments, or nothing when it cannot be found or run. */
+  private quietly(args: string[]): string {
+    const command = this.command();
+    if (typeof command === 'string') return '';
+    return spawnSync(command.file, argsOf(command, args), spawnOptions({ encoding: 'utf8' })).stdout ?? '';
+  }
+
   isRunning(): boolean {
-    const { stdout } = spawnSync('agent-browser', ['session', 'list'], { encoding: 'utf8' });
-    return (stdout ?? '').split('\n').some((line) => line.trim() === this.agent);
+    return this.quietly(['session', 'list'])
+      .split(/\r?\n/)
+      .some((line) => line.trim() === this.agent);
   }
 
   /** A background tab is throttled by the browser: keep the agent's tab running at full speed. */
@@ -295,7 +355,7 @@ class AgentBrowser {
   }
 
   end(): void {
-    spawnSync('agent-browser', ['--session', this.agent, 'close'], { encoding: 'utf8' });
+    this.quietly(['--session', this.agent, 'close']);
   }
 }
 
@@ -324,18 +384,24 @@ const MCP_CLIENTS: Record<string, (name: string, command: string[]) => string[]>
   codex: (name, command) => ['mcp', 'add', name, '--', ...command],
 };
 
-/** `tabrika mcp` serves the same tools over MCP (stdio, on this Mac only); `tabrika mcp add claude|codex` adds it to
- * that tool for this user. The command names this Node and this folder, so it needs nothing on PATH. */
-function mcp(args: string[]): number {
+/** `tabrika mcp` serves the same tools over MCP (stdio, on this computer only); `tabrika mcp add claude|codex` adds it
+ * to that tool for this user. The command names this Node and this folder, so it needs nothing on PATH. Claude Code and
+ * Codex run by their names on macOS, by their full paths on Windows (`home`'s tools.json, else found on PATH). */
+function mcp(args: string[], home: string | undefined): number {
   const server = fileURLToPath(new URL('../mcp/main.ts', import.meta.url));
   const command = [process.execPath, server];
-  if (args[0] !== 'add') return spawnSync(command[0] ?? 'node', command.slice(1), { stdio: 'inherit' }).status ?? 1;
+  if (args[0] !== 'add')
+    return spawnSync(command[0] ?? 'node', command.slice(1), spawnOptions({ stdio: 'inherit' })).status ?? 1;
   const client = (args[1] ?? '').toLowerCase();
   const add = Object.hasOwn(MCP_CLIENTS, client) ? MCP_CLIENTS[client] : undefined;
   if (add === undefined) {
     return fail(2, `tabrika: say which tool to add the MCP server to: ${Object.keys(MCP_CLIENTS).join(' or ')}.`);
   }
-  const result = spawnSync(client, add('tabrika', command), { stdio: 'inherit' });
+  const found = toolCommand(client, { system: SYSTEM, env: process.env, ...(home === undefined ? {} : { home }) });
+  const result =
+    typeof found === 'string'
+      ? { error: new Error(found), status: null }
+      : spawnSync(found.file, argsOf(found, add('tabrika', command)), spawnOptions({ stdio: 'inherit' }));
   if (result.error) {
     console.error(`tabrika: ${client} is not on PATH. Add this local MCP server by hand: ${command.join(' ')}`);
     return 5;
@@ -377,7 +443,9 @@ async function download(relay: RelayClient, browser: AgentBrowser, agent: string
     return fail(6, `tabrika: the download of ${found.url} ${found.state === 'canceled' ? 'was canceled' : 'failed'}.`);
   }
   let target = resolve(path);
-  const folder = path.endsWith('/') || statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
+  const folder =
+    (WINDOWS ? /[\\/]$/.test(path) : path.endsWith('/')) ||
+    statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
   if (folder) target = resolve(target, basename(found.path));
   mkdirSync(dirname(target), { recursive: true });
   // Never over a file that is there: a page chooses what it downloads, and a path given by a misled agent could be any.
@@ -412,19 +480,25 @@ function outOfStep({ relay, browsers }: RelayStatus): string[] {
   return lines;
 }
 
-/** `tabrika uninstall` lists what Tabrika put on this Mac; with --yes it takes it away, once no agent works (or with
- * --now). It runs before anything else, so a Mac without Tabrika gets no token from it. */
+/** `tabrika uninstall` lists what Tabrika put on this Mac or PC; with --yes it takes it away, once no agent works (or
+ * with --now). It runs before anything else, so a computer without Tabrika gets no token from it. */
 async function uninstall(argv: string[]): Promise<number> {
-  const root = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/+$/, '');
+  const root = fileURLToPath(new URL('../..', import.meta.url)).replace(WINDOWS ? /[\\/]+$/ : /\/+$/, '');
   const state = homeOf();
   const where = { user: homedir(), state, root };
-  const parts = installedParts(where);
+  const windows = WINDOWS ? { ...where, folders: windowsFolders(process.env), env: process.env } : undefined;
+  const ofWindows = windows === undefined ? undefined : windowsParts(windows);
+  const parts: Part[] = ofWindows ?? installedParts(where);
   const problem = stateProblem(where);
   // the relay is asked only when it can be: its token is there and valid (a bad one never stops the removal)
   const config = existsSync(join(state, 'token')) ? configIfValid() : undefined;
   const working = config === undefined ? undefined : await agentsAtWork(config);
   if (!argv.includes('--yes')) {
-    console.log(parts.length === 0 ? 'Nothing of Tabrika is set up on this Mac.' : 'Tabrika put these on this Mac:');
+    console.log(
+      parts.length === 0
+        ? `Nothing of Tabrika is set up on this ${COMPUTER}.`
+        : `Tabrika put these on this ${COMPUTER}:`,
+    );
     for (const { what, path } of parts) console.log(`  ${what}: ${path}`);
     if (problem !== undefined) console.log(`Its state folder is left alone: ${problem}.`);
     if (working) console.log(`${working} agent(s) work in the browser now: removing Tabrika cuts them off.`);
@@ -441,12 +515,19 @@ async function uninstall(argv: string[]): Promise<number> {
       `tabrika: ${working} agent(s) work in the browser now. Run it again once they are done, or with --yes --now to cut them off.`,
     );
   }
-  const { done, failed } = removeParts(parts, { uid: process.getuid?.() ?? 0, state, root });
+  // On Windows the relay is stopped first through its token-only route; one that does not answer has nothing to stop.
+  const { done, failed } =
+    windows === undefined || ofWindows === undefined
+      ? removeParts(parts, { uid: process.getuid?.() ?? 0, state, root })
+      : removeWindowsParts(ofWindows, {
+          ...windows,
+          relayStopped: config === undefined || working === undefined || (await stopRelay(config)),
+        });
   for (const line of done) console.log(line);
   for (const line of failed) console.error(`tabrika: ${line}`);
   if (problem !== undefined) console.log(`Its state folder was left alone: ${problem}.`);
   console.log('\nLeft to you:');
-  for (const line of leftToPerson(root)) console.log(`  - ${line}`);
+  for (const line of WINDOWS ? leftToPersonOnWindows(root, state) : leftToPerson(root)) console.log(`  - ${line}`);
   return failed.length === 0 ? 0 : 1;
 }
 
@@ -459,19 +540,31 @@ async function install(relay: RelayClient, key: string, profile?: string): Promi
   if (target === undefined || (profile !== undefined && profile.trim() === '')) {
     return fail(2, `usage: tabrika install [${Object.keys(INSTALLABLE).join('|')}] [--profile "Profile 1"]`);
   }
-  if (!isInstalled(target.app)) return fail(3, `tabrika: ${target.app} is not installed on this Mac.`);
-  const versionRun = spawnSync('agent-browser', ['--version'], { encoding: 'utf8' });
-  const problem = agentBrowserProblem(versionRun.error ? undefined : versionRun.stdout);
+  // On Windows the browser is found by App Paths, then its usual folders, and opened by its own program.
+  const exe = WINDOWS ? findBrowser(key, process.env) : undefined;
+  if (WINDOWS ? exe === undefined : !isInstalled(target.app))
+    return fail(3, `tabrika: ${target.app} is not installed on this ${COMPUTER}.`);
+  const home = homeOf();
+  const agentBrowser = toolCommand('agent-browser', { system: SYSTEM, env: process.env, home });
+  if (typeof agentBrowser === 'string') return fail(3, agentBrowser);
+  const versionRun = spawnSync(
+    agentBrowser.file,
+    argsOf(agentBrowser, ['--version']),
+    spawnOptions({ encoding: 'utf8' }),
+  );
+  const problem = agentBrowserProblem(versionRun.error ? undefined : versionRun.stdout, SYSTEM);
   if (problem !== undefined) return fail(3, `tabrika: ${problem}`);
-  if (!setup()) return fail(5, 'tabrika: setup failed; its output is above.');
+  if (!setup(SYSTEM, home)) return fail(5, 'tabrika: setup failed; its output is above.');
   const ofBrowser = (name: string) => name.toLowerCase().includes(key === 'chrome' ? 'chrome' : key);
   const named = async () => (await relay.start()).browsers.filter(({ name }) => ofBrowser(name));
   // Another profile: the extension that connects next, in a profile not connected before, is the one installed.
   const before = new Set(profile === undefined ? [] : (await named()).map(({ name }) => name));
   const extensionIn = async () => (await named()).find(({ name }) => !before.has(name));
   let found = await extensionIn();
-  if (found === undefined) openExtensionsPage(target, profile);
-  else if (found.version !== VERSION)
+  if (found === undefined) {
+    if (exe !== undefined) openExtensionsPageOnWindows({ ...target, exe }, EXTENSION_FOLDER, profile);
+    else openExtensionsPage(target, profile);
+  } else if (found.version !== VERSION)
     console.log(`${target.app} has Tabrika ${found.version || 'older than 0.2.0'}: it updates itself now.`);
   const started = Date.now();
   while (found?.version !== VERSION) {
@@ -483,7 +576,9 @@ async function install(relay: RelayClient, key: string, profile?: string): Promi
   }
   const use = key === 'chrome' ? 'tabrika <command>' : `TABRIKA_BROWSER=${key} tabrika <command>`;
   console.log(`✓ Tabrika ${VERSION} works in ${target.app}. Agents use it with \`${use}\`.`);
-  const advice = pathAdvice(process.env.PATH ?? '', homedir());
+  const advice = WINDOWS
+    ? windowsPathAdvice(pathOf(process.env), windowsFolders(process.env).bin)
+    : pathAdvice(process.env.PATH ?? '', homedir());
   if (advice !== undefined) console.log(advice);
   console.log('Agents already running see the tabrika skill in their next session.');
   return 0;
@@ -495,9 +590,13 @@ function checkForUpdate(config: Config): void {
   if (!due(statSync(stampFile, { throwIfNoEntry: false })?.mtimeMs, Date.now())) return;
   try {
     writeFileSync(stampFile, `${new Date().toISOString()}\n`);
-    const log = openSync(join(homedir(), 'Library/Logs/tabrika-update.log'), 'a');
+    const logs = WINDOWS ? join(config.home, 'logs') : join(homedir(), 'Library/Logs');
+    if (WINDOWS) mkdirSync(logs, { recursive: true });
+    const log = openSync(join(logs, WINDOWS ? 'update.log' : 'tabrika-update.log'), 'a');
     const runner = fileURLToPath(new URL('../update/main.ts', import.meta.url));
-    spawn(process.execPath, [runner], { detached: true, stdio: ['ignore', log, log] }).unref();
+    // on Windows from the code folder: the current one may be a cloned repo's
+    const cwd = WINDOWS ? ROOT : undefined;
+    spawn(process.execPath, [runner], spawnOptions({ detached: true, stdio: ['ignore', log, log], cwd })).unref();
   } catch (error) {
     // The check never stops the agent's command: the next one tries again.
     console.error(`tabrika: could not check for an update: ${(error as Error).message}`);
@@ -534,11 +633,12 @@ const NO_RELAY = new Set(['', '-h', '--help', 'help', 'name']);
 
 /** Starts `tabrika tunnel <token file>` on its own, detached, with nothing of this command's terminal. */
 function startTunnelProcess(tokenFile: string): StartedTunnel {
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'tunnel', resolve(tokenFile)], {
-    detached: true,
-    stdio: 'ignore',
-    cwd: '/', // pins no folder of the caller's
-  });
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(import.meta.url), 'tunnel', resolve(tokenFile)],
+    // pins no folder of the caller's: on Windows the code folder, since `/` is the current folder's drive
+    spawnOptions({ detached: true, stdio: 'ignore', cwd: WINDOWS ? ROOT : '/' }),
+  );
   const exited = new Promise<number | null>((done) => {
     child.once('exit', (code) => done(code));
     child.once('error', () => done(5));
@@ -572,6 +672,9 @@ async function main(args: string[]): Promise<number> {
   if (argv[0] === 'pair') {
     const options = parsePairArgs(argv.slice(1));
     if (typeof options === 'string') return fail(2, options);
+    // refused before the person is asked, not once they clicked Allow
+    const misplaced = WINDOWS ? secretPlaceProblem(resolve(options.tokenFile)) : undefined;
+    if (misplaced !== undefined) return fail(2, misplaced);
     const io = {
       sleep,
       now: Date.now,
@@ -606,6 +709,9 @@ async function main(args: string[]): Promise<number> {
     paired = await remotePaired(file, tokenFile, argv[0] ?? '');
   }
   if (argv[0] === 'uninstall') return uninstall(argv.slice(1));
+  // On Windows Tabrika's folder is the person's alone before the config below makes the token in it.
+  const unshared = WINDOWS && argv[0] === 'install' ? prepareFolders(process.env) : undefined;
+  if (unshared !== undefined) return fail(3, unshared);
   const config = paired === undefined || tokenFile === undefined ? configOrExit() : pairedConfig(paired, tokenFile);
   const agent = paired?.agent ?? agentName(process.env, process.cwd());
   const relay = new RelayClient(config, agent, process.env.TABRIKA_BROWSER || undefined, paired?.pairing, remote);
@@ -616,7 +722,7 @@ async function main(args: string[]): Promise<number> {
     process.env.TABRIKA_PACE === 'polite',
     process.env.TABRIKA_WEB_ONLY === '1',
   );
-  const browser = new AgentBrowser(agent, cdpUrl, relay.headers);
+  const browser = new AgentBrowser(agent, cdpUrl, relay.headers, paired === undefined ? config.home : undefined);
 
   switch (argv[0]) {
     case undefined:
@@ -659,10 +765,11 @@ async function main(args: string[]): Promise<number> {
     }
     case 'update': {
       const runner = fileURLToPath(new URL('../update/main.ts', import.meta.url));
-      return spawnSync(process.execPath, [runner], { stdio: 'inherit' }).status ?? 1;
+      const cwd = WINDOWS ? ROOT : undefined;
+      return spawnSync(process.execPath, [runner], spawnOptions({ stdio: 'inherit', cwd })).status ?? 1;
     }
     case 'mcp':
-      return mcp(argv.slice(1));
+      return mcp(argv.slice(1), paired === undefined ? config.home : undefined);
     case 'pairings': {
       for (const { agent: name, state, browser: where, until } of await relay.pairings()) {
         console.log(`${name}\t${state}\t${where ?? '-'}\t${until ?? '-'}`);

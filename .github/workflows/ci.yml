@@ -1,8 +1,10 @@
 name: ci
 
-# `check` is the one check main's ruleset requires: the typecheck, the lint and the tests (the relay, protocol, update and setup
-# tests, against a fake extension; no browser runs here), on GitHub's own runners. A pull request from a fork runs with a
-# read-only token and no secret; GitHub's own secret scanning watches every push.
+# `check` is the one check main's ruleset requires: it passes only when both systems' jobs pass. `linux` runs the
+# typecheck, the lint and the tests (the relay, protocol, update and setup tests, against a fake extension; no browser
+# runs here); `windows` runs test/windows, which drives Windows' own icacls, whoami, reg and cmd and Git for Windows'
+# ssh-keygen, the parts no Mac or Linux test can reach. Both run on GitHub's own runners. A pull request from a fork runs
+# with a read-only token and no secret; GitHub's own secret scanning watches every push.
 on:
   pull_request:
   push:
@@ -18,7 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -44,6 +46,52 @@ jobs:
         run: node src/version/main.ts check --base "origin/$BASE"
         env:
           BASE: ${{ github.base_ref }}
+
+  # The Windows paths on a real Windows: each file of test/windows skips itself anywhere else, so the Linux job runs
+  # them as skips. The runner's account is an administrator with UAC off, so the tests that start the relay replace
+  # its elevation reader rather than run it as a person's normal window would; they never touch the runner's own
+  # Tabrika folder, its browsers or its PATH.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # bash, so the glob reaches Node as it is written: cmd.exe would read its quotes and `*` its own way
+      - name: Windows tests
+        shell: bash
+        run: node --test --test-concurrency=1 'test/windows/*.test.ts'
+
+  # The status the ruleset requires, under the name it has always had: green only when both jobs succeeded. It runs
+  # even when one failed or was cancelled, so a red or missing job can never read as a skipped, passing `check`.
+  check:
+    needs: [linux, windows]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Both systems passed
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "linux: $LINUX, windows: $WINDOWS"
+              exit 1
+            fi
+          done
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          LINUX: ${{ needs.linux.result }}
+          WINDOWS: ${{ needs.windows.result }}
 
   # Each new version on main gets its signed tag and its GitHub release, once (src/version/main.ts release). The signing key is
   # a secret of the `release` environment, which only main may use; every install checks the tag against release-signers.txt.

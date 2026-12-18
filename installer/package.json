@@ -1,7 +1,7 @@
 {
   "name": "tabrika",
-  "version": "0.9.1",
-  "description": "Installs Tabrika: AI agents use your own browser, with your sign-ins, in background tabs. macOS.",
+  "version": "0.10.0",
+  "description": "Installs Tabrika: AI agents use your own browser, with your sign-ins, in background tabs. macOS and Windows.",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -17,7 +17,8 @@
     "node": ">=24"
   },
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ],
   "repository": {
     "type": "git",

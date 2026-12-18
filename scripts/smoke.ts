@@ -1,7 +1,8 @@
 // The smoke test a person runs against a connected browser, before a release goes public or after a change of the
 // extension: `pnpm smoke chrome` (or brave, edge). It serves a small page on 127.0.0.1, then drives it as an agent with
 // this folder's CLI: open, read, click, type, phone format, screenshot, done. Each step passes or says why, and the app at
-// the front of the Mac must be the same before and after: agents never take the person's screen.
+// the front of the Mac must be the same before and after: agents never take the person's screen. Windows has no such
+// read here, so there the person watches the screen instead.
 import { execFile, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -9,7 +10,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { spawnOptions } from '../src/platform/command.ts';
+import { systemOf } from '../src/platform/system.ts';
 
+const windows = systemOf() === 'win32';
 const browser = process.argv[2] ?? 'chrome';
 const cli = join(import.meta.dirname, '../src/cli/main.ts');
 const env = { ...process.env, TABRIKA_BROWSER: browser, TABRIKA_AGENT: `smoke-${process.pid}`, TABRIKA_TABS: '' };
@@ -24,7 +28,12 @@ const run = promisify(execFile);
  * process, which serves the page the browser loads. */
 async function tabrika(...args: string[]): Promise<string> {
   try {
-    const { stdout } = await run(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 60_000 });
+    const { stdout } = await run(process.execPath, [cli, ...args], {
+      env,
+      encoding: 'utf8',
+      timeout: 60_000,
+      windowsHide: true,
+    });
     return stdout.trim();
   } catch (error) {
     const { stderr, stdout, code, signal } = error as {
@@ -37,9 +46,11 @@ async function tabrika(...args: string[]): Promise<string> {
   }
 }
 
+/** The app at the front of the Mac; nothing on Windows, where the step is skipped. */
 function frontApp(): string {
+  if (windows) return '';
   const script = 'tell application "System Events" to get name of first application process whose frontmost is true';
-  return spawnSync('osascript', ['-e', script], { encoding: 'utf8' }).stdout.trim();
+  return spawnSync('osascript', ['-e', script], spawnOptions({ encoding: 'utf8' })).stdout.trim();
 }
 
 const server = createServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(PAGE));
@@ -92,7 +103,9 @@ await step('close its tabs', async () => {
   await tabrika('done');
   return undefined;
 });
-await step('leave the front app as it was', () => expect(frontApp(), front));
+if (windows)
+  console.log('skip  leave the front app as it was: Windows has no front-app read here, so watch the screen');
+else await step('leave the front app as it was', () => expect(frontApp(), front));
 
 rmSync(shots, { recursive: true, force: true });
 server.close();

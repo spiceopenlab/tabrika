@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { checkTag, copyRelease, git, signTag } from '../src/update/release.ts';
-import { CHECK_EVERY_MS, chooseRelease, due, skipReason, versionOf } from '../src/update/update.ts';
+import { type ToolRun, windowsGit } from '../installer/src/windows.ts';
+import { backToRelease, checkTag, copyRelease, git, gitFor, signTag, windowsGitSetup } from '../src/update/release.ts';
+import { CHECK_EVERY_MS, chooseRelease, due, mayReset, skipReason, versionOf } from '../src/update/update.ts';
 
 const clean = {
   branch: 'main',
@@ -69,6 +70,124 @@ describe('automatic updates', () => {
     );
     assert.deepEqual(versionOf('v1.2.3'), [1, 2, 3]);
     assert.equal(versionOf('v1.2'), undefined);
+  });
+
+  it("put the installer's copy back on its own release only when changes in its tree are its one fault", () => {
+    const halfMoved = { ...clean, dirty: true, ahead: false };
+    const own = { installer: true, optedOut: false };
+    assert.equal(mayReset(halfMoved, own), true);
+    assert.equal(mayReset(halfMoved, { ...own, installer: false }), false, 'a folder the installer did not make');
+    assert.equal(mayReset(halfMoved, { ...own, optedOut: true }), false);
+    assert.equal(mayReset({ ...halfMoved, ahead: true }, own), false, 'commits of its own');
+    assert.equal(mayReset({ ...clean, dirty: true }, own), false, 'commits of its own not known');
+    assert.equal(mayReset({ ...halfMoved, branch: 'pepper-logo' }, own), false);
+    assert.equal(mayReset({ ...halfMoved, origin: 'https://github.com/someone/tabrika.git' }, own), false);
+    assert.equal(mayReset({ ...clean, ahead: false }, own), false, 'nothing to put back');
+  });
+});
+
+describe('git for updates', () => {
+  const NODE = 'C:\\Program Files\\nodejs\\node.exe';
+  const GIT = 'C:\\Program Files\\Git\\cmd\\git.exe';
+  const USR_BIN = 'C:\\Program Files\\Git\\usr\\bin';
+  const HOOKS = 'C:\\Users\\gabri\\AppData\\Local\\Tabrika\\no-hooks';
+  const answers =
+    (sshVersion: string): ToolRun =>
+    (file) =>
+      file === GIT
+        ? { status: 0, stdout: 'C:/Program Files/Git/mingw64/libexec/git-core\n', stderr: '' }
+        : { status: 0, stdout: '', stderr: `${sshVersion}\r\n` };
+  const files = new Set([GIT, `${USR_BIN}\\ssh-keygen.exe`, `${USR_BIN}\\false.exe`, `${USR_BIN}\\ssh.exe`]);
+  const lookup = (path: string, sshVersion: string, more: Record<string, string> = {}) => ({
+    path,
+    node: NODE,
+    hooks: HOOKS,
+    env: { GIT_DIR: 'C:\\evil' },
+    isFile: (file: string) => files.has(file) || file in more,
+    read: (file: string) => more[file] ?? '',
+    run: answers(sshVersion),
+  });
+
+  it("checks signatures on macOS with today's -c list, by git's name", () => {
+    for (const platform of ['darwin', 'linux'] as const)
+      assert.deepEqual(
+        gitFor(platform, () => assert.fail('no Windows lookup off Windows')),
+        {
+          file: 'git',
+          always: [],
+          signing: [
+            '-c',
+            'gpg.ssh.program=/usr/bin/ssh-keygen',
+            '-c',
+            'gpg.program=/usr/bin/false',
+            '-c',
+            'gpg.openpgp.program=/usr/bin/false',
+            '-c',
+            'gpg.x509.program=/usr/bin/false',
+          ],
+          clone: [],
+          scrub: false,
+        },
+      );
+  });
+
+  it("finds git on Windows by an absolute PATH folder and checks with Git for Windows' own ssh-keygen (AT7)", () => {
+    for (const version of ['OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2', 'OpenSSH_9.9p1, OpenSSL 3.2.3 3 Sep 2024']) {
+      const setup = gitFor('win32', () => windowsGitSetup(lookup('.;bin;;C:\\Program Files\\Git\\cmd', version)));
+      assert.ok(typeof setup !== 'string', String(setup));
+      assert.equal(setup.file, GIT);
+      assert.equal(setup.scrub, true);
+      const list = [...setup.always, ...setup.signing];
+      for (const option of [
+        `gpg.ssh.program=${USR_BIN}\\ssh-keygen.exe`,
+        `gpg.program=${USR_BIN}\\false.exe`,
+        'core.autocrlf=false',
+        'core.eol=lf',
+        'core.fsmonitor=false',
+        `core.hooksPath=${HOOKS}`,
+      ])
+        assert.ok(list.includes(option), option);
+      assert.ok(
+        list.every((option) => !option.includes('/usr/bin') && !option.includes('/dev/null')),
+        list.join(' '),
+      );
+      // the very setup the installer checks its first copy with
+      assert.deepEqual(
+        setup,
+        windowsGit({ git: GIT, hooks: HOOKS, env: {} }, answers(version), (file) => files.has(file)),
+      );
+    }
+  });
+
+  it('runs on Windows the git setup saved while it is still a file, and looks again when it is gone', () => {
+    const saved = { git: GIT };
+    const setup = windowsGitSetup({ ...lookup('', 'OpenSSH_9.9p1'), saved });
+    assert.ok(typeof setup !== 'string' && setup.file === GIT, String(setup));
+    const moved = { git: 'D:\\Old\\Git\\cmd\\git.exe' };
+    assert.equal(
+      windowsGitSetup({ ...lookup('', 'OpenSSH_9.9p1'), saved: moved }),
+      'git is not installed (not found on PATH)',
+    );
+  });
+
+  it('refuses on Windows an old ssh-keygen, a git that is a script, and a git found only in the current folder', () => {
+    assert.equal(
+      windowsGitSetup(lookup('C:\\Program Files\\Git\\cmd', 'OpenSSH_for_Windows_7.7p1, LibreSSL 2.6.5')),
+      'ssh-keygen 7.7 is too old to check a signed release (8.2 or later)',
+    );
+    const script = lookup('C:\\npm', 'OpenSSH_9.9p1', {
+      'C:\\npm\\git.cmd': '"%dp0%\\node_modules\\git\\bin\\git.js" %*',
+      'C:\\npm\\node_modules\\git\\bin\\git.js': '',
+    });
+    assert.match(String(windowsGitSetup(script)), /git on PATH is a script/);
+    assert.match(
+      String(windowsGitSetup(lookup('.;bin;', 'OpenSSH_9.9p1', { 'git.exe': '', 'bin\\git.exe': '' }))),
+      /^git /,
+    );
+    assert.equal(
+      typeof windowsGitSetup(lookup('.;bin;', 'OpenSSH_9.9p1', { 'git.exe': '', 'bin\\git.exe': '' })),
+      'string',
+    );
   });
 });
 
@@ -209,6 +328,29 @@ describe('signed release tags', () => {
     assert.ok(!refused.ok && /would not pass an install's check/.test(refused.problem), JSON.stringify(refused));
     assert.equal(git(remote, 'rev-parse', 'main').out, second.commit);
     assert.equal(git(remote, 'tag', '--list', 'v3.2.0').out, '');
+  });
+
+  it('puts a tree left half moved back on its own signed release, and nothing else', () => {
+    const head = git(repo, 'rev-parse', 'HEAD').out;
+    assert.deepEqual(check('v3.2.0'), { commit: head });
+    // a move another program held: one file changed, one the move added
+    writeFileSync(join(repo, 'package.json'), '{ "half": "moved" }\n');
+    writeFileSync(join(repo, 'added.ts'), 'export {};\n');
+    assert.notEqual(git(repo, 'status', '--porcelain').out, '');
+    assert.deepEqual(backToRelease(repo, signers, { main: 'main' }), { tag: 'v3.2.0' });
+    assert.equal(git(repo, 'status', '--porcelain').out, '');
+    assert.equal(git(repo, 'rev-parse', 'HEAD').out, head);
+    assert.match(readFileSync(join(repo, 'package.json'), 'utf8'), /"version": "3\.2\.0"/);
+
+    // a commit that is not a signed release is left as it is, changes and all
+    release('3.3.0');
+    writeFileSync(join(repo, 'mine.txt'), "a person's work\n");
+    assert.match(
+      backToRelease(repo, signers, { main: 'main' }).problem ?? '',
+      /^its own commit is not a signed release \(v3\.3\.0: /,
+    );
+    assert.equal(readFileSync(join(repo, 'mine.txt'), 'utf8'), "a person's work\n");
+    rmSync(join(repo, 'mine.txt'));
   });
 
   it('says why when the public repository cannot be read', () => {

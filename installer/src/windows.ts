@@ -1,0 +1,306 @@
+// The installer on Windows: its own finder for git, pnpm and agent-browser (it can import nothing outside this folder),
+// Tabrika's folder under %LOCALAPPDATA%, and how git checks a signed release there. Updates use the same git setup.
+//
+// Windows meets two dangers a Mac does not. It runs a program found by its bare name from the current folder before
+// PATH, and npm installs tools as `.cmd` scripts that Node runs only through cmd.exe, where `&`, `|` and `%` in an
+// argument run commands: so each tool is found once, by an absolute path, and nothing runs through a shell. And git
+// reads a POSIX path in its config (`/usr/bin/ssh-keygen`, `/dev/null`) on the current drive, as `C:\usr\bin\...`, a
+// folder any user may create: so the signature check names Git for Windows' own ssh-keygen and `false.exe` by their
+// full paths, and an empty hooks folder inside Tabrika's own.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { join, win32 } from 'node:path';
+import type { Git } from './release.ts';
+
+/** A program as spawn runs it: `file`, with `prefix` before its own arguments (Node, then the script a `.cmd` names). */
+export interface Tool {
+  file: string;
+  prefix: string[];
+}
+
+export interface ToolLookup {
+  /** PATH as Windows has it, `;` between folders. */
+  path: string;
+  /** The Node that runs a script a `.cmd` names: this one, process.execPath. */
+  node: string;
+  isFile?: (path: string) => boolean;
+  read?: (path: string) => string;
+}
+
+/** A program's answer, as `run` gives it. */
+export type ToolRun = (
+  file: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+) => { status: number | null; stdout: string; stderr: string };
+
+const DRIVE = /^[A-Za-z]:[\\/]/;
+const SCRIPT = /\.(?:js|cjs|mjs)$/i;
+
+const fileThere = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+const readText = (path: string): string => readFileSync(path, 'utf8');
+
+/** Runs a program with no shell and no window, from its own folder, so nothing of the current folder is read. */
+const runTool: ToolRun = (file, args, env) => {
+  const result = spawnSync(file, args, { cwd: win32.dirname(file), encoding: 'utf8', env, windowsHide: true });
+  return { status: result.error ? null : result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+};
+
+/** Tabrika's own folder on Windows: %LOCALAPPDATA%\Tabrika, in the person's profile and out of its roaming part. */
+export function windowsHome(env: NodeJS.ProcessEnv, home: string): string {
+  const local = env.LOCALAPPDATA;
+  return win32.join(local !== undefined && DRIVE.test(local) ? local : win32.join(home, 'AppData', 'Local'), 'Tabrika');
+}
+
+/** The PATH folders searched: absolute ones only (an empty or relative entry is the current folder again), and never a
+ * project's `node_modules\.bin`, which npx puts first: a cloned repo's own `git.cmd` would run there. */
+export function pathFolders(path: string): string[] {
+  return path
+    .split(';')
+    .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
+    .filter((entry) => DRIVE.test(entry))
+    .map((entry) => win32.normalize(entry))
+    .filter((folder) => !/(?:^|\\)node_modules\\\.bin\\?$/i.test(folder));
+}
+
+/**
+ * What a `.cmd` a tool's install left runs, from the paths it names in its own folder (`%~dp0`, or npm's `%dp0%`): the
+ * one Node script, run by `node`, else the one program. npm's `"%dp0%\node.exe"` is the Node it would pick, never the
+ * tool. Undefined when it names neither, or more than one.
+ */
+export function cmdRuns(text: string, folder: string, node: string): Tool | undefined {
+  const named = new Set<string>();
+  for (const [, rest] of text.matchAll(/"%(?:~dp0|dp0%)\\?([^"%:]+)"/gi)) named.add(win32.resolve(folder, rest ?? ''));
+  const scripts = [...named].filter((path) => SCRIPT.test(path));
+  const programs = [...named].filter(
+    (path) => /\.exe$/i.test(path) && win32.basename(path).toLowerCase() !== 'node.exe',
+  );
+  if (scripts.length === 1) return { file: node, prefix: [scripts[0] ?? ''] };
+  if (scripts.length === 0 && programs.length === 1) return { file: programs[0] ?? '', prefix: [] };
+  return undefined;
+}
+
+/**
+ * The program `name` is on this PC, from PATH's absolute folders in order: an `.exe` runs as it is; a `.cmd` runs the
+ * program or the Node script it names; a `.bat` is refused. Undefined when no folder has it; a line (for `tabrika: `)
+ * when it is there in a form Tabrika does not run.
+ */
+export function findTool(
+  name: string,
+  { path, node, isFile = fileThere, read = readText }: ToolLookup,
+): Tool | string | undefined {
+  for (const folder of pathFolders(path)) {
+    const exe = win32.join(folder, `${name}.exe`);
+    if (isFile(exe)) return { file: exe, prefix: [] };
+    const cmd = win32.join(folder, `${name}.cmd`);
+    if (isFile(cmd)) {
+      let runs: Tool | undefined;
+      try {
+        runs = cmdRuns(read(cmd), folder, node);
+      } catch {
+        runs = undefined; // an unreadable script runs nothing Tabrika can check
+      }
+      return runs !== undefined && isFile(runs.prefix[0] ?? runs.file)
+        ? runs
+        : `${cmd} runs no program Tabrika can find`;
+    }
+    if (isFile(win32.join(folder, `${name}.bat`))) return `${name} is a batch file, which Tabrika does not run`;
+  }
+  return undefined;
+}
+
+/** What to install first on Windows, for the tools `missingTools` names: there is no Homebrew there. */
+export function windowsAdvice(missing: string[]): string {
+  const lines: string[] = [];
+  if (missing.includes('git')) lines.push('Git for Windows: https://git-scm.com/download/win');
+  const fromNpm = missing.filter((name) => name !== 'git');
+  if (fromNpm.length > 0) lines.push(`npm install --global ${fromNpm.join(' ')}   (npm comes with Node)`);
+  return `install these first, then run this again:\n  ${lines.join('\n  ')}`;
+}
+
+/** The `GIT_*` variables git keeps: who makes a commit or a tag. Any other could point git at another config, object
+ * store, work tree, program folder or ssh. */
+const GIT_KEPT = new Set([
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
+  'GIT_COMMITTER_DATE',
+]);
+
+/** The environment git runs with on Windows: `env` without the `GIT_*` variables that redirect it (Windows names are
+ * not case-sensitive), and with replace refs turned off, so no local ref can stand in for a release's objects. */
+export function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const kept: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!/^GIT_/i.test(key) || GIT_KEPT.has(key.toUpperCase())) kept[key] = value;
+  }
+  kept.GIT_NO_REPLACE_OBJECTS = '1';
+  return kept;
+}
+
+/**
+ * Git for Windows' own POSIX tools folder, from where `git --exec-path` says its programs are (it may print `/`):
+ * `<Git>\mingw64\libexec\git-core` (`ucrt64` in newer releases, `clangarm64` on ARM) gives `<Git>\usr\bin`. Never git.exe's own folder, nor PATH. Undefined for any other
+ * layout, and for a Git at a drive's root, whose `usr\bin` would be the very folder any user may create.
+ */
+export function usrBinOf(execPath: string): string | undefined {
+  const folder = win32.normalize(execPath.trim()).replace(/\\+$/, '');
+  if (!DRIVE.test(folder)) return undefined;
+  const parts = folder.split('\\');
+  const [platform, libexec, core] = parts.slice(-3).map((part) => part.toLowerCase());
+  if (parts.length < 5 || !['mingw64', 'ucrt64', 'clang64', 'mingw32', 'clangarm64'].includes(platform ?? ''))
+    return undefined;
+  if (libexec !== 'libexec' || core !== 'git-core') return undefined;
+  return win32.join(parts.slice(0, -3).join('\\'), 'usr', 'bin');
+}
+
+/** Why the ssh-keygen whose OpenSSH printed `line` (`ssh -V` beside it) cannot check a signed release, or undefined
+ * when it can: git checks SSH signatures with OpenSSH 8.2p1 or later. */
+export function sshTooOld(line: string): string | undefined {
+  const match = /OpenSSH_(?:for_Windows_)?(\d+)\.(\d+)/.exec(line);
+  if (match === null) return `ssh-keygen did not say its version (${line.trim().split('\n')[0] || 'nothing'})`;
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  if (major > 8 || (major === 8 && minor >= 2)) return undefined;
+  return `ssh-keygen ${major}.${minor} is too old to check a signed release (8.2 or later)`;
+}
+
+/** git's `-c` options on Windows, with Git for Windows' tools folder `usrBin` and the empty hooks folder `hooks`. */
+export function windowsOptions(usrBin: string, hooks: string): Pick<Git, 'always' | 'signing' | 'clone'> {
+  const never = win32.join(usrBin, 'false.exe');
+  // Line ends and the file monitor as the release has them (a rewritten byte changes the build's fingerprint, and a
+  // file monitor is a program git would run), and hooks from a folder of Tabrika's own that holds none.
+  const always = [
+    '-c',
+    'core.autocrlf=false',
+    '-c',
+    'core.eol=lf',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    `core.hooksPath=${hooks}`,
+  ];
+  return {
+    always,
+    signing: [
+      '-c',
+      `gpg.ssh.program=${win32.join(usrBin, 'ssh-keygen.exe')}`,
+      '-c',
+      `gpg.program=${never}`,
+      '-c',
+      `gpg.openpgp.program=${never}`,
+      '-c',
+      `gpg.x509.program=${never}`,
+    ],
+    // a clone writes them into the copy's own config, so every later git there has them too
+    clone: always,
+  };
+}
+
+/**
+ * git as Tabrika runs it on Windows: `git` (an absolute path), its `-c` options, and a cleaned environment; or why it
+ * cannot check a signed release. ssh-keygen and `false.exe` come from Git for Windows' own `usr\bin`, and that
+ * ssh-keygen must be OpenSSH 8.2p1 or later.
+ */
+export function windowsGit(
+  { git, hooks, env }: { git: string; hooks: string; env: NodeJS.ProcessEnv },
+  run: ToolRun = runTool,
+  isFile: (path: string) => boolean = fileThere,
+): Git | string {
+  const clean = gitEnv(env);
+  const where = run(git, ['--exec-path'], clean);
+  if (where.status !== 0) return `git at ${git} did not say where its programs are`;
+  const usrBin = usrBinOf(where.stdout);
+  if (usrBin === undefined)
+    return `git at ${git} is not Git for Windows (its programs are in ${where.stdout.trim()}): install Git for Windows`;
+  for (const tool of ['ssh-keygen.exe', 'false.exe', 'ssh.exe']) {
+    if (!isFile(win32.join(usrBin, tool)))
+      return `Git for Windows has no ${tool} in ${usrBin} to check a signed release: install Git for Windows with its own OpenSSH`;
+  }
+  const version = run(win32.join(usrBin, 'ssh.exe'), ['-V'], clean);
+  const old = sshTooOld(`${version.stderr}\n${version.stdout}`.trim());
+  if (old !== undefined) return old;
+  return { file: git, ...windowsOptions(usrBin, hooks), scrub: true };
+}
+
+/** The empty hooks folder git is pointed at on Windows, inside Tabrika's folder `home`. */
+export function hooksFolder(home: string): string {
+  return win32.join(home, 'no-hooks');
+}
+
+/** Makes the hooks folder, and says what is wrong when something is in it: git would run it. */
+export function makeHooksFolder(folder: string): string | undefined {
+  mkdirSync(folder, { recursive: true });
+  const inside = readdirSync(folder);
+  return inside.length === 0 ? undefined : `${folder} must be empty, and holds ${inside[0]}: remove what is in it`;
+}
+
+/** The file the installer leaves in its own copy's `.git` folder: nothing in that copy is a person's own work, so an
+ * update may put a tree left half moved back on its own release (src/update/main.ts). */
+export const INSTALLED_BY = 'tabrika-installer';
+
+export function markInstall(app: string): void {
+  writeFileSync(
+    join(app, '.git', INSTALLED_BY),
+    'The npm installer made this copy: an update may put it back on its own signed release.\n',
+  );
+}
+
+/** Errors of a file another program holds open for a moment, an antivirus reading what git wrote. */
+const HELD = new Set(['EBUSY', 'EPERM', 'EACCES']);
+
+/** Moves `from` to `to`, trying again for about 10 seconds while another program holds a file in it; a line when it
+ * stays held. Any other error is thrown. */
+export function moveHeld(
+  from: string,
+  to: string,
+  {
+    rename = renameSync,
+    sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+    tries = 40,
+  }: { rename?: (from: string, to: string) => void; sleep?: (ms: number) => unknown; tries?: number } = {},
+): string | undefined {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      rename(from, to);
+      return undefined;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (!HELD.has(code)) throw error;
+      if (attempt >= tries)
+        return `another program held one of its files while it was moved into place (${code}): run this again`;
+      sleep(250);
+    }
+  }
+}
+
+/**
+ * The Tabrika an earlier Windows install runs: the folder whose `src\cli\main.ts` its `tabrika.cmd` (in `home`\bin)
+ * names, read as cmd.exe reads it (`%~dp0`, `%LOCALAPPDATA%`, a doubled `%`). The path is found by its quotes, so the
+ * node line setup writes now (`"<node>" "<cli>" %* & exit /b`) and the one it wrote before (no `& exit /b`) both name
+ * it. Undefined with no such command, or one that runs something else.
+ */
+export function installedOnWindows(
+  home: string,
+  env: NodeJS.ProcessEnv,
+  { read = readText, isFile = fileThere }: { read?: (path: string) => string; isFile?: (path: string) => boolean } = {},
+): string | undefined {
+  const command = win32.join(home, 'bin', 'tabrika.cmd');
+  let text: string;
+  try {
+    text = read(command);
+  } catch {
+    return undefined; // no command
+  }
+  const own = `${win32.dirname(command)}\\`;
+  for (const [, quoted] of text.matchAll(/"([^"\r\n]+)"/g)) {
+    const expanded = (quoted ?? '').replace(/%~dp0|%LOCALAPPDATA%|%%/gi, (word) =>
+      word === '%%' ? '%' : word.toLowerCase() === '%~dp0' ? own : (env.LOCALAPPDATA ?? word),
+    );
+    const path = win32.normalize(expanded);
+    const cli = /\\src\\cli\\main\.ts$/i.exec(path);
+    if (cli !== null && DRIVE.test(path) && isFile(path)) return path.slice(0, cli.index);
+  }
+  return undefined;
+}

@@ -17,6 +17,7 @@ import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
 import { remoteLinkText } from '../../extension/src/pairing.ts';
+import { type System, systemOf } from '../platform/system.ts';
 import { DEFAULT_FOR_MS, pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import {
@@ -45,6 +46,7 @@ import {
   validLength,
   writeNewTokenFile,
 } from './pair.ts';
+import { othersWhoCanRead, writeSecretFile } from './windows.ts';
 
 /** What a paired agent is told once its pairing has ended, by the person, by its time, or at the meeting point. */
 export const PAIRING_ENDED =
@@ -307,7 +309,8 @@ export function requestOver(
 // ---------------------------------------------------------------------------------------------------------------------
 // tabrika tunnel <token file>
 
-/** Where a token file's tunnel says how to reach it: `<token file>.tunnel.json`, mode 600. */
+/** Where a token file's tunnel says how to reach it: `<token file>.tunnel.json`, the person's alone (mode 600 on
+ * macOS, an access list on Windows). */
 export const tunnelInfoPath = (tokenFile: string): string => `${tokenFile}.tunnel.json`;
 
 /** What `.tunnel.json` holds: the tunnel's port on 127.0.0.1, its local token and its process. */
@@ -318,11 +321,13 @@ export interface TunnelInfo {
   pid: number;
 }
 
-/** A token file's `.tunnel.json`, checked; undefined when there is none or it is not one. */
-export function readTunnelInfo(tokenFile: string): TunnelInfo | undefined {
+/** A token file's `.tunnel.json`, checked; undefined when there is none, another account may read it, or it is not
+ * one. */
+export function readTunnelInfo(tokenFile: string, system: System = systemOf()): TunnelInfo | undefined {
   const path = tunnelInfoPath(tokenFile);
   try {
-    if ((statSync(path).mode & 0o077) !== 0) return undefined;
+    const { mode } = statSync(path);
+    if (system === 'win32' ? othersWhoCanRead(path) !== undefined : (mode & 0o077) !== 0) return undefined;
     const info = JSON.parse(readFileSync(path, 'utf8')) as Partial<TunnelInfo>;
     const valid =
       info.v === 1 &&
@@ -344,12 +349,18 @@ export function readTunnelInfo(tokenFile: string): TunnelInfo | undefined {
 function writeTunnelInfo(tokenFile: string, info: TunnelInfo): void {
   const path = tunnelInfoPath(tokenFile);
   const tmp = `${path}.${process.pid}.tmp`;
+  const text = `${JSON.stringify(info)}\n`;
+  // on Windows drafted in Tabrika's own folder and linked from there, never written beside the token file
+  const windows = systemOf() === 'win32';
   try {
-    rmSync(tmp, { force: true });
-    writeFileSync(tmp, `${JSON.stringify(info)}\n`, { mode: 0o600, flag: 'wx' });
+    if (!windows) {
+      rmSync(tmp, { force: true });
+      writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+    }
     for (let attempt = 0; ; attempt++) {
       try {
-        linkSync(tmp, path);
+        if (windows) writeSecretFile(path, text);
+        else linkSync(tmp, path);
         return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw error;

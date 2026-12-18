@@ -8,6 +8,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { readTokenFile } from '../cli/pair.ts';
+import { spawnOptions } from '../platform/command.ts';
 import { cliEnvironment, createServer, type Result } from './server.ts';
 
 /** Fixed for the process's life: every call lands in the same session and tabs. A paired agent is the one its token
@@ -32,10 +33,12 @@ const ENV = cliEnvironment(process.env, AGENT);
 
 function run(args: string[]): Promise<Result> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], {
-      env: ENV,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    // Never a console window on Windows for a tool's call, and never a shell.
+    const child = spawn(
+      process.execPath,
+      [CLI, ...args],
+      spawnOptions({ env: ENV, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'] }),
+    );
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));

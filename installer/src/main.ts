@@ -1,16 +1,44 @@
 #!/usr/bin/env node
-// `npx tabrika install [chrome|brave|edge] [--profile <folder>]`: uses the Tabrika already on the Mac, or puts one in
-// ~/.tabrika/app from its public
+// `npx tabrika install [chrome|brave|edge] [--profile <folder>]`: uses the Tabrika already on the computer, or puts one
+// in ~/.tabrika/app (on Windows %LOCALAPPDATA%\Tabrika\app) from its public
 // repository, checks that it is a release signed by a key this package carries before running any of its code, then
 // runs its own install. Any other command goes to an installed Tabrika's `tabrika` command.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, release } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchRelease, installedAt, missingTools, REPOSITORY, type Run } from './release.ts';
+import {
+  fetchRelease,
+  type Git,
+  installedAt,
+  MAC_GIT,
+  missingTools,
+  REPOSITORY,
+  type Run,
+  systemProblem,
+} from './release.ts';
+import {
+  findTool,
+  gitEnv,
+  hooksFolder,
+  makeHooksFolder,
+  markInstall,
+  moveHeld,
+  type Tool,
+  windowsAdvice,
+  windowsGit,
+  windowsHome,
+} from './windows.ts';
 
-const APP = process.env.TABRIKA_APP || installedAt(homedir()) || join(homedir(), '.tabrika/app');
+const WINDOWS = process.platform === 'win32';
+/** Tabrika's own folder on Windows; a Mac keeps ~/.tabrika. */
+const HOME = WINDOWS ? windowsHome(process.env, homedir()) : undefined;
+const APP =
+  process.env.TABRIKA_APP ||
+  (HOME === undefined
+    ? installedAt(homedir()) || join(homedir(), '.tabrika/app')
+    : installedAt(homedir(), HOME) || join(HOME, 'app'));
 const PACKAGE = new URL('../', import.meta.url);
 const SIGNERS = fileURLToPath(new URL('release-signers.txt', PACKAGE));
 const OWN_VERSION = (JSON.parse(readFileSync(new URL('package.json', PACKAGE), 'utf8')) as { version: string }).version;
@@ -21,26 +49,67 @@ function fail(code: number, message: string): never {
   process.exit(code);
 }
 
+/** A tool as this installer runs it: by its name on a Mac; on Windows by the absolute path it was found at, undefined
+ * when PATH has none. */
+function tool(name: string): Tool | undefined {
+  if (!WINDOWS) return { file: name, prefix: [] };
+  const found = findTool(name, { path: process.env.PATH ?? '', node: process.execPath });
+  if (typeof found === 'string') fail(3, found);
+  return found;
+}
+
 /** What a tool prints for --version, run from the home folder (npx puts this folder's own tools first on PATH). */
-const printed = (command: string): string | undefined => {
-  const result = spawnSync(command, ['--version'], { cwd: homedir(), encoding: 'utf8' });
+const printed = (found: Tool | undefined, env?: NodeJS.ProcessEnv): string | undefined => {
+  if (found === undefined) return undefined;
+  const result = spawnSync(found.file, [...found.prefix, '--version'], {
+    cwd: homedir(),
+    encoding: 'utf8',
+    env,
+    windowsHide: true,
+  });
   return result.error || result.status !== 0 ? undefined : result.stdout;
 };
 
-const run: Run = (command, args, cwd) => spawnSync(command, args, { cwd, stdio: 'inherit' }).status === 0;
+const run: Run = (command, args, cwd, env) =>
+  spawnSync(command, args, { cwd, stdio: 'inherit', env, windowsHide: true }).status === 0;
 
 const args = process.argv.slice(2);
 if (args[0] !== 'install') {
-  if (existsSync(CLI)) process.exit(spawnSync(process.execPath, [CLI, ...args], { stdio: 'inherit' }).status ?? 1);
-  console.log('Install Tabrika on this Mac: npx tabrika install chrome   (or brave, edge)');
+  if (existsSync(CLI))
+    process.exit(spawnSync(process.execPath, [CLI, ...args], { stdio: 'inherit', windowsHide: true }).status ?? 1);
+  console.log(`Install Tabrika on this ${WINDOWS ? 'PC' : 'Mac'}: npx tabrika install chrome   (or brave, edge)`);
   process.exit(args.length === 0 || args[0] === 'help' || args[0] === '--help' ? 0 : 2);
 }
 
-if (process.platform !== 'darwin') fail(3, 'Tabrika runs on macOS only.');
+const unsupported = systemProblem(process.platform, release());
+if (unsupported !== undefined) fail(3, unsupported);
 if (Number(process.versions.node.split('.')[0]) < 24)
   fail(3, `Tabrika needs Node 24 or later; this is ${process.version}.`);
-const missing = missingTools({ git: printed('git'), pnpm: printed('pnpm'), agentBrowser: printed('agent-browser') });
-if (missing.length > 0) fail(3, `install these first, then run this again:\n  brew install ${missing.join(' ')}`);
+const [git, pnpm, agentBrowser] = [tool('git'), tool('pnpm'), tool('agent-browser')];
+const missing = missingTools({
+  git: printed(git, WINDOWS ? gitEnv(process.env) : undefined),
+  pnpm: printed(pnpm),
+  agentBrowser: printed(agentBrowser),
+});
+if (missing.length > 0)
+  fail(
+    3,
+    WINDOWS ? windowsAdvice(missing) : `install these first, then run this again:\n  brew install ${missing.join(' ')}`,
+  );
+
+/** How git checks the release: on Windows by its absolute path, with Git for Windows' own ssh-keygen and an empty
+ * hooks folder of Tabrika's own (windows.ts). */
+function gitHere(found: Tool | undefined): Git {
+  if (!WINDOWS || HOME === undefined || found === undefined) return MAC_GIT;
+  if (found.prefix.length > 0) fail(3, `git on PATH is a script (${found.prefix[0]}), not Git for Windows`);
+  const hooks = hooksFolder(HOME);
+  const notEmpty = makeHooksFolder(hooks);
+  if (notEmpty !== undefined) fail(3, notEmpty);
+  const setup = windowsGit({ git: found.file, hooks, env: process.env });
+  if (typeof setup === 'string') fail(3, setup);
+  return setup;
+}
+const GIT = gitHere(git);
 
 if (existsSync(APP)) {
   // a copy this installer checked before it moved it here, or one installed with git: it updates itself
@@ -49,12 +118,29 @@ if (existsSync(APP)) {
 } else {
   mkdirSync(dirname(APP), { recursive: true, mode: 0o700 });
   console.log(`Getting Tabrika from ${REPOSITORY}...`);
-  const { tag, problem } = fetchRelease({ app: APP, repository: REPOSITORY, signers: SIGNERS, min: OWN_VERSION }, run);
+  const { tag, problem } = fetchRelease(
+    {
+      app: APP,
+      repository: REPOSITORY,
+      signers: SIGNERS,
+      min: OWN_VERSION,
+      git: GIT,
+      ...(WINDOWS ? { move: moveHeld } : {}),
+    },
+    run,
+  );
   if (problem !== undefined)
     fail(5, `the copy is not a signed release (${problem}): nothing of it ran, and it is removed.`);
+  if (WINDOWS) markInstall(APP);
   console.log(`✓ ${tag} is signed by a Tabrika release key, and is in ${APP}.`);
 }
-if (!existsSync(join(APP, 'node_modules')) && !run('pnpm', ['install', '--frozen-lockfile'], APP)) {
+const install = pnpm ?? { file: 'pnpm', prefix: [] };
+if (
+  !existsSync(join(APP, 'node_modules')) &&
+  !run(install.file, [...install.prefix, 'install', '--frozen-lockfile'], APP)
+) {
   fail(5, `pnpm install failed in ${APP}; its output is above. Run this again once it is fixed.`);
 }
-process.exit(spawnSync(process.execPath, [CLI, ...args], { cwd: APP, stdio: 'inherit' }).status ?? 1);
+process.exit(
+  spawnSync(process.execPath, [CLI, ...args], { cwd: APP, stdio: 'inherit', windowsHide: true }).status ?? 1,
+);

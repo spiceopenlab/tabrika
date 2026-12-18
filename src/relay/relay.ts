@@ -1,9 +1,9 @@
-// The relay: the browsers whose extension is connected, and the two ways in. Extensions come through the host's
-// socket; agents come over WebSocket on 127.0.0.1, with the token in an `Authorization: Bearer` header.
+// The relay: the browsers whose extension is connected, and the two ways in. Extensions come through the host's link
+// (extension-link.ts); agents come over WebSocket on 127.0.0.1, with the token in an `Authorization: Bearer` header.
 import { timingSafeEqual } from 'node:crypto';
-import { chmodSync, rmSync } from 'node:fs';
+import { chmodSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { createServer as createSocketServer, type Socket, type Server as SocketServer } from 'node:net';
+import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
@@ -13,6 +13,7 @@ import { compare, VERSION } from '../version/version.ts';
 import { Agent } from './agent.ts';
 import { Browser } from './browser.ts';
 import { type Config, proofOf, savedMeetingPoint } from './config.ts';
+import { type ExtensionListener, listenForExtensions, listenOn } from './extension-link.ts';
 import { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
 import { Memory } from './memory.ts';
@@ -43,7 +44,7 @@ const AGENT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const RESERVED = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProperty', 'toString', 'valueOf']);
 const isAgentName = (name: string): boolean => AGENT_NAME.test(name) && !RESERVED.has(name);
 const NONCE = /^[0-9a-f]{32,128}$/;
-const ROUTE = /^\/(devtools\/browser|done|downloads|status|proof|pairings|unpair|meeting-point)(?:\/([^/]+))?$/;
+const ROUTE = /^\/(devtools\/browser|done|downloads|status|proof|pairings|unpair|meeting-point|stop)(?:\/([^/]+))?$/;
 /** `/pair` (ask), `/pair/<id>` (the link's page), `/pair/<id>/state` and `/pair/<id>/ack` (the asker's). */
 const PAIR_ROUTE = /^\/pair(?:\/([^/]+)(?:\/(state|ack))?)?$/;
 /** The largest body a request may carry. */
@@ -106,10 +107,12 @@ type Route =
   | { kind: 'pairings' }
   | { kind: 'unpair'; agent: string }
   | { kind: 'meetingPoint' }
+  | { kind: 'stop' }
+  | { kind: 'unauthorized' }
   | { kind: 'refused'; reason: string; unconfirmed?: true };
 
 /** How the relay learns that its folder holds newer code, and what it does then (src/relay/main.ts: exit, and launchd
- * starts it again on the new code). */
+ * starts it again on the new code; on Windows the relay starts its replacement itself first). */
 export interface RelayOptions {
   /** The version the folder holds now, read from disk. */
   folderVersion?: () => string;
@@ -120,8 +123,10 @@ export interface RelayOptions {
   /** Called once no agent is at work (none connected, or all silent for `IDLE_MS`) and the folder holds other code than
    * the one running. */
   onStale?: () => void;
-  /** Tells the person something only they can do (a notification on the Mac). */
+  /** Tells the person something only they can do (a notification). */
   notify?: (text: string) => void;
+  /** Called once `POST /stop` is answered (src/relay/main.ts: close, then exit 0); without it the relay closes. */
+  onStop?: () => void;
   /** The wall clock pairings lapse by (tests move it). */
   clock?: () => number;
   /** How long no agent must be connected before newer code is taken (`QUIET_MS`). */
@@ -195,7 +200,7 @@ export class Relay {
   private readonly tunnelled = new WeakMap<object, string>();
   private readonly browsers: Browser[] = [];
   private readonly http: Server;
-  private readonly sockets: SocketServer;
+  private extensions: ExtensionListener | undefined;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD, perMessageDeflate: false });
 
   constructor(config: Config, options: RelayOptions = {}) {
@@ -216,23 +221,16 @@ export class Relay {
         socket.destroy();
       }
     });
-    this.sockets = createSocketServer((socket) => void this.connectExtension(socket));
   }
 
   async listen(): Promise<void> {
-    // Private before anything listens: the folder that will hold the socket, whatever it was made with.
-    chmodSync(this.config.home, 0o700);
-    // The port first: when another relay runs, it fails here, before this relay takes the other's socket.
-    await new Promise<void>((resolve, reject) => {
-      this.http.once('error', reject).listen(this.config.port, '127.0.0.1', resolve);
-    });
-    rmSync(this.config.socketPath, { force: true });
-    await new Promise<void>((resolve, reject) => {
-      this.sockets.once('error', reject).listen(this.config.socketPath, resolve);
-    });
-    // Only this user reaches the socket, whatever the umask: the folder holding it is private too (above).
-    chmodSync(this.config.socketPath, 0o600);
-    log(`Tabrika relay on 127.0.0.1:${this.config.port}, extensions on ${this.config.socketPath}`);
+    // Private before anything listens: the folder that will hold the socket, whatever it was made with. Windows has
+    // no such modes: its access list is read at start instead (src/relay/main.ts).
+    if (this.config.link !== 'tcp') chmodSync(this.config.home, 0o700);
+    // The port first: when another relay runs, it fails here, before this relay takes the other's link.
+    await listenOn(this.http, this.config.port);
+    this.extensions = await listenForExtensions(this.config, (socket) => void this.connectExtension(socket));
+    log(`Tabrika relay on 127.0.0.1:${this.config.port}, extensions on ${this.extensions.where}`);
     const idleMs = this.options.idleMs ?? IDLE_MS;
     this.idle = setInterval(() => this.takeNewerCodeUnderIdleAgents(idleMs), Math.min(60_000, idleMs / 2));
     this.idle.unref();
@@ -273,10 +271,7 @@ export class Relay {
     for (const end of this.remotes.values()) end.stop();
     for (const client of this.wss.clients) client.terminate();
     for (const browser of this.browsers) browser.link.close();
-    await Promise.all([
-      new Promise((resolve) => this.http.close(resolve)),
-      new Promise((resolve) => this.sockets.close(resolve)),
-    ]);
+    await Promise.all([new Promise((resolve) => this.http.close(resolve)), this.extensions?.close()]);
   }
 
   browserNames(): string[] {
@@ -532,9 +527,18 @@ export class Relay {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(PAIR_PAGE);
         return;
       }
+      if (route?.kind === 'stop' && req.method === 'POST') {
+        log('asked to stop');
+        // Answered first, so the caller knows it was heard; its pid lets the caller see the relay gone.
+        const stop = this.options.onStop ?? (() => void this.close());
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ pid: process.pid }), stop);
+        return;
+      }
       if (route?.kind === 'refused') {
         [status, body] = [403, { error: route.reason, ...(route.unconfirmed ? { unconfirmed: true } : {}) }];
-      } else if (route?.kind === 'proof' && req.method === 'GET') {
+      } else if (route?.kind === 'unauthorized')
+        [status, body] = [401, { error: 'tabrika: the relay token is needed' }];
+      else if (route?.kind === 'proof' && req.method === 'GET') {
         const proof =
           route.pairing === undefined
             ? proofOf(this.config.token, route.nonce)
@@ -961,6 +965,11 @@ export class Relay {
       tunnel === undefined
         ? this.auth(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '')
         : this.tunnelAuth(tunnel);
+    // Only the relay token stops the relay: never a pairing's, never through the meeting point.
+    if (kind === 'stop') {
+      if (auth === undefined || auth === 'unconfirmed' || auth.by !== 'token') return { kind: 'unauthorized' };
+      return value === '' ? { kind: 'stop' } : undefined;
+    }
     if (auth === 'unconfirmed') return { kind: 'refused', reason: UNCONFIRMED, unconfirmed: true };
     if (auth === undefined) return undefined;
     const paired = auth.by === 'pairing' ? auth.pairing : undefined;
