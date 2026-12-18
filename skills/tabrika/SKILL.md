@@ -35,27 +35,30 @@ tabrika open <url>        # opens <url> in a background tab of yours
   the README's "Install (macOS)" says, in the code folder or at https://github.com/spiceopenlab/tabrika#install-macos .
   Ask before installing anything with Homebrew; the clicks on the extensions page are the person's.
 
-## A paired agent (no access to this Mac's Tabrika)
+## A paired agent (on another computer, or without access to this Mac's Tabrika)
 
-An agent that cannot read `~/.tabrika` (a sandboxed one) asks the person for one browser profile by a link:
+When you cannot read `~/.tabrika` (a sandbox), or you run on another computer than the person's browser, ask the
+person for one browser profile by a link.
 
-```bash
-tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]
-```
+1. Ask for the link:
+   - on the person's Mac: `tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]`;
+   - on another computer: `tabrika pair <agent> --remote <their meeting point> --token-file <path> [--for 8h]`. The
+     meeting point is the address the person gave you (or `--remote` with `TABRIKA_MEETING_POINT` set to it). If they
+     have none, point them to the README's "A meeting point of your own". `--expect` is for the person's Mac only.
+2. Send the link to the person in a private message, never a channel, with what you need the browser for. It works
+   once, for 10 minutes. They open it in the profile you may use and click Allow there. Never open the link yourself
+   and never click Allow for them, by any means.
+3. On another computer only: after their Allow, `tabrika pair` prints a 6-digit number. Post it in the same thread and
+   ask them to click Same number only if their page shows the same one; never answer for them. The command ends once a
+   browser confirms, but start only after the person says in that thread that they saw your number: a link someone
+   else read first would pair you with them.
+4. Run every command with `TABRIKA_TOKEN_FILE=<path>` (on another computer, a local tunnel starts by itself). You work
+   in that profile alone, on the web only (no `file:` page, no upload of a file of the computer), in your own tabs
+   (`TABRIKA_TABS=all` is refused), until the time `tabrika pair` printed or until the person ends it; your tabs then
+   close.
 
-It prints a link that works once, for 10 minutes. Send it to the person with what you need the browser for; they open
-it in the profile you may use and click Allow there. Wait for their click: never open the link yourself and never click
-Allow for them, by any means. Then run every command with `TABRIKA_TOKEN_FILE=<path>`: you work in that profile alone,
-on the web only (no `file:` page, no upload of a file of the Mac), in your own tabs (`TABRIKA_TABS=all` is refused), until the time `tabrika pair` printed or until the person ends it from
-the Tabrika icon's menu; your tabs then close. The token file is a secret: never print, copy or commit it. `tabrika
-pairings` and `tabrika unpair <agent>` need this Mac's own token: they are the person's.
-
-On another computer than the person's browser (Tabrika 0.8.0 or later on both), add `--remote` (no `--expect`): the
-link goes through `pair.spiceopenlab.com`. Send it in a private message, never a channel. After the person clicks
-Allow, `tabrika pair` prints a 6-digit number: post it in the same thread and ask them to click Same number only if
-their page shows the same one; never answer for them. The command ends once a browser confirms, but use the pairing
-only after the person says in that thread that they saw your number: a link someone else read first pairs you with
-them. Then work with `TABRIKA_TOKEN_FILE=<path>` as above (a local tunnel starts by itself).
+The token file is a secret: never print, copy or commit it. `tabrika pairings`, `tabrika unpair <agent>` and
+`tabrika meeting-point` are the person's: they need their own Mac's token.
 
 ## The loop
 

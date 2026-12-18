@@ -12,7 +12,7 @@ import type { Event, PairingItem } from '../../extension/src/protocol.ts';
 import { compare, VERSION } from '../version/version.ts';
 import { Agent } from './agent.ts';
 import { Browser } from './browser.ts';
-import { type Config, proofOf } from './config.ts';
+import { type Config, proofOf, savedMeetingPoint } from './config.ts';
 import { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
 import { Memory } from './memory.ts';
@@ -27,7 +27,14 @@ import {
   type PromptState,
 } from './pairing.ts';
 import { reloadAsk } from './reload-ask.ts';
-import { BrowserEnd, HttpMeetingPoint, linkBrowserSeat, type MeetingPoint, UNCONFIRMED } from './remote.ts';
+import {
+  BrowserEnd,
+  linkBrowserSeat,
+  type MeetingPoint,
+  type MeetingPointSource,
+  meetingPointFrom,
+  UNCONFIRMED,
+} from './remote.ts';
 
 /** Screenshots and PDFs of long pages are large. */
 const MAX_PAYLOAD = 512 * 1024 * 1024;
@@ -36,7 +43,7 @@ const AGENT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const RESERVED = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProperty', 'toString', 'valueOf']);
 const isAgentName = (name: string): boolean => AGENT_NAME.test(name) && !RESERVED.has(name);
 const NONCE = /^[0-9a-f]{32,128}$/;
-const ROUTE = /^\/(devtools\/browser|done|downloads|status|proof|pairings|unpair)(?:\/([^/]+))?$/;
+const ROUTE = /^\/(devtools\/browser|done|downloads|status|proof|pairings|unpair|meeting-point)(?:\/([^/]+))?$/;
 /** `/pair` (ask), `/pair/<id>` (the link's page), `/pair/<id>/state` and `/pair/<id>/ack` (the asker's). */
 const PAIR_ROUTE = /^\/pair(?:\/([^/]+)(?:\/(state|ack))?)?$/;
 /** The largest body a request may carry. */
@@ -98,6 +105,7 @@ type Route =
   | { kind: 'pairState' | 'pairAck'; id: string; claim: string }
   | { kind: 'pairings' }
   | { kind: 'unpair'; agent: string }
+  | { kind: 'meetingPoint' }
   | { kind: 'refused'; reason: string; unconfirmed?: true };
 
 /** How the relay learns that its folder holds newer code, and what it does then (src/relay/main.ts: exit, and launchd
@@ -122,8 +130,8 @@ export interface RelayOptions {
   idleMs?: number;
   /** How long a command the relay sends itself may take (browser.ts, `OWN_COMMAND_MS`). */
   ownCommandMs?: number;
-  /** Where remote pairings meet (tests pass one in memory); the real one by default. */
-  meetingPoint?: MeetingPoint;
+  /** Where remote pairings meet (tests pass one in memory); else the meeting point at each pairing's own host. */
+  meetingPoint?: MeetingPointSource;
 }
 
 /** One command of an agent connects several times in a row: newer code waits until none has been connected this long,
@@ -177,7 +185,8 @@ export class Relay {
   private readonly pairedAgents = new Map<string, Set<Agent>>();
   /** Ends pairings past their time, every second. */
   private sweeper: NodeJS.Timeout | undefined;
-  private readonly meetingPoint: MeetingPoint;
+  /** The meeting points of live remote pairings, by host. */
+  private readonly meetingPoints = new Map<string, MeetingPoint>();
   /** The relay's end of each remote pairing the person allowed (remote.ts). */
   private readonly remotes = new Map<string, BrowserEnd>();
   /** Where each remote pairing that is not confirmed yet stands, for its page; and the number it shows. */
@@ -194,7 +203,6 @@ export class Relay {
     this.config = config;
     this.options = options;
     this.memory = new Memory(join(config.home, 'memory.json'));
-    this.meetingPoint = options.meetingPoint ?? new HttpMeetingPoint();
     this.pairings = new Pairings(join(config.home, 'pairings.json'), options.clock, (pairing) => {
       void this.pairingEnded(pairing);
     });
@@ -564,6 +572,10 @@ export class Relay {
         const pairing = this.pairings.holding(route.agent);
         if (pairing !== undefined) await this.endPairing(pairing, 'ended by tabrika unpair');
         body = { ended: pairing === undefined ? 0 : 1 };
+      } else if (route?.kind === 'meetingPoint' && req.method === 'POST') {
+        // `tabrika meeting-point` saved or removed the address: every browser hears it now
+        for (const browser of this.browsers) this.sendPairings(browser);
+        body = { meetingPoint: savedMeetingPoint(this.config.home) ?? null };
       } else [status, body] = [404, { error: 'not found' }];
     } catch (error) {
       if (error instanceof PairingError) [status, body] = [error.status, { error: error.message }];
@@ -576,7 +588,7 @@ export class Relay {
   }
 
   /** `POST /pair` `{"agent","forMs"?}`: a new pairing waiting for the person. Anyone on the Mac may ask; only the
-   * person's click on the extension's page answers (ws#14736 D3). */
+   * person's click on the extension's page answers. */
   private async ask(body: unknown): Promise<[number, unknown]> {
     const { agent, forMs, expect } = (typeof body === 'object' && body !== null ? body : {}) as {
       agent?: unknown;
@@ -718,14 +730,16 @@ export class Relay {
       .catch((error: unknown) => log(`${browser.name}: a pairing page did not update:`, error));
   }
 
-  /** Sends a browser profile its port and live pairings, for its icon menu; an extension older than 0.7.0 gets none. */
+  /** Sends a browser profile its port, the meeting point whose remote links it takes (none unless the person saved one)
+   * and its live pairings, for its icon menu; an extension older than 0.7.0 gets none. */
   private sendPairings(browser: Browser): void {
     if (browser.install === '') return;
     const list: PairingItem[] = this.pairings
       .allowed(browser.install)
       .map(({ id, agent, until }) => ({ id, agent, until: until ?? '' }));
+    const meetingPoint = savedMeetingPoint(this.config.home);
     browser.link
-      .request('pairings', { port: this.config.port, list })
+      .request('pairings', { port: this.config.port, list, ...(meetingPoint === undefined ? {} : { meetingPoint }) })
       .catch((error: unknown) => log(`${browser.name}: its pairings were not sent:`, error));
   }
 
@@ -777,10 +791,14 @@ export class Relay {
    * local `POST /pair` makes; a link that fails them shows as unknown. */
   private async remoteOpened(
     browser: Browser,
-    event: { tabId: number; id: string; code: string; remote: { agent: string; forMs: number } },
+    event: { tabId: number; id: string; code: string; remote: { agent: string; forMs: number; host: string } },
   ): Promise<void> {
-    const { agent, forMs } = event.remote;
+    const { agent, forMs, host } = event.remote;
     try {
+      // the extension takes links on the saved meeting point only; a link the person saved another one since is refused
+      if (host !== savedMeetingPoint(this.config.home)) {
+        throw new PairingError(403, `tabrika: ${host} is not the meeting point saved on this computer`);
+      }
       if (!isAgentName(agent)) throw new PairingError(400, `tabrika: ${agent} is not an agent name`);
       if ([...this.agents].some((each) => each.name === agent && !this.isPaired(each))) {
         throw new PairingError(409, `tabrika: an agent named ${agent} is connected with the relay token`);
@@ -788,7 +806,7 @@ export class Relay {
       const leftIn = await this.browsersWithTabsOf(agent);
       if (leftIn.length > 0)
         throw new PairingError(409, `tabrika: tabs of ${agent} are still open in ${leftIn.join(', ')}`);
-      const remote = { host: this.meetingPoint.host, seat: linkBrowserSeat(event.code) };
+      const remote = { host, seat: linkBrowserSeat(event.code) };
       this.pairings.remoteAsk(event.id, event.code, agent, forMs, remote);
       log(`${agent}: a remote pairing link opened (${event.id}), waiting 10 minutes for the person`);
     } catch (error) {
@@ -798,12 +816,19 @@ export class Relay {
     this.pairingEvent(browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
   }
 
+  /** The meeting point at a host: a pairing keeps the host it was made on, whatever the person saves later. */
+  private meetingPointAt(host: string): MeetingPoint {
+    const known = this.meetingPoints.get(host) ?? meetingPointFrom(this.options.meetingPoint, host);
+    this.meetingPoints.set(host, known);
+    return known;
+  }
+
   /** The relay's end of a remote pairing: with the link's code right after Allow, with K after a restart. */
   private startRemote(pairing: Pairing, code?: string): void {
     const remote = pairing.remote;
     if (remote === undefined || this.remotes.has(pairing.id)) return;
     const end = new BrowserEnd(
-      this.meetingPoint,
+      this.meetingPointAt(remote.host),
       {
         id: pairing.id,
         agent: pairing.agent,
@@ -939,9 +964,10 @@ export class Relay {
     if (auth === 'unconfirmed') return { kind: 'refused', reason: UNCONFIRMED, unconfirmed: true };
     if (auth === undefined) return undefined;
     const paired = auth.by === 'pairing' ? auth.pairing : undefined;
-    if (kind === 'pairings' || kind === 'unpair') {
+    if (kind === 'pairings' || kind === 'unpair' || kind === 'meeting-point') {
       if (paired !== undefined)
-        return { kind: 'refused', reason: 'tabrika: a paired agent cannot list or end pairings' };
+        return { kind: 'refused', reason: 'tabrika: a paired agent cannot list, end or set up pairings' };
+      if (kind === 'meeting-point') return value === '' ? { kind: 'meetingPoint' } : undefined;
       if (kind === 'pairings') return value === '' ? { kind: 'pairings' } : undefined;
       return isAgentName(value) ? { kind: 'unpair', agent: value } : undefined;
     }
@@ -971,7 +997,7 @@ export class Relay {
     }
     const pace = searchParams.get('pace') === 'polite' ? 'polite' : 'fast';
     // A paired agent reaches the web only: a file: page or an upload could read this Mac's relay token and leave the
-    // pairing's bounds (ws#14736 review).
+    // pairing's bounds.
     const webOnly = paired !== undefined || searchParams.get('web') === 'only';
     return { kind: 'connect', agent: value, browser, allTabs, pace, webOnly, auth };
   }

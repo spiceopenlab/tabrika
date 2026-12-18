@@ -1,4 +1,4 @@
-// The meeting point of remote pairings (ws#14736 part 2): a Cloudflare Worker with one Durable Object per pairing.
+// The meeting point of remote pairings: a Cloudflare Worker with one Durable Object per pairing.
 // Routes:
 //   GET  /pair/<id>                          a static page, the same for every id, with no script and no effect
 //   POST /v1/pairings {"id","agentSeat","browserSeat"}  a room for a new pairing

@@ -1,4 +1,4 @@
-// Remote pairing (ws#14736 part 2): an agent on another computer and this browser's relay meet at the meeting point
+// Remote pairing: an agent on another computer and this browser's relay meet at the meeting point
 // (broker/), which passes bytes between them and nothing else. Inside, Node's own TLS 1.2 with a pre-shared key: the
 // link's code (bound to the agent's name and the pairing's length) for the first connection, then the key K both ends
 // export from it. After that first handshake both ends show the same 6-digit number, and the person confirms it: a
@@ -8,10 +8,6 @@ import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { Duplex } from 'node:stream';
 import { TLSSocket, type TLSSocketOptions, type TlsOptions, connect as tlsConnect } from 'node:tls';
 import WebSocket from 'ws';
-
-/** The meeting point of remote pairings: the one host whose links the extension takes (the same constant is in
- * extension/src/pairing.ts; a test keeps them equal). */
-export const MEETING_POINT = 'pair.spiceopenlab.com';
 
 const TLS_OPTIONS = {
   ciphers: 'ECDHE-PSK-CHACHA20-POLY1305',
@@ -93,11 +89,20 @@ export interface MeetingPoint {
   connection(id: string, connection: string, secret: string): Promise<FrameSocket>;
 }
 
+/** A meeting point, or the meeting point at each host (tests pass either, in memory). */
+export type MeetingPointSource = MeetingPoint | ((host: string) => MeetingPoint);
+
+/** The meeting point at a host, from a source; the one on the internet when none is given. */
+export function meetingPointFrom(source: MeetingPointSource | undefined, host: string): MeetingPoint {
+  if (source === undefined) return new HttpMeetingPoint(host);
+  return typeof source === 'function' ? source(host) : source;
+}
+
 /** The meeting point on the internet. */
 export class HttpMeetingPoint implements MeetingPoint {
   readonly host: string;
 
-  constructor(host = MEETING_POINT) {
+  constructor(host: string) {
     this.host = host;
   }
 
@@ -106,6 +111,8 @@ export class HttpMeetingPoint implements MeetingPoint {
     try {
       response = await fetch(`https://${this.host}${path}`, {
         method: 'POST',
+        // a meeting point answers itself: one that sends the request elsewhere is not one
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           ...(secret === undefined ? {} : { authorization: `Seat ${secret}` }),

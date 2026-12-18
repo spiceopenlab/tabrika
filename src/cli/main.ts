@@ -29,6 +29,7 @@ import { due } from '../update/update.ts';
 import { VERSION } from '../version/version.ts';
 import { agentName } from './agent-name.ts';
 import { INSTALLABLE, isInstalled, openExtensionsPage, setup } from './install.ts';
+import { meetingPointCommand } from './meeting-point.ts';
 import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
 import { agentBrowserProblem, pathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
@@ -59,9 +60,11 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
   tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]
                                            ask for a link that lets an agent without access to this Mac's Tabrika
                                            use the browser profile where the person opens it and clicks Allow
-  tabrika pair <agent> --remote --token-file <path> [--for 8h]
+  tabrika pair <agent> --remote <meeting point> --token-file <path> [--for 8h]
                                            the same for an agent on another computer: run it there; the link goes
-                                           through the meeting point, and the person confirms the number you see
+                                           through the person's meeting point, and they confirm the number you see
+  tabrika meeting-point [<host> | --off]   the meeting point this Mac's browsers take remote links from: the one you
+                                           deployed (README, "A meeting point of your own"); checked before saved
   tabrika pairings                         the agents paired by a link, and until when
   tabrika unpair <agent>                   end that agent's pairing now and close its tabs
   tabrika uninstall [--yes [--now]]        list what Tabrika put on this Mac; with --yes, remove it (--now: even
@@ -223,6 +226,21 @@ class RelayClient {
     const response = await fetch(`${this.base}/pairings`, { headers: this.headers, signal: AbortSignal.timeout(5000) });
     if (!response.ok) return fail(4, `tabrika: the relay did not list its pairings (${response.status}).`);
     return ((await response.json()) as { pairings: { agent: string; state: string }[] }).pairings;
+  }
+
+  /** Tells the relay the saved meeting point changed, so its browsers hear it now; false when no relay answers. */
+  async meetingPointChanged(): Promise<boolean> {
+    try {
+      if (!(await this.isRelay())) return false;
+      const response = await fetch(`${this.base}/meeting-point`, {
+        method: 'POST',
+        headers: this.headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 
   /** Ends an agent's pairing (relay token): 1 when there was one. */
@@ -508,7 +526,7 @@ function pairedConfig(paired: Paired, tokenFile: string): Config {
 }
 
 /** The commands a paired agent may not run: they need this Mac's own Tabrika. */
-const NOT_PAIRED = new Set(['install', 'update', 'uninstall', 'pairings', 'unpair']);
+const NOT_PAIRED = new Set(['install', 'update', 'uninstall', 'pairings', 'unpair', 'meeting-point']);
 
 /** The commands that need no relay: a remote pairing starts no tunnel for them. */
 const NO_RELAY = new Set(['', '-h', '--help', 'help', 'name']);
@@ -559,7 +577,9 @@ async function main(args: string[]): Promise<number> {
       out: (line: string) => console.log(line),
       err: (line: string) => console.error(line),
     };
-    if (options.remote) return pairRemote(options, { ...io, meetingPoint: new HttpMeetingPoint() });
+    if (options.remote !== undefined) {
+      return pairRemote(options, { ...io, meetingPoint: new HttpMeetingPoint(options.remote) });
+    }
     return pair(options, relayPort(), { ...io, fetch });
   }
   if (argv[0] === 'tunnel') {
@@ -648,6 +668,14 @@ async function main(args: string[]): Promise<number> {
       }
       return 0;
     }
+    case 'meeting-point':
+      return meetingPointCommand(argv.slice(1), {
+        home: config.home,
+        meetingPointAt: (host) => new HttpMeetingPoint(host),
+        tell: () => relay.meetingPointChanged(),
+        out: (line) => console.log(line),
+        err: (line) => console.error(line),
+      });
     case 'unpair': {
       const name = argv[1];
       if (name === undefined || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) return fail(2, 'usage: tabrika unpair <agent>');

@@ -326,7 +326,7 @@ describe('the meeting point worker', () => {
     };
     return { env: kept, rooms };
   }
-  const at = (path: string, init: RequestInit = {}) => new Request(`https://pair.spiceopenlab.com${path}`, init);
+  const at = (path: string, init: RequestInit = {}) => new Request(`https://tabrika.example.com${path}`, init); // any host: the Worker names none
   const seat = (secret: string) => ({ authorization: `Seat ${secret}` });
   const ID = 'R'.repeat(22);
 

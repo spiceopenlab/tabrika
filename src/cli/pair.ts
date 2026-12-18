@@ -1,10 +1,11 @@
-// Pairing, the agent's side (ws#14736). `tabrika pair <agent> --token-file <path>` asks the relay for a link, needing no
+// Pairing, the agent's side. `tabrika pair <agent> --token-file <path>` asks the relay for a link, needing no
 // relay token; the person opens the link in the browser profile the agent may use and clicks Allow; the pairing's
 // token goes to the file, and TABRIKA_TOKEN_FILE=<path> then makes `tabrika` and `tabrika mcp` work with it alone.
 // With --remote the agent is on another computer and pairs through the meeting point (src/cli/tunnel.ts); its token
 // file holds its seat there and the pairing's key, and is replaced only by a rename under a lock.
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { meetingPointHost } from '../relay/config.ts';
 import { MAX_FOR_MS, parseDuration } from '../relay/pairing.ts';
 
 /** A pairing's token file, mode 600, written once by `tabrika pair`. */
@@ -155,26 +156,37 @@ export interface PairOptions {
   forMs?: number;
   expect?: string;
   tokenFile: string;
-  /** The agent is on another computer: pair through the meeting point (src/cli/tunnel.ts). */
-  remote?: true;
+  /** The agent is on another computer: pair through the browser owner's meeting point at this host
+   * (src/cli/tunnel.ts). */
+  remote?: string;
 }
 
 export const PAIR_USAGE =
-  'usage: tabrika pair <agent> [--for <8h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote [--for <8h|90m|2d>] --token-file <path>';
+  'usage: tabrika pair <agent> [--for <8h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote <meeting point> [--for <8h|90m|2d>] --token-file <path>';
+
+/** `--remote` with no address: Tabrika names no meeting point of its own. */
+export const REMOTE_NEEDS_HOST =
+  "tabrika: --remote needs the browser owner's meeting point, e.g. --remote pair.example.com. To deploy your own: https://github.com/spiceopenlab/tabrika#a-meeting-point-of-your-own";
 
 /** Whether a pairing may last this long: whole seconds, from 1 minute to 7 days. */
 export const validLength = (forMs: number): boolean =>
   Number.isInteger(forMs) && forMs % 1000 === 0 && forMs >= 60_000 && forMs <= MAX_FOR_MS;
 
-/** The options of `tabrika pair`, or the message that says what is wrong with them. */
-export function parsePairArgs(args: readonly string[]): PairOptions | string {
+/** The options of `tabrika pair`, or the message that says what is wrong with them. `--remote` takes the meeting
+ * point's address, or TABRIKA_MEETING_POINT when no address follows it. */
+export function parsePairArgs(args: readonly string[], env: NodeJS.ProcessEnv = process.env): PairOptions | string {
   let agent: string | undefined;
   const options: Partial<PairOptions> = {};
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] ?? '';
     const value = args[at + 1];
-    if (arg === '--remote') options.remote = true;
-    else if (arg === '--for' || arg === '--expect' || arg === '--token-file') {
+    if (arg === '--remote') {
+      // a host has a dot, an agent's name never has: `pair --remote my-agent …` names the agent, the host from the env
+      if (value !== undefined && !value.startsWith('-') && value.includes('.')) {
+        options.remote = value;
+        at++;
+      } else options.remote = env.TABRIKA_MEETING_POINT ?? '';
+    } else if (arg === '--for' || arg === '--expect' || arg === '--token-file') {
       if (value === undefined || value.startsWith('--')) return `tabrika: ${arg} needs a value. ${PAIR_USAGE}`;
       at++;
       if (arg === '--token-file') options.tokenFile = value;
@@ -191,10 +203,18 @@ export function parsePairArgs(args: readonly string[]): PairOptions | string {
   if (agent === undefined || !AGENT_NAME.test(agent))
     return `tabrika: name the agent (letters, digits, - and _). ${PAIR_USAGE}`;
   if (options.tokenFile === undefined) return `tabrika: say where the token goes with --token-file. ${PAIR_USAGE}`;
-  if (options.remote && options.expect !== undefined) {
+  if (options.remote !== undefined) {
+    if (options.remote === '') return REMOTE_NEEDS_HOST;
+    const host = meetingPointHost(options.remote);
+    if (host === undefined) {
+      return `tabrika: ${options.remote} is not a meeting point's address: a host name such as pair.example.com, with no https:// and no path`;
+    }
+    options.remote = host;
+  }
+  if (options.remote !== undefined && options.expect !== undefined) {
     return 'tabrika: --expect is for a pairing on this computer: a remote browser names itself. Compare the number instead.';
   }
-  if (options.remote && options.forMs !== undefined && !validLength(options.forMs)) {
+  if (options.remote !== undefined && options.forMs !== undefined && !validLength(options.forMs)) {
     return `tabrika: a pairing lasts from 1 minute to 7 days. ${PAIR_USAGE}`;
   }
   return { ...options, agent, tokenFile: options.tokenFile };

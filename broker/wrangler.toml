@@ -1,11 +1,12 @@
-# The meeting point of remote pairings (ws#14736 part 2). Deployed by a person: see README.md beside this file.
+# The meeting point of remote pairings. Each person who wants remote pairing deploys their own, on
+# their own Cloudflare account: see README.md beside this file. It names no domain: a deploy answers at
+# tabrika-pair.<account>.workers.dev, and a custom domain is added in Cloudflare afterwards.
 name = "tabrika-pair"
 main = "src/worker.ts"
 compatibility_date = "2026-12-01"
 # The platform answers a client's close frame itself (the default from 2026-04-07, named so it never depends on the date).
 compatibility_flags = ["web_socket_auto_reply_to_close"]
-workers_dev = false
-routes = [{ pattern = "pair.spiceopenlab.com", custom_domain = true }]
+workers_dev = true
 
 [[durable_objects.bindings]]
 name = "ROOMS"

@@ -1,4 +1,4 @@
-// The consent page of a pairing link (ws#14736). It takes nothing from its own address: what it shows comes from the
+// The consent page of a pairing link. It takes nothing from its own address: what it shows comes from the
 // extension's background for this tab, which holds the link's code, and what it sends back is only the person's click.
 
 export {};

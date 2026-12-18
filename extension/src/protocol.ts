@@ -43,11 +43,12 @@ export interface Operations {
   /** What a pairing link's page shows in tab `tabId` (0.7.0): sent when the extension reports the link, and again at
    * each change of its state. */
   pairPrompt: { request: PairPrompt; result: null };
-  /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items. */
-  pairings: { request: { port: number; list: PairingItem[] }; result: null };
+  /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items;
+   * and the meeting point the person saved (0.9.0), the one host whose remote links the extension takes. */
+  pairings: { request: { port: number; list: PairingItem[]; meetingPoint?: string }; result: null };
 }
 
-/** A pairing link's page (ws#14736). `state`: `ask` while it can be answered; `allowed`, `refused`, `used`, `expired` or
+/** A pairing link's page. `state`: `ask` while it can be answered; `allowed`, `refused`, `used`, `expired` or
  * `unknown` after. A remote link (part 2, 0.8.0) adds `connecting` (allowed, waiting for the agent through the meeting
  * point), `check` (the number to compare, in `check`), `mismatch` (the person said the numbers differ) and
  * `meeting-point-down`. `until`: when an allowed pairing would end, ISO 8601. `host`: the meeting point a remote link
@@ -124,8 +125,15 @@ export type Event =
   /** What the downloads bubble is as an agent's download begins or ends, for the relay's log (0.6.4). */
   | { event: 'downloadsBubble'; why: string; quiet: boolean; focus: string; agentDownloads: number }
   /** A tab that is not an agent's and not debugged went to one of the relay's pairing links (0.7.0), or to a remote
-   * link of the meeting point (`remote`: the agent and the length its fragment names, 0.8.0). */
-  | { event: 'pairOpened'; tabId: number; id: string; code: string; remote?: { agent: string; forMs: number } }
+   * link of the person's meeting point (`remote`: the agent and the length its fragment names, 0.8.0; `host`, the
+   * meeting point's, 0.9.0). */
+  | {
+      event: 'pairOpened';
+      tabId: number;
+      id: string;
+      code: string;
+      remote?: { agent: string; forMs: number; host: string };
+    }
   /** The person clicked Allow or Refuse on a pairing link's page. */
   | { event: 'pairAnswer'; id: string; code: string; allow: boolean }
   /** The person compared a remote pairing's number with the agent's: the same, or not (0.8.0). */

@@ -1,4 +1,4 @@
-// The agent's end of a remote pairing (ws#14736 part 2): `tabrika pair --remote`, its token file, and the tunnel that
+// The agent's end of a remote pairing: `tabrika pair --remote`, its token file, and the tunnel that
 // serves the pairing on 127.0.0.1, all against the meeting point in memory and the relay's end (BrowserEnd) with a
 // small HTTP server standing in for the relay. No secret is ever printed: asserts compare them as booleans.
 import assert from 'node:assert/strict';
@@ -23,6 +23,7 @@ import {
   isRemote,
   LOCK_STALE_MS,
   parsePairArgs,
+  REMOTE_NEEDS_HOST,
   type RemoteTokenFile,
   readTokenFile,
   updateTokenFile,
@@ -121,7 +122,13 @@ async function startPairing(meetingPoint: MemoryMeetingPoint, relay: Relay, toke
   const lines: string[] = [];
   const errors: string[] = [];
   const run = pairRemote(
-    { agent: 'malo', tokenFile, forMs: HOUR, remote: true, ...(expect === undefined ? {} : { expect }) },
+    {
+      agent: 'my-agent',
+      tokenFile,
+      forMs: HOUR,
+      remote: meetingPoint.host,
+      ...(expect === undefined ? {} : { expect }),
+    },
     {
       meetingPoint,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10))),
@@ -140,7 +147,7 @@ async function startPairing(meetingPoint: MemoryMeetingPoint, relay: Relay, toke
   const parts = remoteFragment(url.hash.slice(1));
   assert.ok(id !== undefined && parts !== undefined, 'the printed link is a remote link');
   assert.equal(url.host, meetingPoint.host);
-  assert.equal(parts.agent, 'malo');
+  assert.equal(parts.agent, 'my-agent');
   assert.equal(parts.forMs, HOUR);
   const state: BrowserEndState = {
     id,
@@ -194,7 +201,7 @@ function get(port: number, path: string, headers: OutgoingHttpHeaders): Promise<
   });
 }
 
-describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
+describe('tabrika pair --remote and tabrika tunnel', () => {
   it('a remote token file is replaced by rename under its lock', async () => {
     const path = newPath();
     const file: RemoteTokenFile = {
@@ -202,13 +209,13 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
       remote: 'meeting.test',
       pairing: randomId(),
       agentSeat: randomSecret(),
-      agent: 'malo',
+      agent: 'my-agent',
     };
     writeNewTokenFile(path, file);
     assert.throws(() => writeNewTokenFile(path, file), /EEXIST/, 'wx refuses a path that is there');
     assert.equal(statSync(path).mode & 0o777, 0o600);
     const read = readTokenFile(path);
-    assert.ok(isRemote(read) && read.key === undefined && read.agent === 'malo');
+    assert.ok(isRemote(read) && read.key === undefined && read.agent === 'my-agent');
 
     // Two at once: each runs on the other's result, one after the other.
     const key = randomSecret();
@@ -290,7 +297,7 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
     assert.equal(await pairing.run, 0);
     assert.deepEqual(pairing.errors, []);
     const said = pairing.lines.join('\n');
-    assert.ok(said.includes(`malo is paired with ${BROWSER}`));
+    assert.ok(said.includes(`my-agent is paired with ${BROWSER}`));
     assert.ok(said.includes(`TABRIKA_TOKEN_FILE='${tokenFile}'`));
     assert.ok(!said.includes(key) && !said.includes(file.agentSeat), 'neither K nor the seat is printed');
     const notLink = pairing.lines.filter((line) => !line.startsWith('https://')).join('\n');
@@ -304,8 +311,36 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
     relay.stop();
   });
 
+  it("needs the browser owner's meeting point: Tabrika names none of its own", () => {
+    const file = ['--token-file', '/tmp/never-written.json'];
+    const none = parsePairArgs(['my-agent', '--remote', ...file], {});
+    assert.equal(none, REMOTE_NEEDS_HOST);
+    assert.match(REMOTE_NEEDS_HOST, /#a-meeting-point-of-your-own$/, 'it says how to deploy one');
+    const given = parsePairArgs(['my-agent', '--remote', 'Tabrika.Example.com', ...file], {});
+    assert.equal(typeof given === 'string' ? given : given.remote, 'tabrika.example.com');
+    const fromEnv = parsePairArgs(['my-agent', '--remote', ...file], { TABRIKA_MEETING_POINT: 'tabrika.example.com' });
+    assert.equal(typeof fromEnv === 'string' ? fromEnv : fromEnv.remote, 'tabrika.example.com');
+    const agentAfter = parsePairArgs(['--remote', 'my-agent', ...file], {
+      TABRIKA_MEETING_POINT: 'tabrika.example.com',
+    });
+    assert.deepEqual(
+      typeof agentAfter === 'string' ? agentAfter : [agentAfter.agent, agentAfter.remote],
+      ['my-agent', 'tabrika.example.com'],
+      'a name with no dot after --remote is the agent',
+    );
+    for (const wrong of ['https://tabrika.example.com', 'tabrika.example.com/pair', 'tabrika.example.com:443']) {
+      assert.match(
+        String(parsePairArgs(['my-agent', '--remote', wrong, ...file], {})),
+        /is not a meeting point's address/,
+      );
+    }
+  });
+
   it('refuses --expect with --remote, and gives up cleanly when the person ends the pairing before the number', async () => {
-    const refused = parsePairArgs(['malo', '--remote', '--expect', 'Brave', '--token-file', '/tmp/never-written.json']);
+    const refused = parsePairArgs(
+      ['my-agent', '--remote', 'tabrika.example.com', '--expect', 'Brave', '--token-file', '/tmp/never-written.json'],
+      {},
+    );
     assert.equal(typeof refused, 'string');
     assert.match(String(refused), /--expect is for a pairing on this computer/);
     const meetingPoint = new MemoryMeetingPoint();
@@ -341,7 +376,14 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
       const relay = fakeRelay();
       const { tokenFile, pairing } = await pairedFile(meetingPoint, relay);
 
-      tunnel = await startTunnel(tokenFile, { meetingPoint });
+      const dialled: string[] = [];
+      tunnel = await startTunnel(tokenFile, {
+        meetingPoint: (host) => {
+          dialled.push(host);
+          return meetingPoint;
+        },
+      });
+      assert.deepEqual(dialled, [meetingPoint.host], "the tunnel dials the token file's own meeting point");
       const info = readTunnelInfo(tokenFile);
       assert.ok(info !== undefined && info.port === tunnel.port && info.pid === process.pid);
       assert.equal(statSync(tunnelInfoPath(tokenFile)).mode & 0o777, 0o600);
@@ -349,7 +391,7 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
       const host = { host: `127.0.0.1:${info.port}` };
 
       const asked = relay.seen.authorizations.length;
-      const status = await get(info.port, '/status?agent=malo', { ...host, ...auth });
+      const status = await get(info.port, '/status?agent=my-agent', { ...host, ...auth });
       assert.equal(status.status, 200);
       assert.equal((JSON.parse(status.body) as { agent: { browser: string } }).agent.browser, BROWSER);
       assert.ok(relay.seen.authorizations.length > asked, 'the request reached the relay');
@@ -358,9 +400,9 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
         'without the local token',
       );
 
-      assert.equal((await get(info.port, '/status?agent=malo', host)).status, 401, 'no token');
+      assert.equal((await get(info.port, '/status?agent=my-agent', host)).status, 401, 'no token');
       assert.equal(
-        (await get(info.port, '/status?agent=malo', { ...host, authorization: `Bearer ${randomSecret()}` })).status,
+        (await get(info.port, '/status?agent=my-agent', { ...host, authorization: `Bearer ${randomSecret()}` })).status,
         401,
         'another token',
       );
@@ -378,7 +420,7 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
         'a second tunnel on the file stops at once',
       );
       assert.equal(readTunnelInfo(tokenFile)?.token, info.token, 'the first keeps the file');
-      assert.equal((await get(info.port, '/status?agent=malo', { ...host, ...auth })).status, 200, 'and serves on');
+      assert.equal((await get(info.port, '/status?agent=my-agent', { ...host, ...auth })).status, 200, 'and serves on');
 
       const nonce = 'ab'.repeat(16);
       const proof = await get(info.port, `/proof/${nonce}?pairing=${pairing.id}`, host);
@@ -394,7 +436,7 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
       );
 
       // The CDP WebSocket: an upgrade, then bytes both ways.
-      const ws = new WebSocket(`ws://127.0.0.1:${info.port}/devtools/browser/malo`, { headers: auth });
+      const ws = new WebSocket(`ws://127.0.0.1:${info.port}/devtools/browser/my-agent`, { headers: auth });
       await new Promise((resolve, reject) => {
         ws.once('open', resolve);
         ws.once('error', reject);
@@ -417,7 +459,7 @@ describe('tabrika pair --remote and tabrika tunnel (ws#14736 part 2)', () => {
 
       // The person ends the pairing: the next request hears it.
       await pairing.end.end();
-      const gone = await get(info.port, '/status?agent=malo', { ...host, ...auth });
+      const gone = await get(info.port, '/status?agent=my-agent', { ...host, ...auth });
       assert.equal(gone.status, 410);
       assert.equal((JSON.parse(gone.body) as { error: string }).error, PAIRING_ENDED);
       assert.equal(await tunnel.closed, 'ended');

@@ -1,4 +1,4 @@
-// The agent's end of a remote pairing (ws#14736 part 2), on the agent's own computer. `tabrika pair <agent> --remote`
+// The agent's end of a remote pairing, on the agent's own computer. `tabrika pair <agent> --remote`
 // makes the pairing through the meeting point: a link for the person, the first handshake with the link's key, the
 // number both ends show, then the wait for the person to confirm it. `tabrika tunnel <token file>` then serves the
 // pairing on 127.0.0.1 to this user's programs, with a local token of its own: every request goes to the person's relay
@@ -22,12 +22,12 @@ import type { RelayStatus } from '../relay/relay.ts';
 import {
   agentConnection,
   checkNumber,
-  HttpMeetingPoint,
   linkBrowserSeat,
   linkKey,
-  MEETING_POINT,
   type MeetingPoint,
   MeetingPointError,
+  type MeetingPointSource,
+  meetingPointFrom,
   pairingKey,
   randomId,
   randomSecret,
@@ -449,7 +449,7 @@ export interface Tunnel {
 
 export interface TunnelOptions {
   /** The meeting point: by default the one the token file names. */
-  meetingPoint?: MeetingPoint;
+  meetingPoint?: MeetingPointSource;
   /** How long it stays with no open connection and no request: 10 minutes. */
   idleMs?: number;
 }
@@ -470,11 +470,8 @@ export async function startTunnel(tokenFile: string, options: TunnelOptions = {}
     throw new TunnelError(2, `tabrika: ${tokenFile} pairs with this computer's own Tabrika: it needs no tunnel`);
   }
   if (file.key === undefined) throw new TunnelError(2, NOT_PAIRED_YET);
-  // The token file's host is dialled with the agent's seat secret: only the one meeting point, whatever the file says.
-  if (options.meetingPoint === undefined && file.remote !== MEETING_POINT) {
-    throw new TunnelError(2, `tabrika: ${tokenFile} names ${file.remote}, not the meeting point ${MEETING_POINT}`);
-  }
-  const meetingPoint = options.meetingPoint ?? new HttpMeetingPoint(MEETING_POINT);
+  // The meeting point the pairing was made on: a host name (readTokenFile checks it), the person's own.
+  const meetingPoint = meetingPointFrom(options.meetingPoint, file.remote);
   const key = Buffer.from(file.key, 'base64url');
   const seat = seatSecret(key, 'agent');
   // A pair that stopped between keeping K and keeping the seat's new secret: register it now.

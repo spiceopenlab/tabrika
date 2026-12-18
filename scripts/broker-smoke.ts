@@ -1,10 +1,15 @@
-// The meeting point's smoke test, run after each deploy of broker/: `pnpm smoke-broker` (or `pnpm smoke-broker <host>`).
+// The meeting point's smoke test, run after each deploy of broker/: `pnpm smoke-broker <host>`, the address of the
+// meeting point you deployed (Tabrika names none of its own).
 // It makes one throwaway pairing on the live Worker, joins a control socket and one connection, passes bytes both ways,
 // re-registers both seats, confirms and ends it. Each step passes or says why; it prints no secret, and the room it makes
 // is gone at the end (or by itself 10 minutes later if a step fails).
 import { createHash, randomBytes } from 'node:crypto';
 
-const host = process.argv[2] ?? 'pair.spiceopenlab.com';
+const host = process.argv[2] ?? '';
+if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) {
+  console.error('usage: pnpm smoke-broker <host>, the meeting point you deployed (e.g. tabrika.example.com)');
+  process.exit(2);
+}
 const STEP_MS = 10_000;
 
 const secret = () => randomBytes(32).toString('base64url');

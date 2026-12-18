@@ -155,7 +155,7 @@ export function webOnlyRefusal(method: string, params: Record<string, unknown>):
 const LOOPBACK = /^(127(\.\d{1,3}){3}|localhost|\[::1\]|0\.0\.0\.0)$/i;
 
 /** For every agent: why the command is refused, or undefined. No agent opens an extension's page or a relay's pairing
- * link from its own commands (ws#14736). This only narrows what an agent tries: what keeps a pairing the person's is
+ * link from its own commands. This only narrows what an agent tries: what keeps a pairing the person's is
  * the extension (it shows its consent page in no agent's or debugged tab) and the trusted click it waits for. */
 export function pairingRefusal(method: string, params: Record<string, unknown>): string | undefined {
   if (method !== 'Target.createTarget' && method !== 'Page.navigate') return undefined;

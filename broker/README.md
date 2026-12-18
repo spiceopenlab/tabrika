@@ -1,7 +1,9 @@
 # The meeting point
 
-The Cloudflare Worker that remote pairings meet through, at `pair.spiceopenlab.com`. An agent that runs anywhere and a
-browser's Tabrika each connect to it, and it passes encrypted bytes between them. It never sees a key, a page or a
+The Cloudflare Worker that remote pairings meet through. Tabrika names none of its own: whoever wants an agent on
+another computer to use their browser deploys this on their own Cloudflare account, then saves its address with
+`tabrika meeting-point <host>`. An agent that runs anywhere and a browser's Tabrika each connect to it, and it passes
+encrypted bytes between them. It never sees a key, a page or a
 token. One Durable Object holds each pairing: it keeps two hashes and nothing else, its sockets sleep when idle, and it
 deletes itself when the pairing ends, at the latest 7 days and 10 minutes after it was made.
 
@@ -25,14 +27,19 @@ deletes itself when the pairing ends, at the latest 7 days and 10 minutes after 
   they differ when anyone sits in between. The skill tells the agent to work only once the person says the numbers
   match.
 
-## Deploy (a person, with Cloudflare access to the spiceopenlab.com zone)
+## Deploy your own
 
-Wrangler is Cloudflare's own command line tool. These commands run it once without installing it.
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/spiceopenlab/tabrika/tree/main/broker)
 
-1. Sign in once: `pnpm dlx wrangler@4.175.0 login`. It opens Cloudflare in your browser.
-2. From this folder: `pnpm dlx wrangler@4.175.0 deploy`. It makes the Worker `tabrika-pair`, its Durable Object
-   `PairingRoom`, and the custom domain `pair.spiceopenlab.com`, with its DNS record in the spiceopenlab.com zone. The
-   Workers Free plan covers it.
-3. From the repo's root: `pnpm smoke-broker`. Every line says `ok`, and the last says the meeting point works.
+1. Click the button, sign in to Cloudflare and click Deploy. It makes the Worker `tabrika-pair` and its Durable Object
+   `PairingRoom` on your account, at `tabrika-pair.<your account>.workers.dev`. The Workers Free plan covers it.
+2. Optional, a name of your own: in Cloudflare, open the Worker, then Settings, Domains & Routes, Add, Custom domain, and
+   type a name in a domain of that account, e.g. `tabrika.example.com`.
+3. On the computer whose browser agents will use: `tabrika meeting-point <its address>`. Tabrika checks that it answers,
+   then your browsers take remote links on that address, and only on it.
+4. Optional, a fuller check from a clone of this repo: `pnpm smoke-broker <its address>`. Every line says `ok`.
 
-To take it down: `pnpm dlx wrangler@4.175.0 delete --name tabrika-pair`. Every pairing made through it then ends.
+From a terminal instead of the button, in this folder: `pnpm dlx wrangler@4.175.0 login`, then
+`pnpm dlx wrangler@4.175.0 deploy`. To take it down: delete the Worker in Cloudflare, or
+`pnpm dlx wrangler@4.175.0 delete --name tabrika-pair`; every pairing made through it then ends, and
+`tabrika meeting-point --off` stops your browsers waiting for its links.

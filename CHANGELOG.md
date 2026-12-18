@@ -5,6 +5,22 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.9.0 (2026-12-18)
+
+- **A meeting point of your own.** Tabrika names no meeting point any more: whoever wants an agent on another computer
+  to use their browser deploys broker/ on their own Cloudflare account with the README's Deploy to Cloudflare button
+  (the Workers Free plan; `tabrika-pair.<account>.workers.dev`, or a custom domain added in Cloudflare), then runs
+  `tabrika meeting-point <host>` on the computer whose browser agents will use. It checks that the host answers before
+  saving it; the browser then takes remote links on that host only, and `tabrika meeting-point --off` turns remote
+  pairing off. A live pairing keeps the meeting point it was made on.
+- The agent names the meeting point: `tabrika pair <agent> --remote <host>` (or `--remote` with
+  `TABRIKA_MEETING_POINT` set to the host). `--remote` with no host is refused with the way to deploy one. Both
+  computers need 0.9.0 or later.
+- The project names no one: the examples use `my-agent`, and the code and tests carry no internal reference.
+- The README's pairing part says when to pair (an agent on another computer, or in a sandbox), the steps, what Allow
+  grants and how it ends; the skill gives agents the same steps.
+- `pnpm smoke-broker <host>` takes the host it checks.
+
 ## 0.8.0 (2026-12-17)
 
 - **Pairing an agent on another computer.** `tabrika pair <agent> --remote --token-file <path>` gives a link through
@@ -54,7 +70,7 @@ its signed tag and its GitHub release.
 
 ## 0.6.2 (2026-12-15)
 
-- Tabrika's logo is a window and a cursor (Gabriel's pick, 15 Dec: "Window + cursor everywhere"), in the extension's
+- Tabrika's logo is a window and a cursor, in the extension's
   icons, the README and the site; the pepper stays Pepper's. The agents' tab group is titled 🪟 to match, and a group an
   earlier version titled 🌶️ takes the new title the next time an agent opens a tab there.
 - `pnpm icons` draws each size from the SVG at its own density: sharper at 16 and 32 px.

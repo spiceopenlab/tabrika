@@ -39,6 +39,7 @@ function connect(): void {
     console.warn('tabrika: relay link closed:', chrome.runtime.lastError?.message ?? 'host exited');
     port = undefined;
     relayPort = undefined;
+    meetingPoint = undefined;
     void showPairings([]);
     void detachAll();
     setTimeout(connect, retryMs);
@@ -57,7 +58,7 @@ function connect(): void {
   );
 }
 
-/** This profile's install id, made on first use: pairings bind to it (ws#14736). Empty when storage fails, and then this
+/** This profile's install id, made on first use: pairings bind to it. Empty when storage fails, and then this
  * profile cannot accept a pairing. */
 async function installId(): Promise<string> {
   try {
@@ -130,6 +131,7 @@ async function perform(request: Request): Promise<unknown> {
       return null;
     case 'pairings':
       relayPort = request.port;
+      meetingPoint = request.meetingPoint;
       await showPairings(request.list);
       return null;
   }
@@ -706,11 +708,13 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
 
 // ---- pairing links ---------------------------------------------------------------------------------------------------
 // An agent without the relay token asks the relay for a link; the person opens it in the profile the agent may use,
-// and clicks Allow (ws#14736). The link's code stays here, never in the page: the page shows what the relay says for
+// and clicks Allow. The link's code stays here, never in the page: the page shows what the relay says for
 // its tab and sends back only the person's click.
 
 /** The relay's port, which its pairing links name; undefined until the relay says it. */
 let relayPort: number | undefined;
+/** The meeting point the person saved, whose remote links the extension takes; none until the relay names one. */
+let meetingPoint: string | undefined;
 
 /** The consent page's address. */
 const PAIR_PAGE = chrome.runtime.getURL('page/pair.html');
@@ -735,6 +739,7 @@ async function pairLinkOpened(tabId: number, url: string): Promise<void> {
   const link = pairingLinkIn({
     url,
     port: relayPort,
+    meetingPoint,
     agentTab: await isAgentsOwn(tabId),
     attached: await isDebugged(tabId),
   });

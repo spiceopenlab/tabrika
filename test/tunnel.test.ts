@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 import { describe, it } from 'node:test';
 import type { TLSSocket } from 'node:tls';
-import {
-  MEETING_POINT as EXTENSION_MEETING_POINT,
-  pairingLinkIn,
-  remoteFragment,
-  remoteLinkText,
-} from '../extension/src/pairing.ts';
+import { pairingLinkIn, remoteFragment, remoteLinkText } from '../extension/src/pairing.ts';
+import { meetingPointPath } from '../src/relay/config.ts';
 import { Relay } from '../src/relay/relay.ts';
 import {
   agentConnection,
@@ -20,7 +16,6 @@ import {
   checkNumber,
   linkBrowserSeat,
   linkKey,
-  MEETING_POINT,
   type MeetingPoint,
   MeetingPointError,
   pairingKey,
@@ -32,7 +27,7 @@ import {
   tlsServer,
 } from '../src/relay/remote.ts';
 import { VERSION } from '../src/version/version.ts';
-import { until as eventually, FakeExtension, startRelay } from './helpers.ts';
+import { AUTH, until as eventually, FakeExtension, startRelay } from './helpers.ts';
 import { MemoryMeetingPoint, tlsRecordsOnly } from './meeting-point.ts';
 
 const HOUR = 3_600_000;
@@ -48,7 +43,7 @@ async function until(check: () => boolean, what: string, ms = 5000): Promise<voi
 }
 
 /** A pairing as the agent makes it: the room, and both ends' secrets. */
-async function newPairing(meetingPoint: MemoryMeetingPoint, agent = 'malo') {
+async function newPairing(meetingPoint: MemoryMeetingPoint, agent = 'my-agent') {
   const id = randomId();
   const code = randomSecret();
   const agentSeat = randomSecret();
@@ -123,7 +118,7 @@ function readBytes(socket: TLSSocket, size: number): Promise<Buffer> {
   });
 }
 
-describe('the remote tunnel (ws#14736 part 2)', () => {
+describe('the remote tunnel', () => {
   it('pairs with the link, then connects with K: bytes pass, the room sees only TLS records, both ends show one number', async () => {
     const meetingPoint = new MemoryMeetingPoint();
     const pairing = await newPairing(meetingPoint);
@@ -136,7 +131,7 @@ describe('the remote tunnel (ws#14736 part 2)', () => {
       pairing.id,
       pairing.agentSeat,
       'link',
-      linkKey(pairing.code, 'malo', FOR_MS),
+      linkKey(pairing.code, 'my-agent', FOR_MS),
     );
     const agentNumber = checkNumber(first);
     const key = pairingKey(first);
@@ -169,7 +164,7 @@ describe('the remote tunnel (ws#14736 part 2)', () => {
     }
 
     await assert.rejects(
-      agentConnection(meetingPoint, pairing.id, pairing.agentSeat, 'link', linkKey(pairing.code, 'malo', FOR_MS)),
+      agentConnection(meetingPoint, pairing.id, pairing.agentSeat, 'link', linkKey(pairing.code, 'my-agent', FOR_MS)),
       (error: unknown) => error instanceof MeetingPointError && error.status === 403,
       "the link's secrets open nothing once both seats re-registered",
     );
@@ -193,7 +188,13 @@ describe('the remote tunnel (ws#14736 part 2)', () => {
       'another name in the link: another key',
     );
     await assert.rejects(
-      agentConnection(meetingPoint, pairing.id, pairing.agentSeat, 'link', linkKey(pairing.code, 'malo', 2 * FOR_MS)),
+      agentConnection(
+        meetingPoint,
+        pairing.id,
+        pairing.agentSeat,
+        'link',
+        linkKey(pairing.code, 'my-agent', 2 * FOR_MS),
+      ),
       handshakeFailed,
       'another length in the link: another key',
     );
@@ -204,12 +205,12 @@ describe('the remote tunnel (ws#14736 part 2)', () => {
       pairing.id,
       pairing.agentSeat,
       'link',
-      linkKey(pairing.code, 'malo', FOR_MS),
+      linkKey(pairing.code, 'my-agent', FOR_MS),
     );
     first.destroy();
     await until(() => seen.number !== undefined, 'the first handshake');
     await assert.rejects(
-      agentConnection(meetingPoint, pairing.id, pairing.agentSeat, 'link', linkKey(pairing.code, 'malo', FOR_MS)),
+      agentConnection(meetingPoint, pairing.id, pairing.agentSeat, 'link', linkKey(pairing.code, 'my-agent', FOR_MS)),
       handshakeFailed,
       "the link's key works once",
     );
@@ -225,7 +226,7 @@ describe('the remote tunnel (ws#14736 part 2)', () => {
 
   it('shows two different numbers when an end sits in the middle', async () => {
     const code = randomSecret();
-    const key = linkKey(code, 'malo', FOR_MS);
+    const key = linkKey(code, 'my-agent', FOR_MS);
     const [agentSide, middleFromAgent] = streamPair();
     const [middleToRelay, relaySide] = streamPair();
     const [agent, middleServer, middleClient, relay] = await Promise.all([
@@ -259,7 +260,7 @@ describe('the remote tunnel (ws#14736 part 2)', () => {
       pairing.id,
       pairing.agentSeat,
       'link',
-      linkKey(pairing.code, 'malo', FOR_MS),
+      linkKey(pairing.code, 'my-agent', FOR_MS),
     );
     const key = pairingKey(first);
     first.destroy();
@@ -308,6 +309,7 @@ const INSTALL = 'I'.repeat(22);
 describe("the relay's end of a remote pairing", () => {
   /** A relay, its browser, and an agent that made a room and sent the link: up to the number on the page. */
   async function toTheCheck(meetingPoint: MemoryMeetingPoint, relay: Awaited<ReturnType<typeof startRelay>>) {
+    writeFileSync(meetingPointPath(relay.config.home), `${meetingPoint.host}\n`); // `tabrika meeting-point`
     const extension = await FakeExtension.connect(
       relay.config.socketPath,
       'Google Chrome',
@@ -317,7 +319,8 @@ describe("the relay's end of a remote pairing", () => {
       INSTALL,
     );
     extensions.push(extension);
-    await eventually(() => extension.sent('pairings')[0], 'the relay taking the browser');
+    const told = await eventually(() => extension.sent('pairings')[0], 'the relay taking the browser');
+    assert.equal(told.meetingPoint, meetingPoint.host, 'the browser hears the saved meeting point');
     const id = randomId();
     const code = randomSecret();
     const agentSeat = randomSecret();
@@ -328,19 +331,26 @@ describe("the relay's end of a remote pairing", () => {
         `the ${state} page`,
         3000,
       );
-    extension.send({ event: 'pairOpened', tabId: 7, id, code, remote: { agent: 'malo', forMs: FOR_MS } });
+    extension.send({
+      event: 'pairOpened',
+      tabId: 7,
+      id,
+      code,
+      remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+    });
     const asked = await prompt('ask');
-    assert.equal(asked.agent, 'malo');
+    assert.equal(asked.agent, 'my-agent');
     assert.equal(asked.host, 'meeting.test', 'the page names the meeting point');
     await assert.rejects(
-      agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'malo', FOR_MS)),
+      agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS)),
       (error: unknown) => error instanceof Error && (error as { status?: number }).status === 503,
       'before Allow the relay is not at the meeting point',
     );
     extension.send({ event: 'pairAnswer', id, code, allow: true });
     await prompt('connecting');
     const first = await eventually(
-      () => agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'malo', FOR_MS)).catch(() => undefined),
+      () =>
+        agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS)).catch(() => undefined),
       'the first handshake',
       3000,
     );
@@ -360,6 +370,53 @@ describe("the relay's end of a remote pairing", () => {
     return { extension, id, code, key, seat, prompt, connect };
   }
 
+  /** What `tabrika meeting-point` does after saving: asks the relay to tell every browser. */
+  async function setMeetingPoint(relay: Awaited<ReturnType<typeof startRelay>>) {
+    const response = await fetch(`http://127.0.0.1:${relay.config.port}/meeting-point`, {
+      method: 'POST',
+      headers: AUTH,
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()) as { meetingPoint: string | null };
+  }
+
+  it('takes links on the saved meeting point only, and tells each browser when it changes', () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await FakeExtension.connect(
+        relay.config.socketPath,
+        'Google Chrome',
+        VERSION,
+        'someone@example.com',
+        undefined,
+        INSTALL,
+      );
+      extensions.push(extension);
+      const first = await eventually(() => extension.sent('pairings')[0], 'the relay taking the browser');
+      assert.equal(first.meetingPoint, undefined, 'none saved: no remote link is taken');
+      const unsaved = await fetch(`http://127.0.0.1:${relay.config.port}/meeting-point`, { method: 'POST' });
+      assert.equal(unsaved.status, 404, 'without the relay token the route is not there');
+      writeFileSync(meetingPointPath(relay.config.home), `${meetingPoint.host}\n`);
+      assert.equal((await setMeetingPoint(relay)).meetingPoint, meetingPoint.host);
+      await eventually(() => extension.sent('pairings').at(-1)?.meetingPoint === meetingPoint.host, 'the new address');
+      const id = randomId();
+      const code = randomSecret();
+      extension.send({
+        event: 'pairOpened',
+        tabId: 8,
+        id,
+        code,
+        remote: { agent: 'my-agent', forMs: FOR_MS, host: 'elsewhere.example.com' },
+      });
+      await eventually(
+        () => extension.sent('pairPrompt').find((request) => request.id === id && request.state === 'unknown'),
+        'a link on another meeting point shown as unknown',
+        3000,
+      );
+      rmSync(meetingPointPath(relay.config.home));
+      assert.equal((await setMeetingPoint(relay)).meetingPoint, null);
+      await eventually(() => extension.sent('pairings').at(-1)?.meetingPoint === undefined, 'no address any more');
+    }));
+
   const extensions: FakeExtension[] = [];
   /** Runs a test with a relay and a meeting point, and stops them whatever happens. */
   async function withRelay(
@@ -378,16 +435,21 @@ describe("the relay's end of a remote pairing", () => {
   it('serves nothing until the person confirmed the number, then serves that pairing alone', () =>
     withRelay(async (meetingPoint, relay) => {
       const { extension, id, code, key, seat, prompt, connect } = await toTheCheck(meetingPoint, relay);
-      const before = await getOver(await connect(), '/status?agent=malo');
+      const before = await getOver(await connect(), '/status?agent=my-agent');
       assert.equal(before.status, 403);
       assert.equal(before.body.unconfirmed, true, 'not confirmed: refused');
       extension.send({ event: 'pairConfirm', id, code, same: true });
       await prompt('allowed');
-      const after = await getOver(await connect(), '/status?agent=malo');
+      const after = await getOver(await connect(), '/status?agent=my-agent');
       assert.equal(after.status, 200, 'confirmed: served');
       assert.equal((await getOver(await connect(), '/status?agent=other')).status, 403, 'its own agent only');
       assert.equal((await getOver(await connect(), '/pairings')).status, 403, 'no pairing list through the tunnel');
       assert.equal((await getOver(await connect(), `/pair/${id}/state`)).status, 404, 'no pairing routes');
+      assert.equal((await getOver(await connect(), '/meeting-point')).status, 403, 'no setting through the tunnel');
+      // the person saves another meeting point: this pairing keeps the one it was made on
+      writeFileSync(meetingPointPath(relay.config.home), 'other.example.com\n');
+      assert.equal((await setMeetingPoint(relay)).meetingPoint, 'other.example.com');
+      assert.equal((await getOver(await connect(), '/status?agent=my-agent')).status, 200, 'still served');
       const kept = JSON.parse(readFileSync(join(relay.config.home, 'pairings.json'), 'utf8')) as {
         pairings: { id: string; remote?: { key?: string; seat: string } }[];
       };
@@ -420,7 +482,14 @@ describe("the relay's end of a remote pairing", () => {
       await prompt('allowed');
       for (const each of extensions.splice(0)) each.close();
       await first.relay.close();
-      second = new Relay(first.config, { quietMs: 0, meetingPoint });
+      // the person saves another meeting point meanwhile: the pairing still meets at the host it was made on
+      writeFileSync(meetingPointPath(first.config.home), 'other.example.com\n');
+      const asked: string[] = [];
+      const at = (host: string) => {
+        asked.push(host);
+        return meetingPoint;
+      };
+      second = new Relay(first.config, { quietMs: 0, meetingPoint: at });
       await second.listen();
       const again = await FakeExtension.connect(
         first.config.socketPath,
@@ -432,7 +501,12 @@ describe("the relay's end of a remote pairing", () => {
       );
       extensions.push(again);
       await eventually(() => again.sent('pairings')[0]?.list.length === 1, 'its End item again');
-      assert.equal((await getOver(await connect(), '/status?agent=malo')).status, 200, 'served, from K kept on disk');
+      assert.equal(
+        (await getOver(await connect(), '/status?agent=my-agent')).status,
+        200,
+        'served, from K kept on disk',
+      );
+      assert.deepEqual([...new Set(asked)], [meetingPoint.host], "only at the pairing's own host");
     } finally {
       for (const each of extensions.splice(0)) each.close();
       await second?.close();
@@ -462,22 +536,29 @@ describe("the relay's end of a remote pairing", () => {
 });
 
 describe('remote links', () => {
-  it('carry the agent and the length in the fragment, on the one meeting point', () => {
-    assert.equal(EXTENSION_MEETING_POINT, MEETING_POINT, 'the relay and the extension name one meeting point');
-    const link = { id: randomId(), code: randomSecret(), agent: 'malo', forMs: FOR_MS };
-    const url = remoteLinkText(link);
-    assert.ok(url.startsWith(`https://${MEETING_POINT}/pair/${link.id}#`));
-    const check = { url, port: 9340, agentTab: false, attached: false };
+  it("carry the agent and the length in the fragment, and are taken on the person's own meeting point only", () => {
+    const host = 'tabrika.example.com';
+    const link = { id: randomId(), code: randomSecret(), agent: 'my-agent', forMs: FOR_MS };
+    const url = remoteLinkText(link, host);
+    assert.ok(url.startsWith(`https://${host}/pair/${link.id}#`));
+    const check = { url, port: 9340, agentTab: false, attached: false, meetingPoint: host };
     assert.deepEqual(pairingLinkIn(check), {
       id: link.id,
       code: link.code,
-      remote: { agent: 'malo', forMs: FOR_MS },
+      remote: { agent: 'my-agent', forMs: FOR_MS, host },
     });
+    assert.deepEqual(pairingLinkIn({ ...check, url: url.replace(host, 'Tabrika.Example.com') })?.remote?.host, host);
     assert.equal(pairingLinkIn({ ...check, agentTab: true }), undefined, "never in an agent's tab");
     assert.equal(pairingLinkIn({ ...check, attached: true }), undefined, 'never in a debugged tab');
-    assert.equal(pairingLinkIn({ ...check, url: url.replace(MEETING_POINT, 'pair.example.com') }), undefined);
-    assert.equal(remoteFragment(`${link.code}.malo.30`), undefined, 'shorter than a minute');
-    assert.equal(remoteFragment(`${link.code}.malo.${8 * 86_400}`), undefined, 'longer than 7 days');
+    assert.equal(pairingLinkIn({ ...check, url: url.replace(host, 'pair.example.com') }), undefined, 'another host');
+    assert.equal(pairingLinkIn({ ...check, meetingPoint: undefined }), undefined, 'no meeting point saved');
+    assert.equal(
+      pairingLinkIn({ ...check, url: url.replace(host, `${host}.evil.example`) }),
+      undefined,
+      'a host that only starts with it',
+    );
+    assert.equal(remoteFragment(`${link.code}.my-agent.30`), undefined, 'shorter than a minute');
+    assert.equal(remoteFragment(`${link.code}.my-agent.${8 * 86_400}`), undefined, 'longer than 7 days');
     assert.equal(remoteFragment(`${link.code}.ma lo.3600`), undefined, 'not an agent name');
   });
 });

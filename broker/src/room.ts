@@ -1,4 +1,4 @@
-// The meeting point's room: one per remote pairing (ws#14736 part 2). It passes bytes between the two sockets of one
+// The meeting point's room: one per remote pairing. It passes bytes between the two sockets of one
 // connection, the agent's and the browser relay's, and nothing else; it never sees a key, only TLS records. A seat
 // proves itself with a secret whose SHA-256 the room keeps. The room holds no socket in memory: the platform keeps each
 // socket and its role across hibernation (RoomStore.sockets), so an idle pairing costs nothing. No Workers import here,

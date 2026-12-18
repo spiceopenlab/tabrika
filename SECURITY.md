@@ -19,8 +19,10 @@ public issue for it.
 - **A paired agent gets one profile, by your click.** An agent paired by a link holds no relay token: its token works
   only for its agent name, in the profile where you clicked Allow on the extension's own page, on its own tabs and on
   the web only (no `file:` page, so it cannot read this Mac's token through the browser), until it lapses or you end it, and the Mac shows a notification at every Allow and every end.
-- **A remote pairing is end to end.** An agent on another computer reaches the relay through the meeting point
-  (`pair.spiceopenlab.com`, broker/), which passes TLS records it cannot read: TLS 1.2 with a pre-shared key, the
+- **A remote pairing is end to end.** An agent on another computer reaches the relay through a meeting point
+  (broker/), which passes TLS records it cannot read. Tabrika names none of its own: you deploy yours on your own
+  Cloudflare account and save its address (`tabrika meeting-point`), and your browsers take remote links on that
+  address only. Inside it: TLS 1.2 with a pre-shared key, the
   link's code for the first connection and then a key K both ends derive from it. Both ends show a number derived from
   that first handshake; the relay serves the agent nothing until you confirm the numbers match, and different numbers
   end the pairing. The link's name and length are bound into the first key, so an edited link never pairs.

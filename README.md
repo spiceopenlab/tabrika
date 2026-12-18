@@ -13,7 +13,8 @@ Chrome, Brave or Edge instead of a fresh browser, and keeps their work out of yo
   Drag a tab out of the group and it is yours again: no agent sees it.
 - **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
   Chrome gives a hidden tab. The page believes it has focus; your own tabs are never touched.
-- **No prompt per run:** you load the extension once. Agents never need you to click Allow.
+- **No prompt per run:** you load the extension once. Agents on your Mac never need you to click Allow; an agent
+  elsewhere asks once, by a link you allow (Pairing, below).
 - **Many agents at once:** each agent has its own tabs and its own session.
 
 ## How it works
@@ -180,39 +181,74 @@ the browser to the front for a second or two (see the known limits below).
 - **Pace:** fast or polite (above). Every agent leaves a site alone when it answers "too many requests" (429, or 503 with
   Retry-After), for the time it gives or 30 s doubling; a load in that time fails with how long is left.
 
-### Pairing an agent by a link
+### Pairing: one browser profile for one agent, on your click
 
-An agent that cannot read `~/.tabrika` (one in a sandbox) can still get one browser profile, by your click:
+Agents on your own Mac need no pairing: they use Tabrika as above. Pair an agent when it should not get that much:
+
+- **an agent on another computer** (a server, a cloud machine, a colleague's laptop), or
+- **an agent on this Mac in a sandbox**, which cannot read `~/.tabrika`.
+
+It works like adding a device to a VPN by a link:
+
+1. The agent runs `tabrika pair <its name> …` and sends you the link it prints.
+2. You open the link in the browser profile the agent may use. Tabrika's own page says which agent asks, for how long,
+   and what Allow grants. Nothing happens until you click **Allow**; **Refuse**, or closing the tab, gives it nothing.
+3. From another computer only: your page and the agent each show a 6-digit number. Click **Same number** only if the
+   agent shows the same one. Different numbers mean something sits between you, and nothing is shared.
+4. The agent works in that profile, in its own background tabs, until the time runs out or you end it.
+
+What a pairing gives the agent:
+
+- **One profile, on the web, in its own tabs.** It can do in that profile what you can, on every site you are signed in
+  to, and what it does shows as yours. It never sees your tabs, a `file:` page or a file of your Mac.
+- **For a set time.** 8 hours by default; the agent can ask for another length with `--for` (from 1 minute to 7 days).
+- **Seen and ended by you.** The Mac shows a notification at every Allow and every end. End it from the Tabrika icon's
+  menu (right click, End), with `tabrika unpair <name>`, or with `tabrika uninstall`; its tabs close when it ends.
+  `tabrika pairings` lists them.
+
+The link works once, for 10 minutes, and only in a tab of yours (never in an agent's).
+
+#### An agent on this Mac
 
 ```sh
-tabrika pair malo --token-file ~/malo/tabrika.json   # prints a link that works once, for 10 minutes
-TABRIKA_TOKEN_FILE=~/malo/tabrika.json tabrika open https://example.com
+tabrika pair my-agent --token-file ~/my-agent/tabrika.json   # prints http://127.0.0.1:<port>/pair/...
+TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://example.com
 ```
 
-Open the link in the profile the agent may use. Tabrika's own page says which agent asks, until when, and what Allow
-grants: the agent can then do in that profile what you can, on every site you are signed in to, and what it does shows
-as yours. Nothing happens until you click Allow; Refuse, or closing the tab, gives it nothing. The agent works in that
-profile alone, on the web only (no `file:` page, no file of the Mac in a form), in its own background tabs, never yours; the Mac shows a notification at every Allow and every end. A
-pairing lasts 8 hours (`--for 2h`, up to 7 days) and ends sooner from the Tabrika icon's menu (right click, End),
-with `tabrika unpair malo`, or with `tabrika uninstall`; its tabs close when it ends. `tabrika pairings` lists them.
-`--expect <browser>` ends a pairing at once when it is allowed in another browser than the one named.
+`--expect <browser>` ends the pairing at once when it is allowed in another browser than the one named.
 
-### Pairing an agent on another computer
+#### An agent on another computer
 
-An agent that runs elsewhere (a server, another Mac) pairs the same way, through a meeting point on the internet,
-`pair.spiceopenlab.com` (broker/), which passes encrypted bytes between the two ends and nothing else. Both computers
-need Tabrika 0.8.0 or later:
+Both computers need Tabrika 0.9.0 or later. The two ends meet through a **meeting point**, a small service on the
+internet that passes encrypted bytes between them and cannot read them. Tabrika has no meeting point of its own: you
+deploy yours once (below), and tell the agent its address. On the agent's computer:
 
 ```sh
-tabrika pair malo --remote --token-file ~/malo/tabrika.json   # prints https://pair.spiceopenlab.com/pair/...
-TABRIKA_TOKEN_FILE=~/malo/tabrika.json tabrika open https://example.com
+tabrika pair my-agent --remote tabrika.example.com --token-file ~/my-agent/tabrika.json   # prints https://tabrika.example.com/pair/...
+TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://example.com
 ```
 
-Send the link in a private message. Open it in the profile the agent may use: the page names the agent, how long, and
-the meeting point. After Allow, the page and the agent each show a 6-digit number. Click **Same number** only if the
-agent shows the same one: the numbers differ when something sits between you, and then nothing is shared. From then on
-it works like a local pairing (one profile, the web only, its own tabs, until it ends or you end it). On the agent's
-computer, `tabrika tunnel` runs by itself while the agent works and needs nothing but the token file.
+`TABRIKA_MEETING_POINT=tabrika.example.com` gives `--remote` its address when none follows it. Send the link in a
+private message, never a shared channel: someone who reads it first could answer it in your place, and the number check
+is what catches that. On the agent's computer, `tabrika tunnel` runs by itself while the agent works and needs nothing
+but the token file.
+
+#### A meeting point of your own
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/spiceopenlab/tabrika/tree/main/broker)
+
+1. Click the button, sign in to Cloudflare and click **Deploy**. The meeting point (broker/) runs on your own account,
+   on the Workers Free plan, at `tabrika-pair.<your account>.workers.dev`.
+2. Optional: give it a name of yours. In Cloudflare, open the Worker, then Settings, Domains & Routes, Add, Custom
+   domain, and type a name in one of your domains, such as `tabrika.example.com`.
+3. On the Mac whose browser the agents will use:
+
+   ```sh
+   tabrika meeting-point tabrika.example.com   # checks that it answers, then saves it
+   ```
+
+Your browsers then take remote links on that address only. `tabrika meeting-point` shows it, and
+`tabrika meeting-point --off` turns remote pairing off. broker/README.md has the terminal way and the details.
 
 ### When the connection drops
 

@@ -36,7 +36,7 @@ function store(file = join(folder, 'pairings.json')) {
 describe('the pairing store', () => {
   it('answers a link once: the first answer wins and later ones show used', () => {
     const { pairings } = store();
-    const { pairing, code, claim } = pairings.ask('malo');
+    const { pairing, code, claim } = pairings.ask('my-agent');
     assert.equal(pairings.prompt(pairing.id, code).state, 'ask');
     assert.equal(pairings.prompt(pairing.id, 'x'.repeat(43)).state, 'unknown');
     assert.equal(pairings.answer(pairing.id, code, true, INSTALL, 'Chrome').state, 'allowed');
@@ -48,7 +48,7 @@ describe('the pairing store', () => {
 
   it('gives the token to the claim alone, until its ack', () => {
     const { pairings } = store();
-    const { pairing, code, claim } = pairings.ask('malo');
+    const { pairing, code, claim } = pairings.ask('my-agent');
     assert.equal(pairings.claimView(pairing.id, claim)?.token, undefined, 'no token before Allow');
     pairings.answer(pairing.id, code, true, INSTALL, 'Chrome');
     assert.equal(pairings.claimView(pairing.id, 'y'.repeat(43)), undefined);
@@ -63,7 +63,7 @@ describe('the pairing store', () => {
 
   it('expires a link nobody answered in 10 minutes, without a token', () => {
     const { pairings, clock } = store();
-    const { pairing, code, claim } = pairings.ask('malo');
+    const { pairing, code, claim } = pairings.ask('my-agent');
     clock.now += CODE_MS;
     assert.deepEqual(
       pairings.sweep().map(({ id }) => id),
@@ -77,7 +77,7 @@ describe('the pairing store', () => {
 
   it('ends an allowed pairing whose asker never took its token, 10 minutes after Allow', () => {
     const { pairings, clock } = store();
-    const { pairing, code, claim } = pairings.ask('malo');
+    const { pairing, code, claim } = pairings.ask('my-agent');
     pairings.answer(pairing.id, code, true, INSTALL, 'Chrome');
     const token = pairings.claimView(pairing.id, claim)?.token ?? '';
     clock.now += CLAIM_MS;
@@ -88,7 +88,7 @@ describe('the pairing store', () => {
 
   it('lapses a pairing at its time, and refuses lengths past 7 days', () => {
     const { pairings, clock } = store();
-    const { pairing, code, claim } = pairings.ask('malo', 2 * HOUR);
+    const { pairing, code, claim } = pairings.ask('my-agent', 2 * HOUR);
     pairings.answer(pairing.id, code, true, INSTALL, 'Chrome');
     const token = pairings.claimView(pairing.id, claim)?.token ?? '';
     pairings.ack(pairing.id, claim);
@@ -109,7 +109,7 @@ describe('the pairing store', () => {
       () => clock.now,
       (pairing) => ended.push(pairing),
     );
-    const { pairing, code, claim } = pairings.ask('malo', HOUR);
+    const { pairing, code, claim } = pairings.ask('my-agent', HOUR);
     pairings.answer(pairing.id, code, true, INSTALL, 'Chrome');
     const token = pairings.claimView(pairing.id, claim)?.token ?? '';
     pairings.ack(pairing.id, claim);
@@ -125,15 +125,15 @@ describe('the pairing store', () => {
 
   it('holds one pairing per name and at most 5 waiting', () => {
     const { pairings } = store();
-    pairings.ask('malo');
-    assert.throws(() => pairings.ask('malo'), { status: 409 });
+    pairings.ask('my-agent');
+    assert.throws(() => pairings.ask('my-agent'), { status: 409 });
     for (let at = 1; at < MAX_WAITING; at++) pairings.ask(`agent${at}`);
     assert.throws(() => pairings.ask('one-more'), { status: 409 });
   });
 
   it('keeps pairings across a restart with their times, and no code, claim or token in clear', () => {
     const { pairings, file } = store();
-    const { pairing, code, claim } = pairings.ask('malo');
+    const { pairing, code, claim } = pairings.ask('my-agent');
     pairings.answer(pairing.id, code, true, INSTALL, 'Chrome');
     const token = pairings.claimView(pairing.id, claim)?.token ?? '';
     pairings.ack(pairing.id, claim);
@@ -148,7 +148,7 @@ describe('the pairing store', () => {
 
   it('ends at a restart an allowed pairing whose token was never taken: it lived in memory only', () => {
     const { pairings, file } = store();
-    const { pairing, code, claim } = pairings.ask('malo');
+    const { pairing, code, claim } = pairings.ask('my-agent');
     pairings.answer(pairing.id, code, true, INSTALL, 'Chrome');
     const token = pairings.claimView(pairing.id, claim)?.token ?? '';
     const again = new Pairings(file);
@@ -158,7 +158,7 @@ describe('the pairing store', () => {
 
   it('ends a pairing allowed in another browser than the asker expected', () => {
     const { pairings } = store();
-    const { pairing, code, claim } = pairings.ask('malo', undefined, 'edge');
+    const { pairing, code, claim } = pairings.ask('my-agent', undefined, 'edge');
     assert.equal(pairings.answer(pairing.id, code, true, INSTALL, 'Google Chrome (someone)').state, 'refused');
     const view = pairings.claimView(pairing.id, claim);
     assert.equal(view?.state, 'ended');
@@ -198,7 +198,7 @@ describe("the extension's link check and menu", () => {
     const friday = new Date(2026, 11, 18, 8, 0).toISOString();
     const items = endItems(
       [
-        { id: 'F'.repeat(22), agent: 'malo', until: friday },
+        { id: 'F'.repeat(22), agent: 'my-agent', until: friday },
         { id: 'T'.repeat(22), agent: 'helper', until: today },
       ],
       now,
@@ -207,7 +207,7 @@ describe("the extension's link check and menu", () => {
       items.map(({ title }) => title),
       [
         `End helper's access and close its tabs (until ${whenText(today, now)})`,
-        `End malo's access and close its tabs (until ${whenText(friday, now)})`,
+        `End my-agent's access and close its tabs (until ${whenText(friday, now)})`,
       ],
     );
     assert.equal(whenText(today, now), '18:30');
@@ -237,15 +237,15 @@ describe("the extension's link check and menu", () => {
 
 describe('tabrika pair', () => {
   it('reads its options', () => {
-    assert.deepEqual(parsePairArgs(['malo', '--token-file', '/x/t.json', '--for', '2h', '--expect', 'chrome']), {
-      agent: 'malo',
+    assert.deepEqual(parsePairArgs(['my-agent', '--token-file', '/x/t.json', '--for', '2h', '--expect', 'chrome']), {
+      agent: 'my-agent',
       tokenFile: '/x/t.json',
       forMs: 2 * HOUR,
       expect: 'chrome',
     });
-    assert.match(String(parsePairArgs(['malo'])), /--token-file/);
+    assert.match(String(parsePairArgs(['my-agent'])), /--token-file/);
     assert.match(String(parsePairArgs(['bad name', '--token-file', 'x'])), /name the agent/);
-    assert.match(String(parsePairArgs(['malo', '--token-file', 'x', '--for', 'soon'])), /duration/);
+    assert.match(String(parsePairArgs(['my-agent', '--token-file', 'x', '--for', 'soon'])), /duration/);
   });
 
   it('refuses a token file others can read', () => {
@@ -255,7 +255,7 @@ describe('tabrika pair', () => {
       relay: 'http://127.0.0.1:9340',
       pairing: 'I'.repeat(22),
       token: 't'.repeat(43),
-      agent: 'malo',
+      agent: 'my-agent',
     };
     writeFileSync(loose, JSON.stringify(file), { mode: 0o644 });
     assert.throws(() => readTokenFile(loose), /readable by others/);
@@ -275,12 +275,12 @@ describe('tabrika pair', () => {
       asked++;
       return new Response('{}', { status: 500 });
     });
-    assert.equal(await pair({ agent: 'malo', tokenFile: link }, 9340, io), 2);
+    assert.equal(await pair({ agent: 'my-agent', tokenFile: link }, 9340, io), 2);
     assert.equal(asked, 0);
   });
 
   it('writes the token file once allowed, mode 600, then acks', async () => {
-    const tokenFile = join(folder, 'malo.json');
+    const tokenFile = join(folder, 'my-agent.json');
     const token = 't'.repeat(43);
     const id = 'I'.repeat(22);
     const reads = [{ state: 'waiting' }, { state: 'allowed', browser: 'Chrome', until: 'later', token }];
@@ -301,7 +301,7 @@ describe('tabrika pair', () => {
       if (String(url).endsWith('/ack')) return Response.json({ acked: true });
       return Response.json(reads.shift());
     });
-    assert.equal(await pair({ agent: 'malo', tokenFile }, 9340, io), 0);
+    assert.equal(await pair({ agent: 'my-agent', tokenFile }, 9340, io), 0);
     assert.deepEqual(calls, ['POST /pair', `GET /pair/${id}/state`, `GET /pair/${id}/state`, `POST /pair/${id}/ack`]);
     assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
     assert.deepEqual(readTokenFile(tokenFile), {
@@ -309,7 +309,7 @@ describe('tabrika pair', () => {
       relay: 'http://127.0.0.1:9340',
       pairing: id,
       token,
-      agent: 'malo',
+      agent: 'my-agent',
       port: 9340,
     });
     assert.ok(!io.lines.join('\n').includes(token), 'the token is never printed');
@@ -329,7 +329,7 @@ describe('tabrika pair', () => {
             )
           : Response.json(answer),
       );
-      assert.equal(await pair({ agent: 'malo', tokenFile: join(folder, `${answer.state}.json`) }, 9340, io), 3);
+      assert.equal(await pair({ agent: 'my-agent', tokenFile: join(folder, `${answer.state}.json`) }, 9340, io), 3);
       assert.match(io.errors.join('\n'), words);
     }
   });
@@ -345,7 +345,7 @@ describe('a paired agent whose pairing ended', () => {
         relay: `http://127.0.0.1:${relay.config.port}`,
         pairing: 'E'.repeat(22),
         token: 't'.repeat(43),
-        agent: 'malo',
+        agent: 'my-agent',
       };
       writeFileSync(tokenFile, JSON.stringify(file), { mode: 0o600 });
       const cli = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts');

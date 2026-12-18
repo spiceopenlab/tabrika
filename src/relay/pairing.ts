@@ -1,5 +1,5 @@
 // Pairings: an agent that holds no relay token works in one browser profile, the one where the person opened its link
-// and clicked Allow, until a set time or until the person ends it (ws#14736). The relay keeps them here and on disk,
+// and clicked Allow, until a set time or until the person ends it. The relay keeps them here and on disk,
 // with every secret as a hash: the link's code, the claim the asking program reads its token with, and the token.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
