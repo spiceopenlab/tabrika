@@ -5,6 +5,14 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.10.1 (2026-12-18)
+
+- **An AI agent knows exactly how to install Tabrika.** `npx --yes tabrika@latest guide` prints the steps for the
+  computer it runs on, with its own folders: the tools to check (and to ask the person before installing), the install
+  line that never stops on a question, to start it in the background as it waits for the person's clicks, the clicks to
+  tell the person (never to make for them), and how to check, also from a shell whose PATH is older than the install.
+  `npx tabrika` with no command says the same. The npm page, the README and the skill give the same steps.
+
 ## 0.10.0 (2026-12-18)
 
 - **Tabrika on Windows.** Windows 10 (1809 or later) and 11, x64, with Chrome, Edge or Brave: the same install line

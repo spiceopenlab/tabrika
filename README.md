@@ -79,9 +79,13 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac, following https://github.com/spiceopenlab/tabrika#install-macos . Install what is
-> missing with Homebrew, run the install line, tell me the clicks to make in the browser and wait for them, add
-> `~/.local/bin` to my PATH if the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
+> Install Tabrika on this Mac: run `npx --yes tabrika@latest guide` and follow what it prints. Ask me before you install
+> anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
+> the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
+
+`npx --yes tabrika@latest guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+(the npm page says the same). The install waits up to 10 minutes for your clicks, so the agent starts it in the
+background or with a longer timeout.
 
 With `npx`, the first install takes the release keys from the npm package and runs nothing it downloaded until that
 download is a release signed with one of them; with git, the first install trusts GitHub's `main`, which holds signed
@@ -170,6 +174,18 @@ needs a second pair of quotes: `tabrika open '"https://example.com/?a=1&b=2"'`. 
 **5. Check.** `tabrika status` lists the connected browsers. `pnpm smoke chrome` in `%LOCALAPPDATA%\Tabrika\app` drives
 a small page in a background tab. On Windows it skips its read of the front window and says so, so watch your screen
 while it runs.
+
+**Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
+steps 1, 2, 4 and 5, and tells you the clicks of step 3:
+
+> Install Tabrika on this PC: run `npx --yes tabrika@latest guide` and follow what it prints. Ask me before you install
+> Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
+> the clicks to make in the browser and wait for them, then run `tabrika status`.
+
+The guide gives the agent this PC's own folders: the extension's folder to paste, and the full path of `tabrika` for a
+shell started before the install (its PATH is the old one: `& "$env:LOCALAPPDATA\Tabrika\bin\tabrika.cmd" status` in
+PowerShell). An agent never runs the install as administrator, never turns off an antivirus or unblocks files, and
+never clicks in the browser for you.
 
 **Where Tabrika lives.** In `%LOCALAPPDATA%\Tabrika`, which stays on this PC (it is not copied with a roaming profile):
 `app` (the code), `bin` (the command), `logs`, and the token and state in the folder itself. Where this README says

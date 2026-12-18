@@ -2,12 +2,14 @@
 // `npx tabrika install [chrome|brave|edge] [--profile <folder>]`: uses the Tabrika already on the computer, or puts one
 // in ~/.tabrika/app (on Windows %LOCALAPPDATA%\Tabrika\app) from its public
 // repository, checks that it is a release signed by a key this package carries before running any of its code, then
-// runs its own install. Any other command goes to an installed Tabrika's `tabrika` command.
+// runs its own install. `npx tabrika guide`, and `npx tabrika` with no command on a computer without Tabrika, print
+// the install steps for an AI agent (guide.ts). Any other command goes to an installed Tabrika's `tabrika` command.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir, release } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installGuide } from './guide.ts';
 import {
   fetchRelease,
   type Git,
@@ -74,10 +76,22 @@ const run: Run = (command, args, cwd, env) =>
   spawnSync(command, args, { cwd, stdio: 'inherit', env, windowsHide: true }).status === 0;
 
 const args = process.argv.slice(2);
+/** The install steps, with this computer's own folders. */
+const guide = (): string =>
+  installGuide({
+    windows: WINDOWS,
+    extension: WINDOWS ? win32.join(APP, 'extension') : join(APP, 'extension'),
+    command: HOME === undefined ? join(homedir(), '.local/bin/tabrika') : win32.join(HOME, 'bin', 'tabrika.cmd'),
+    ...(existsSync(CLI) ? { installed: APP } : {}),
+  });
+if (args[0] === 'guide') {
+  console.log(guide());
+  process.exit(0);
+}
 if (args[0] !== 'install') {
   if (existsSync(CLI))
     process.exit(spawnSync(process.execPath, [CLI, ...args], { stdio: 'inherit', windowsHide: true }).status ?? 1);
-  console.log(`Install Tabrika on this ${WINDOWS ? 'PC' : 'Mac'}: npx tabrika install chrome   (or brave, edge)`);
+  console.log(guide());
   process.exit(args.length === 0 || args[0] === 'help' || args[0] === '--help' ? 0 : 2);
 }
 

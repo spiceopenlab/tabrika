@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { gitBashCommand, installGuide } from '../installer/src/guide.ts';
+
+const WINDOWS_PLACES = {
+  windows: true,
+  extension: 'C:\\Users\\someone\\AppData\\Local\\Tabrika\\app\\extension',
+  command: 'C:\\Users\\someone\\AppData\\Local\\Tabrika\\bin\\tabrika.cmd',
+};
+const MAC_PLACES = {
+  windows: false,
+  extension: '/Users/someone/.tabrika/app/extension',
+  command: '/Users/someone/.local/bin/tabrika',
+};
+
+describe('the install guide an agent reads from npx tabrika', () => {
+  it("gives a PC the line that never prompts, the clicks that stay the person's, and its own folders", () => {
+    const guide = installGuide(WINDOWS_PLACES);
+    assert.match(guide, /npx --yes tabrika@latest install chrome/);
+    assert.match(guide, /Type chrome:\/\/extensions in the address bar/);
+    assert.match(guide, /Developer mode[\s\S]*Load unpacked[\s\S]*Allow access to file URLs/);
+    assert.ok(guide.includes(WINDOWS_PLACES.extension), 'the folder to paste');
+    assert.ok(guide.includes(`& "${WINDOWS_PLACES.command}" status`), 'PowerShell, with the old PATH');
+    assert.ok(
+      guide.includes('"/c/Users/someone/AppData/Local/Tabrika/bin/tabrika" status'),
+      'Git Bash, with the old PATH',
+    );
+    assert.match(guide, /Never make them yourself/);
+    assert.match(guide, /never as administrator/);
+    assert.match(guide, /timeout over 10 minutes/);
+    assert.match(guide, /git-scm\.com\/download\/win/);
+    assert.match(guide, /#install-windows$/);
+    assert.doesNotMatch(guide, /Cmd\+|brew /);
+  });
+
+  it('says so when Tabrika is on the computer already, and how to add a browser', () => {
+    const app = 'C:\\Users\\someone\\AppData\\Local\\Tabrika\\app';
+    const guide = installGuide({ ...WINDOWS_PLACES, installed: app });
+    assert.ok(guide.includes(`on this PC already, in ${app}`));
+    assert.match(guide, /steps 2 to 4 with another browser's name/);
+    assert.doesNotMatch(guide, /not installed/);
+    assert.match(installGuide(WINDOWS_PLACES), /It is not installed on this PC yet/);
+  });
+
+  it('spells the command for Git Bash, and leaves a path it cannot read as it is', () => {
+    assert.equal(gitBashCommand('D:\\Data\\Tabrika\\bin\\tabrika.cmd'), '/d/Data/Tabrika/bin/tabrika');
+    assert.equal(gitBashCommand('\\\\server\\share\\tabrika.cmd'), '\\\\server\\share\\tabrika.cmd');
+  });
+
+  it("gives a Mac Homebrew, the folder dialog's key and the PATH folder", () => {
+    const guide = installGuide(MAC_PLACES);
+    assert.match(guide, /brew install git node pnpm agent-browser/);
+    assert.match(guide, /Cmd\+Shift\+G/);
+    assert.ok(guide.includes(MAC_PLACES.extension));
+    assert.ok(guide.includes(`${MAC_PLACES.command} status`));
+    assert.match(guide, /#install-macos$/);
+    assert.doesNotMatch(guide, /git-scm|edge:\/\/extensions|administrator/);
+  });
+
+  describe('printed by the package', () => {
+    const empty = mkdtempSync(join(tmpdir(), 'tabrika-guide-'));
+    after(() => rmSync(empty, { recursive: true, force: true }));
+    const main = join(import.meta.dirname, '..', 'installer', 'src', 'main.ts');
+    const npx = (args: string[]) =>
+      spawnSync(process.execPath, [main, ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, TABRIKA_APP: join(empty, 'app') },
+        timeout: 20_000,
+      });
+
+    it('for guide, for no command, and for help, on a computer without Tabrika', () => {
+      for (const args of [['guide'], [], ['--help']]) {
+        const run = npx(args);
+        assert.equal(run.status, 0, `${args.join(' ')}: ${run.stderr}`);
+        assert.match(run.stdout, /npx --yes tabrika@latest install chrome/);
+        assert.ok(run.stdout.includes(join(empty, 'app', 'extension')), 'the folder this computer would paste');
+      }
+    });
+
+    it('and still says it, with exit 2, for a command it does not know', () => {
+      const run = npx(['frobnicate']);
+      assert.equal(run.status, 2);
+      assert.match(run.stdout, /npx --yes tabrika@latest install chrome/);
+    });
+  });
+});

@@ -243,7 +243,7 @@ describe('the npm installer', () => {
         env: { ...process.env, TABRIKA_APP: join(dir ?? '', 'no-app-here') },
       });
       assert.equal(help.status, 0, help.stderr);
-      assert.match(help.stdout, /npx tabrika install chrome/);
+      assert.match(help.stdout, /npx --yes tabrika@latest install chrome/);
     } finally {
       if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
     }
