@@ -12,7 +12,7 @@ import { endsOf, LINK_MAGIC, linkProof, proveAsHost, proveAsRelay, readExactly }
 import { Relay } from '../src/relay/relay.ts';
 import { bindRetrying } from '../src/relay/start.ts';
 import { VERSION } from '../src/version/version.ts';
-import { freePort, until } from './helpers.ts';
+import { freePort, NO_OS_CHECK, until } from './helpers.ts';
 
 const TOKEN = Buffer.from('0f'.repeat(32));
 const OTHER = Buffer.from('a1'.repeat(32));
@@ -250,7 +250,7 @@ function framesOf(socket: Socket): unknown[] {
 describe('the extension link over TCP', () => {
   it('saves its port whole, and a host that holds the token passes frames both ways once both have proved it', async () => {
     const config = await tcpConfig();
-    const relay = new Relay(config, { quietMs: 0 });
+    const relay = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK });
     const stop = new AbortController();
     let host: Socket | undefined;
     try {
@@ -282,7 +282,7 @@ describe('the extension link over TCP', () => {
 
   it('reads no frame from a client that cannot prove it holds the token, and tells it nothing past its hello', async () => {
     const config = await tcpConfig();
-    const relay = new Relay(config, { quietMs: 0 });
+    const relay = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK });
     try {
       await relay.listen();
       for (const lie of ['random', 'the /proof answer'] as const) {
@@ -330,7 +330,7 @@ describe('the extension link over TCP', () => {
     await writeLinkPort(config.home, (squatter.address() as { port: number }).port);
     const said: string[] = [];
     const stop = new AbortController();
-    const relay = new Relay(config, { quietMs: 0 });
+    const relay = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK });
     let host: Socket | undefined;
     try {
       const linked = hostLink(config, {
@@ -360,7 +360,7 @@ describe('the extension link over TCP', () => {
 
   it('links no host through a program on a stale link port that passes every byte on to the relay', async () => {
     const config = await tcpConfig();
-    const relay = new Relay(config, { quietMs: 0 });
+    const relay = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK });
     const said: string[] = [];
     const stop = new AbortController();
     let bridge: Awaited<ReturnType<typeof bridgeTo>> | undefined;
@@ -400,7 +400,7 @@ describe('the extension link over TCP', () => {
 
   it('gives a host that lacks the token nothing: the relay closes it, and it never says it is linked', async () => {
     const config = await tcpConfig();
-    const relay = new Relay(config, { quietMs: 0 });
+    const relay = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK });
     const stop = new AbortController();
     try {
       await relay.listen();
@@ -418,8 +418,8 @@ describe('the extension link over TCP', () => {
 
   it("a second relay waits for the agents' port while the first holds it, then saves its own link port", async () => {
     const config = await tcpConfig();
-    const first = new Relay(config, { quietMs: 0 });
-    const second = new Relay(config, { quietMs: 0 });
+    const first = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK });
+    const second = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK });
     const stop = new AbortController();
     let host: Socket | undefined;
     try {

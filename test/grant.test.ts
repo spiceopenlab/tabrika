@@ -32,6 +32,7 @@ import {
   AUTH,
   FakeExtension,
   freePort,
+  NO_OS_CHECK,
   refusal,
   startRelay,
   type TestRelay,
@@ -1348,6 +1349,7 @@ describe('pairings made before sites', () => {
       sitesRequired: true,
       meetingPoint,
       notify: (text) => notices.push(text),
+      osCheck: NO_OS_CHECK,
     });
     let brave: FakeExtension | undefined;
     try {
@@ -1405,7 +1407,7 @@ describe('pairings made before sites', () => {
     const meetingPoint = new MemoryMeetingPoint();
     const at = await config();
     await stored(at.home, meetingPoint);
-    const relay = new Relay(at, { quietMs: 0, sitesRequired: false, meetingPoint });
+    const relay = new Relay(at, { quietMs: 0, sitesRequired: false, meetingPoint, osCheck: NO_OS_CHECK });
     try {
       assert.deepEqual(
         store(relay)

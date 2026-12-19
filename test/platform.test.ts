@@ -177,8 +177,8 @@ describe('the system', () => {
   it("names Windows' own programs by their full path in %SystemRoot%", () => {
     assert.equal(system32({ SystemRoot: 'D:\\Windows' }, 'whoami.exe'), 'D:\\Windows\\System32\\whoami.exe');
     assert.equal(system32({ SYSTEMROOT: 'C:\\WINDOWS' }, 'icacls.exe'), 'C:\\WINDOWS\\System32\\icacls.exe');
-    for (const SystemRoot of [undefined, 'Windows', '\\Windows'])
-      assert.equal(system32({ SystemRoot }, 'reg.exe'), 'C:\\Windows\\System32\\reg.exe');
+    for (const SystemRoot of [undefined, 'Windows', '\\Windows', 'D:\\Win', 'D:\\Windows\\..\\Temp', 'D:/Windows'])
+      assert.equal(system32({ SystemRoot }, 'reg.exe'), 'C:\\Windows\\System32\\reg.exe', String(SystemRoot));
     assert.equal(regExe({ SystemRoot: 'C:\\Windows' }), 'C:\\Windows\\System32\\reg.exe');
     assert.equal(
       powershellExe({ SystemRoot: 'C:\\Windows' }),

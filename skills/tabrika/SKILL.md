@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.13.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.13.1 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.13.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.13.1 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.

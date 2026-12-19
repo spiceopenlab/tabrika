@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.13.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.13.1 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.13.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.13.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -180,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.13.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.13.1 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -398,6 +398,20 @@ there until you have seen its first try:
 - Each Write site asks for itself. A site kept as Read never asks. Sends, posts and deletes still wait for a yes in the
   agent's own thread, which is the agent's rule, not the browser's.
 - It watches the requests the Read rules block, so a change a site makes on a GET is not caught (Read, above).
+
+**Touch ID or Windows Hello at Allow (optional).** From 0.13.1 your computer can confirm each Allow with its own check.
+Right-click the Tabrika icon and tick **Ask Touch ID or Windows Hello at Allow**. It is off until you tick it, and shows
+on a Mac or a Windows PC that can ask (Touch ID or your login password; Windows Hello), never on Linux. Ticking it asks
+your computer once: it turns on only if you pass, and otherwise stays off and a notification says why.
+
+- With it on, an Allow on a pairing page or on an agent's first change records nothing until your computer asks "Allow
+  my-agent in Google Chrome (someone@example.com) until 10:45?" and you pass its check.
+- A no, or no answer in 60 seconds, pairs nothing: the page says "Not confirmed" and the agent asks again with a new
+  link. For a first change, the site stays at Read.
+- If your computer cannot ask right now, the page says so and waits: untick the item to go on without it.
+- Unticking it asks your computer first, while it can ask. SECURITY.md says what the check proves and what it does not.
+- If the check ever refuses everything, delete the file `os-check` in Tabrika's folder (`~/.tabrika/os-check`, or
+  `%LOCALAPPDATA%\Tabrika\os-check` on Windows): that turns it off.
 
 **How it ends.** At the end of its time; when you click **End** in the Tabrika icon's menu (right click), which names
 each pairing with its sites, its end and the tabs it closes; with `tabrika unpair <name>`; or when a tab it opened

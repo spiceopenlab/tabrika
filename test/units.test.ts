@@ -23,7 +23,7 @@ import { eventWithoutCookies, verdict } from '../src/relay/policy.ts';
 import { Relay } from '../src/relay/relay.ts';
 import { SessionState } from '../src/relay/session-state.ts';
 import { bindRetrying, notifier, relayAnswers, type Spawner, startProblem, stopRelay } from '../src/relay/start.ts';
-import { AUTH, freePort, TOKEN, startRelay as testRelay, until } from './helpers.ts';
+import { AUTH, freePort, NO_OS_CHECK, TOKEN, startRelay as testRelay, until } from './helpers.ts';
 
 describe('frames', () => {
   it('reads messages split anywhere and joined together', () => {
@@ -538,7 +538,7 @@ describe("the relay's life", () => {
 
   it('a second relay retries while the first holds the port, gives up after its time, and binds once it is free', async () => {
     const first = await testRelay();
-    const second = new Relay(first.config, { quietMs: 0 });
+    const second = new Relay(first.config, { quietMs: 0, osCheck: NO_OS_CHECK });
     const status = () => fetch(`http://127.0.0.1:${first.config.port}/status`, { headers: AUTH });
     try {
       const started = Date.now();
@@ -605,6 +605,7 @@ describe("the relay's life", () => {
     const exits: number[] = [];
     const old: Relay = new Relay(config, {
       quietMs: 0,
+      osCheck: NO_OS_CHECK,
       folderVersion: () => '999.0.0',
       // The relay's own step on Windows, with the replacement run as on a Mac and the exit kept for the test.
       onStale: () => {

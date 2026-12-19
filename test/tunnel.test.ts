@@ -72,6 +72,7 @@ import {
   agentHome,
   until as eventually,
   FakeExtension,
+  NO_OS_CHECK,
   openLink,
   removeAgentHomes,
   signAs,
@@ -669,7 +670,7 @@ describe("the relay's end of a remote pairing", () => {
         asked.push(host);
         return meetingPoint;
       };
-      second = new Relay(first.config, { quietMs: 0, meetingPoint: at });
+      second = new Relay(first.config, { quietMs: 0, meetingPoint: at, osCheck: NO_OS_CHECK });
       await second.listen();
       const again = await FakeExtension.connect(
         first.config.socketPath,
@@ -1418,7 +1419,12 @@ describe("the relay's end of a remote pairing", () => {
       // a restart keeps the key's fingerprint: the refusal holds, the paired key is served
       for (const each of extensions.splice(0)) each.close();
       await first.relay.close();
-      second = new Relay(first.config, { quietMs: 0, meetingPoint, notify: (text) => notes.push(text) });
+      second = new Relay(first.config, {
+        quietMs: 0,
+        meetingPoint,
+        notify: (text) => notes.push(text),
+        osCheck: NO_OS_CHECK,
+      });
       await second.listen();
       const kept = JSON.parse(readFileSync(join(first.config.home, 'pairings.json'), 'utf8')) as {
         pairings: { id: string; agentKey?: string }[];

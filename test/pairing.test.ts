@@ -1184,6 +1184,10 @@ describe("the page's hold on pairing.ts", () => {
       'code-locked',
       'signature-bad',
       'first-write',
+      'confirming',
+      'failed',
+      'unavailable',
+      'holding',
     ] as const satisfies readonly Shown[];
     type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
     const listed: Same<(typeof shown)[number], Shown> = true;

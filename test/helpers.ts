@@ -1,6 +1,7 @@
 // A relay on a temporary folder and a free port, a fake extension on its socket, and a CDP client for agents; and, for
 // the key proof (0.12.0), an agent's own folder, the browser profile's key the fake extension holds, and a fake key
-// signer. Every key here is made for the test, in memory or in a temporary folder: never the person's.
+// signer; and, for the check at Allow (0.13.1), a fake of the computer's own check. Every key here is made for the test,
+// in memory or in a temporary folder: never the person's; and no test runs the computer's real check.
 import { generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
@@ -8,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
+import { isDeepStrictEqual } from 'node:util';
 import { WebSocket } from 'ws';
 import type {
   Command,
@@ -19,6 +21,7 @@ import type {
   SignedKey,
   Target,
 } from '../extension/src/protocol.ts';
+import type { Env } from '../src/platform/system.ts';
 import type { Config } from '../src/relay/config.ts';
 import { encodeFrame, FrameReader } from '../src/relay/frames.ts';
 import {
@@ -29,6 +32,7 @@ import {
   signedText,
   verifyProof,
 } from '../src/relay/key-proof.ts';
+import { availableHelper, type OsRun, type Ran, TEXT_VARIABLE } from '../src/relay/os-check.ts';
 import { Relay, type RelayOptions } from '../src/relay/relay.ts';
 import {
   agentConnection,
@@ -177,6 +181,102 @@ export interface TestRelay {
   stop(): Promise<void>;
 }
 
+/** The computer's check at Allow of a test relay unless it says otherwise: a system with none, whose helpers never run
+ * (os-check.ts asks nothing on Linux), so no test reaches the computer's real check. */
+export const NO_OS_CHECK: NonNullable<RelayOptions['osCheck']> = {
+  platform: 'linux',
+  run: async () => {
+    throw new Error('a test ran the computer check');
+  },
+};
+
+/** The computer's check at Allow for a test (src/relay/os-check.ts): a fake `run` that records each helper the relay
+ * runs and answers as the test says, standing in for osascript on macOS (by default) or PowerShell on Windows. Never
+ * the real helper: no test puts a Touch ID or Windows Hello prompt in front of the person. */
+export class FakeVerifier {
+  /** Each helper run: its program, arguments, environment, time limit, and what stops it. */
+  readonly calls: { file: string; args: string[]; env: Env; timeoutMs: number; signal?: AbortSignal }[] = [];
+  /** What the computer says when asked whether it can ask: yes, no (its own "cannot"), or a helper that fails. */
+  available: 'yes' | 'no' | 'fail' = 'yes';
+  /** The person's answer to a prompt: yes, no, nothing until the helper's time limit (`silent`, as the runner reports a
+   * helper it stopped), or a helper that fails. */
+  answer: 'yes' | 'no' | 'silent' | 'fail' = 'yes';
+  readonly platform: NodeJS.Platform;
+  private held: Promise<void> | undefined;
+
+  constructor(platform: NodeJS.Platform = 'darwin') {
+    this.platform = platform;
+  }
+
+  /** What a relay takes as its check at Allow. */
+  get options(): NonNullable<RelayOptions['osCheck']> {
+    return { platform: this.platform, run: this.run, env: { SystemRoot: 'C:\\Windows' } };
+  }
+
+  /** Holds every prompt's answer until the returned function is called. */
+  hold(): () => void {
+    let release = () => {};
+    this.held = new Promise((resolve) => (release = resolve));
+    return () => {
+      this.held = undefined;
+      release();
+    };
+  }
+
+  readonly run: OsRun = async (file, args, options) => {
+    const { signal } = options;
+    this.calls.push({
+      file,
+      args: [...args],
+      env: options.env,
+      timeoutMs: options.timeoutMs,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (isDeepStrictEqual([...args], availableHelper(this.platform, options.env)?.args)) return this.availability();
+    // a held prompt ends when it is stopped, as the real runner kills its helper: no answer
+    const stopped = new Promise<'stopped'>((resolve) => {
+      if (signal?.aborted === true) resolve('stopped');
+      signal?.addEventListener('abort', () => resolve('stopped'), { once: true });
+    });
+    if ((await Promise.race([this.held, stopped])) === 'stopped' || signal?.aborted === true)
+      return { code: null, stdout: '' };
+    return this.reply();
+  };
+
+  /** The calls that asked the person, as opposed to whether the computer can ask. */
+  prompts(): { file: string; args: string[]; env: Env; timeoutMs: number; signal?: AbortSignal }[] {
+    return this.calls.filter(({ args, env }) => !isDeepStrictEqual(args, availableHelper(this.platform, env)?.args));
+  }
+
+  /** The words of each prompt, in order: the last argument on macOS, the environment's on Windows. */
+  asks(): string[] {
+    return this.prompts().map(({ args, env }) =>
+      this.platform === 'win32' ? (env[TEXT_VARIABLE] ?? '') : (args.at(-1) ?? ''),
+    );
+  }
+
+  private availability(): Ran {
+    if (this.available === 'fail') return { code: 1, stdout: '' };
+    const mac = this.platform !== 'win32';
+    if (this.available === 'yes') return { code: 0, stdout: mac ? 'available\n' : 'Available' };
+    return { code: 0, stdout: mac ? 'unavailable\n' : 'NotConfiguredForUser' };
+  }
+
+  private reply(): Ran {
+    const mac = this.platform !== 'win32';
+    switch (this.answer) {
+      case 'yes':
+        return { code: 0, stdout: mac ? 'yes\n' : 'Verified' };
+      case 'no':
+        return { code: 0, stdout: mac ? 'no\n' : 'Canceled' };
+      case 'silent':
+        return { code: null, stdout: '' };
+      case 'fail':
+        return { code: 1, stdout: '' };
+    }
+  }
+}
+
 export async function startRelay(options: RelayOptions = {}): Promise<TestRelay> {
   const home = mkdtempSync(join(tmpdir(), 'tabrika-'));
   const config: Config = {
@@ -185,7 +285,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<TestRelay>
     port: await freePort(),
     token: Buffer.from(TOKEN),
   };
-  const relay = new Relay(config, { quietMs: 0, ...options });
+  const relay = new Relay(config, { quietMs: 0, osCheck: NO_OS_CHECK, ...options });
   await relay.listen();
   return {
     relay,
@@ -393,6 +493,8 @@ export class FakeExtension {
       }
       case 'lookupAgain':
         return { result: { saved: this.savedAgents.has(request.fingerprint) } };
+      case 'firstWriteConfirmed':
+        return { result: null };
     }
   }
 

@@ -38,6 +38,7 @@ import {
   type TabGrant,
   tabPlan,
   whenClosedPlan,
+  writeAllowPlan,
   writeAskOpen,
   writeAsksStartPlan,
   writeCardAddress,
@@ -992,5 +993,22 @@ describe('the first change on each Write site (AT11)', () => {
     delete before.writeAllowed;
     delete before.writeAsks;
     assert.deepEqual(heldGrantsIn([before])[0]?.writeAllowed, [], 'a pairing kept before 0.13.0 starts Read');
+  });
+
+  it('asks the relay at every Allow and lifts nothing itself, whatever the worker remembers of the check (0.13.1)', () => {
+    const up = { up: true, listed: true };
+    // the check as this connection's list said it only words the card: the relay is asked either way, and the Read
+    // rules lift on its answer alone (it answers at once while the check is off)
+    assert.deepEqual(writeAllowPlan(up, { on: true, available: true }), { kind: 'ask', state: 'confirming' });
+    assert.deepEqual(writeAllowPlan(up, { on: true, available: false }), { kind: 'ask', state: 'confirming' });
+    assert.deepEqual(writeAllowPlan(up, { on: false, available: true }), { kind: 'ask', state: 'holding' });
+    // the link down, or this connection's first list not heard yet (a worker just restarted): the card holds the
+    // Allow, which asks with that list, and nothing lifts meanwhile
+    for (const osCheck of [{ on: true, available: true }, { on: false, available: false }, undefined]) {
+      assert.deepEqual(writeAllowPlan({ up: false, listed: false }, osCheck), { kind: 'hold', state: 'holding' });
+      assert.deepEqual(writeAllowPlan({ up: true, listed: false }, osCheck), { kind: 'hold', state: 'holding' });
+    }
+    // a list with no osCheck: a relay older than 0.13.1, which has no check and would never answer the ask
+    assert.deepEqual(writeAllowPlan(up, undefined), { kind: 'allow' });
   });
 });

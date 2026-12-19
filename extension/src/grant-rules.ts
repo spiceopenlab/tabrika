@@ -3,7 +3,7 @@
 // so the tests run it in Node; background.ts applies the rules as session rules of chrome.declarativeNetRequest, one
 // change at a time. Each rule carries the pairing's tab ids, so the person's own tabs, other profiles and the
 // extension's own connections get none of them.
-import type { ExtensionMessage, PairEndWhy, PairingItem, PairPrompt, Site } from './protocol.ts';
+import type { ExtensionMessage, OsCheck, PairEndWhy, PairingItem, PairPrompt, Site } from './protocol.ts';
 
 /** The first rule id of the lowest block; each pairing takes the block of `BLOCK` ids from its `firstId`. */
 export const FIRST_ID = 1000;
@@ -885,4 +885,24 @@ export function writeCardState(grant: HeldGrant | undefined, site: string, now: 
 /** Whether a pairing's ask about `site` is open: its card may be answered. */
 export function writeAskOpen(grant: { writeAsks: readonly WriteAsk[] } | undefined, site: string): boolean {
   return grant?.writeAsks.some((ask) => ask.site === site && ask.answer === undefined) === true;
+}
+
+/** What an Allow on a first-write card does now (0.13.1), from the relay link and the check at Allow as this
+ * connection's lists said it. The relay alone knows whether its check is on (what a worker heard of it is gone after a
+ * restart), so an Allow never lifts the Read rules itself: it asks the relay (`ask`, `firstWriteConfirm`), and the rules
+ * lift only on its `firstWriteConfirmed`, which it sends at once while the check is off; the card says the computer
+ * asks (`confirming`) while the relay's list said the check is on, else that it waits for the relay (`holding`). While
+ * the link is down, or before this connection's first list, the card holds the Allow (`hold`), which asks with that
+ * list. A list with no `osCheck` comes from a relay older than 0.13.1, which has no check and does not know the ask: the
+ * Allow counts as it did there (`allow`). */
+export function writeAllowPlan(
+  link: { up: boolean; listed: boolean },
+  osCheck: OsCheck | undefined,
+):
+  | { kind: 'ask'; state: Extract<PairPrompt['state'], 'confirming' | 'holding'> }
+  | { kind: 'hold'; state: 'holding' }
+  | { kind: 'allow' } {
+  if (!link.up || !link.listed) return { kind: 'hold', state: 'holding' };
+  if (osCheck === undefined) return { kind: 'allow' };
+  return { kind: 'ask', state: osCheck.on === true ? 'confirming' : 'holding' };
 }

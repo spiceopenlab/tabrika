@@ -30,7 +30,11 @@ export type Shown =
   | 'code-wrong'
   | 'code-locked'
   | 'signature-bad'
-  | 'first-write';
+  | 'first-write'
+  | 'confirming'
+  | 'failed'
+  | 'unavailable'
+  | 'holding';
 
 /** What the background says for this tab (protocol.ts, `PairPrompt`); the page reads none of it itself, and a state it
  * does not draw (one an older relay sends) pairing.ts shows as a link that can't be used. */

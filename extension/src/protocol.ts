@@ -78,6 +78,17 @@ export interface Operations {
    * whose fingerprint is `fingerprint`. The relay records nothing when the answer no longer fits the card the person
    * answered, nor when none comes in 5 seconds: a key forgotten while its card was open pairs nothing. */
   lookupAgain: { request: { link: string; fingerprint: string }; result: { saved: boolean } };
+  /** How the computer answered the check at Allow (0.13.1) that this profile asked for the first change on Write site
+   * `site` of pairing `pairing` (`firstWriteConfirm`): `confirmed`, and the extension lifts the Read rules there as its
+   * Allow does with the check off; `failed` (a no, 60 seconds with no answer, or a helper that failed), and the site
+   * stays Read, the ask ending as with no answer once its 5 minutes pass; or `unavailable` (the computer cannot ask
+   * now), and the ask stays open while its card says how to turn the check off. Sent to that profile alone; with the
+   * check off it says `confirmed` at once, so the extension lifts the Read rules only on this answer, never on what it
+   * remembers of the check. */
+  firstWriteConfirmed: {
+    request: { pairing: string; site: string; result: 'confirmed' | 'failed' | 'unavailable' };
+    result: null;
+  };
 }
 
 /** A site of a pairing (0.11.0): a DNS host name as the relay cleans it (lower case, no trailing dot, an international
@@ -151,7 +162,13 @@ export interface OsCheck {
  * agent never connected. The card replaces the number check: `connecting`, `check`, `mismatch` and the number go.
  * The extension adds `first-write` (0.13.0), with `site` set: its card before an agent's first change on a Write site,
  * opened by a click on its notification, with no `link`; once answered it says `allowed`, `refused`, `expired` (no
- * answer in 5 minutes) or `unknown` (the pairing ended), `site` still set. */
+ * answer in 5 minutes) or `unknown` (the pairing ended), `site` still set.
+ * With the check at Allow on (0.13.1), an Allow the relay would record (a link's, or a first change's) first shows
+ * `confirming` while the computer asks Touch ID or Windows Hello; then `failed` (a no, or 60 seconds with no answer:
+ * a link ends, a first change stays Read) or `unavailable` (the computer cannot ask now: nothing is recorded and the
+ * link or the ask still waits, and shows its card again once the person turns the check off). A first change's Allow
+ * says `holding` while it waits for the relay's answer with the check not known to be on, or while the relay link is
+ * down or has not sent this connection's first list: it lifts nothing until the relay answers. */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -179,7 +196,11 @@ export interface PairPrompt {
     | 'code-wrong'
     | 'code-locked'
     | 'signature-bad'
-    | 'first-write';
+    | 'first-write'
+    | 'confirming'
+    | 'failed'
+    | 'unavailable'
+    | 'holding';
   agent?: string;
   until?: string;
   browser?: string;
@@ -309,7 +330,12 @@ export type Event =
    * `Tabrika.firstWriteRefused {site, reason}`. One sent while the link was down goes with the next connection. */
   | { event: 'firstWriteAnswer'; pairing: string; site: string; allow: boolean; reason?: 'refused' | 'no answer' }
   /** The person ticked or unticked "Ask Touch ID or Windows Hello at Allow" in the icon's menu (0.13.1): before the
-   * relay turns the check off it asks the computer, while the computer can ask, then sends `pairings` with `osCheck`. */
-  | { event: 'osCheck'; on: boolean };
+   * relay turns the check on it asks the computer once, and only a yes turns it on; before it turns the check off it
+   * asks the computer, while the computer can ask; then it sends `pairings` with `osCheck`. */
+  | { event: 'osCheck'; on: boolean }
+  /** The person clicked Allow on the first-write card of `site` in pairing `pairing` (0.13.1, sent at every such Allow,
+   * whether or not the extension thinks the check at Allow is on): the extension lifts nothing until the relay, having
+   * asked the computer while the check is on, answers `firstWriteConfirmed`. */
+  | { event: 'firstWriteConfirm'; pairing: string; site: string };
 
 export type ExtensionMessage = Reply | Event;

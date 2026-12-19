@@ -24,6 +24,7 @@ import {
   AgentClient,
   AUTH,
   FakeExtension,
+  NO_OS_CHECK,
   openLink,
   refusal,
   startRelay,
@@ -1592,7 +1593,7 @@ describe('pairing by a link', () => {
     extension.close();
     await relay.relay.close();
     // the same folder and port: the helper's stop closes only the relay it started, so this one closes here
-    const again = new Relay(relay.config, { quietMs: 0 });
+    const again = new Relay(relay.config, { quietMs: 0, osCheck: NO_OS_CHECK });
     await again.listen();
     try {
       edge = await FakeExtension.connect(
@@ -2249,7 +2250,13 @@ describe("a remote link's card (0.12.0)", () => {
     await link.page('new'); // its agent connected: the link holds its name and a waiting slot
     cards.extension.close();
     await cards.relay.relay.close();
-    const again = new Relay(cards.relay.config, { quietMs: 0, meetingPoint, clock: () => now, keyAskMs: 200 });
+    const again = new Relay(cards.relay.config, {
+      quietMs: 0,
+      meetingPoint,
+      clock: () => now,
+      keyAskMs: 200,
+      osCheck: NO_OS_CHECK,
+    });
     await again.listen();
     const browser = await FakeExtension.connect(
       cards.relay.config.socketPath,

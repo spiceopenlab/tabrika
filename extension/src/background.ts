@@ -32,6 +32,7 @@ import {
   tabPlan,
   type WriteAnswer,
   whenClosedPlan,
+  writeAllowPlan,
   writeAskOpen,
   writeAsksStartPlan,
   writeCardAddress,
@@ -78,6 +79,7 @@ import {
   type Navigation,
   newInstallId,
   type OpenedLink,
+  OS_CHECK_ITEM,
   offersDifferent,
   type PagePrompt,
   pairingLinkIn,
@@ -92,6 +94,7 @@ import type {
   Command,
   ExtensionMessage,
   KeyVerdict,
+  OsCheck,
   PairingItem,
   PairPrompt,
   Request,
@@ -140,6 +143,8 @@ function connect(): void {
     relayPort = undefined;
     meetingPoint = undefined;
     lostPairPages();
+    // a first-write Allow the relay was asked about and has not answered waits for the next connection (0.13.1)
+    inGrantsTurn(() => holdWriteConfirms()).catch(grantsFailed);
     void showPairings([]);
     void detachAll();
     setTimeout(connect, retryMs);
@@ -199,7 +204,8 @@ function send(message: ExtensionMessage): void {
   port?.postMessage(message);
 }
 
-/** A first-write ask or answer (0.13.0). */
+/** A first-write ask or answer (0.13.0). An Allow's ask to the relay (`firstWriteConfirm`, 0.13.1) goes its own way:
+ * confirmWrite. */
 type WriteEvent = Extract<ExtensionMessage, { event: 'firstWriteAsk' | 'firstWriteAnswer' }>;
 
 /** The first-write asks and answers the relay has not heard: sent while the link was down, or before this connection's
@@ -255,13 +261,20 @@ async function perform(request: Request): Promise<unknown> {
     case 'pairings':
       relayPort = request.port;
       meetingPoint = request.meetingPoint;
+      osCheck = request.osCheck;
       // the Forgets the relay may not have heard go again with this connection's first list, until it lists them no more
       settleForgets(request.list, !listedOnce).catch((error: unknown) =>
         console.warn('tabrika: the Forgets owed to the relay were not settled:', error),
       );
-      listedOnce = true;
-      sendOwedWriteEvents();
+      if (!listedOnce) {
+        listedOnce = true;
+        sendOwedWriteEvents();
+        // then the first-write Allows held for the relay (0.13.1), each asked now
+        inGrantsTurn(() => sendHeldWriteConfirms()).catch(grantsFailed);
+      }
       await showPairings(request.list);
+      // a first-write card that said the computer cannot ask asks again once the check is off (0.13.1)
+      if (osCheck?.on !== true) inGrantsTurn(() => writeCardsAgain()).catch(grantsFailed);
       // Each connection starts with this list: the rules of the pairings it names are checked, then said held.
       holdPairings(request.list).catch(grantsFailed);
       return null;
@@ -283,6 +296,9 @@ async function perform(request: Request): Promise<unknown> {
     case 'lookupAgain':
       // asked as the relay records an Allow: a key forgotten since its card opened pairs nothing
       return { saved: await isSaved(agentStore, request.fingerprint) };
+    case 'firstWriteConfirmed':
+      await inGrantsTurn(() => writeConfirmed(request.pairing, request.site, request.result));
+      return null;
   }
 }
 
@@ -960,6 +976,8 @@ const OPEN_STATES: readonly PairPrompt['state'][] = [
   'older',
   'name-clash',
   'code-wrong',
+  'confirming',
+  'unavailable',
 ];
 /** The states after which the relay says nothing more of a link. */
 const ENDED_STATES: readonly PairPrompt['state'][] = [
@@ -974,6 +992,7 @@ const ENDED_STATES: readonly PairPrompt['state'][] = [
   'no-sites',
   'code-locked',
   'signature-bad',
+  'failed',
 ];
 
 /** The tabs the swap sent to the consent page (0.13.0), each with the meeting point's address its link stood for, until
@@ -1589,6 +1608,8 @@ chrome.tabs.onRemoved.addListener((tabId) => localTabs.delete(tabId));
 let menuTurn: Promise<void> = Promise.resolve();
 /** The relay's last list of this profile's live pairings. */
 let livePairings: readonly PairingItem[] = [];
+/** The check at Allow as the relay last said it (0.13.1): on, and whether the computer can ask. */
+let osCheck: OsCheck | undefined;
 
 /** Rebuilds the icon's menu from the relay's list of this profile's live pairings. */
 function showPairings(list: readonly PairingItem[]): Promise<void> {
@@ -1598,7 +1619,7 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
 
 /** Rebuilds the icon's menu: the site access item while Tabrika lacks it, an End item per live pairing with its sites
  * and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per local agent the person allowed,
- * and one per known agent (0.12.0). */
+ * one per known agent (0.12.0), and the check at Allow's tick box while it shows (0.13.1), as the relay last said it. */
 function showMenu(): Promise<void> {
   menuTurn = menuTurn.then(async () => {
     try {
@@ -1608,15 +1629,16 @@ function showMenu(): Promise<void> {
         fingerprint,
         name,
       }));
-      const state = { tabs, noAccess: hostAccess === false, known };
+      const state = { tabs, noAccess: hostAccess === false, known, ...(osCheck === undefined ? {} : { osCheck }) };
       await chrome.contextMenus.removeAll();
-      for (const { id, title, parentId, enabled } of menuItems(livePairings, local, new Date(), state)) {
+      for (const { id, title, parentId, enabled, type, checked } of menuItems(livePairings, local, new Date(), state)) {
         chrome.contextMenus.create({
           id,
           title,
           contexts: ['action'],
           ...(parentId === undefined ? {} : { parentId }),
           ...(enabled === false ? { enabled } : {}),
+          ...(type === undefined ? {} : { type, checked: checked === true }),
         });
       }
     } catch (error) {
@@ -1641,7 +1663,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && (LOCAL_KEY in changes || OWNERS_KEY in changes || AGENTS_KEY in changes)) void showMenu();
 });
 
-chrome.contextMenus.onClicked.addListener(({ menuItemId }) => {
+chrome.contextMenus.onClicked.addListener(({ menuItemId, checked }) => {
+  if (menuItemId === OS_CHECK_ITEM) {
+    // Chrome ticks or unticks the box at once; it shows what the relay holds until the relay says it took the click
+    // (turning the check off asks the computer first, and a no keeps it on)
+    send({ event: 'osCheck', on: checked === true });
+    void showMenu();
+    return;
+  }
   if (menuItemId === ACCESS_ITEM) {
     void chrome.tabs
       .create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })
@@ -2041,7 +2070,7 @@ async function openWriteCard(id: string, site: string): Promise<void> {
   const grant = grants.find((each) => each.id === id);
   if (grant === undefined || !writeAskOpen(grant, site) || !(Date.parse(grant.until) > Date.now())) return;
   for (const [tabId, card] of writeTabs) {
-    if (card.id !== id || card.site !== site || card.prompt.state !== 'first-write') continue;
+    if (card.id !== id || card.site !== site || !WRITE_OPEN.includes(card.prompt.state)) continue;
     await chrome.tabs.update(tabId, { active: true });
     return;
   }
@@ -2063,7 +2092,12 @@ async function writeAnswer(tabId: number, allow: boolean): Promise<boolean> {
   const card = writeTabs.get(tabId);
   if (card === undefined || card.prompt.state !== 'first-write' || !(await mayAnswerIn(tabId))) return false;
   await inGrantsTurn(async () => {
-    if (await answerWrite(card.id, card.site, allow ? 'allow' : 'refuse')) return;
+    // an Allow always asks the relay first, which answers at once while its check at Allow is off (0.13.1)
+    if (allow) {
+      await confirmWrite(card.id, card.site);
+      return;
+    }
+    if (await answerWrite(card.id, card.site, 'refuse')) return;
     const grant = grants.find((each) => each.id === card.id);
     await showWriteCards(card.id, card.site, writeCardState(grant, card.site, Date.now()));
   });
@@ -2139,16 +2173,108 @@ async function applyWriteStep(id: string, step: FirstWriteStep): Promise<void> {
     await chrome.alarms.clear(noticeId).catch(() => false);
     await chrome.notifications.clear(noticeId).catch(() => false);
     const why = reason === undefined ? {} : { reason };
+    // the ask ended: an Allow still waiting for the relay's answer about it waits no more
+    confirmingWrites.delete(writeKey(id, site));
+    heldConfirms.delete(writeKey(id, site));
     sendWriteEvent({ event: 'firstWriteAnswer', pairing: id, site, allow: allowed, ...why });
     await showWriteCards(id, site, allowed ? 'allowed' : reason === 'refused' ? 'refused' : 'expired');
   }
 }
 
-/** The first-write cards of the ask about `site` in pairing `id` (all of a pairing's with no site) say how it ended. */
+/** The first-write cards of the ask about `site` in pairing `id` (all of a pairing's with no site) say how it ended;
+ * also while the computer is asked, or cannot ask, about its Allow (0.13.1). */
 async function showWriteCards(id: string, site: string | undefined, state: PairPrompt['state']): Promise<void> {
   for (const card of writeTabs.values()) {
-    if (card.id !== id || (site !== undefined && card.site !== site) || card.prompt.state !== 'first-write') continue;
+    if (card.id !== id || (site !== undefined && card.site !== site) || !WRITE_OPEN.includes(card.prompt.state))
+      continue;
     card.prompt = { ...card.prompt, state };
+    await tellPage(card.prompt);
+  }
+}
+
+/** The states of a first-write card while its ask is open: the card, the check at Allow over it, and its Allow waiting
+ * for the relay (0.13.1). */
+const WRITE_OPEN: readonly PairPrompt['state'][] = ['first-write', 'confirming', 'unavailable', 'holding'];
+
+/** A first change's ask, by pairing and site. */
+type WriteAskOf = { id: string; site: string };
+const writeKey = (id: string, site: string): string => `${id} ${site}`;
+
+/** The first-write Allows waiting for the relay's answer (0.13.1), by pairing and site: only an answer to an ask of
+ * this worker's lifts anything, and a restart forgets them (the card asks again). */
+const confirmingWrites = new Map<string, WriteAskOf>();
+/** Those the relay has not heard on this connection: held while the link was down or before its first list, or sent
+ * on a link that closed before the relay answered. They go with the next connection's first list. */
+const heldConfirms = new Map<string, WriteAskOf>();
+
+/** Allow on a first-write card (0.13.1), in the rules' turn: the card holds the Allow, and nothing is lifted until the
+ * relay answers (writeConfirmed), at once while its check at Allow is off; the relay is asked now when the link is up
+ * and has sent this connection's first list, else with that list (writeAllowPlan). With a relay older than 0.13.1,
+ * which has no check, the Allow counts as it did there. One whose ask ended says how. */
+async function confirmWrite(id: string, site: string): Promise<void> {
+  const key = writeKey(id, site);
+  const grant = grants.find((each) => each.id === id);
+  const plan = writeAllowPlan({ up: port !== undefined, listed: listedOnce }, osCheck);
+  if (grant === undefined || !writeAskOpen(grant, site) || plan.kind === 'allow') {
+    confirmingWrites.delete(key);
+    heldConfirms.delete(key);
+    if (plan.kind === 'allow' && (await answerWrite(id, site, 'allow'))) return;
+    await showWriteCards(id, site, writeCardState(grant, site, Date.now()));
+    return;
+  }
+  confirmingWrites.set(key, { id, site });
+  await showWriteCards(id, site, plan.state);
+  if (plan.kind === 'hold') {
+    heldConfirms.set(key, { id, site });
+    return;
+  }
+  heldConfirms.delete(key);
+  send({ event: 'firstWriteConfirm', pairing: id, site });
+}
+
+/** This connection's first list came (0.13.1): each first-write Allow held for the relay asks it now, in the rules'
+ * turn. */
+async function sendHeldWriteConfirms(): Promise<void> {
+  for (const { id, site } of [...heldConfirms.values()]) await confirmWrite(id, site);
+}
+
+/** The relay link closed (0.13.1), in the rules' turn: each first-write Allow it was asked about and has not answered
+ * is held for the next connection, and its card says it waits. */
+async function holdWriteConfirms(): Promise<void> {
+  for (const [key, ask] of confirmingWrites) {
+    if (heldConfirms.has(key)) continue;
+    heldConfirms.set(key, ask);
+    await showWriteCards(ask.id, ask.site, 'holding');
+  }
+}
+
+/** How the computer answered the check at Allow of a first change (0.13.1), in the rules' turn: confirmed lifts the Read
+ * rules as an Allow does; failed lifts nothing, the card says so, and the ask ends as with no answer once its 5 minutes
+ * pass; unavailable keeps the ask open, and its card says how to turn the check off. Only for an ask this worker sent. */
+async function writeConfirmed(id: string, site: string, result: unknown): Promise<void> {
+  const key = writeKey(id, site);
+  heldConfirms.delete(key);
+  if (!confirmingWrites.delete(key)) return;
+  if (result === 'confirmed') {
+    if (await answerWrite(id, site, 'allow')) return;
+    const grant = grants.find((each) => each.id === id);
+    await showWriteCards(id, site, writeCardState(grant, site, Date.now()));
+    return;
+  }
+  if (result === 'unavailable') {
+    await showWriteCards(id, site, 'unavailable');
+    return;
+  }
+  await showWriteCards(id, site, 'failed');
+}
+
+/** The first-write cards that said the computer cannot ask show their ask again once the check is off (0.13.1), in the
+ * rules' turn; one whose ask ended says how. */
+async function writeCardsAgain(): Promise<void> {
+  for (const card of writeTabs.values()) {
+    if (card.prompt.state !== 'unavailable') continue;
+    const grant = grants.find((each) => each.id === card.id);
+    card.prompt = { ...card.prompt, state: writeCardState(grant, card.site, Date.now()) };
     await tellPage(card.prompt);
   }
 }
@@ -2156,6 +2282,11 @@ async function showWriteCards(id: string, site: string | undefined, state: PairP
 /** A pairing's record goes: its open asks end with it, their notifications and waits too, and its cards say its access
  * ended. The agent's connections end with the pairing: it is told nothing more. */
 async function endWriteAsks(grant: HeldGrant): Promise<void> {
+  for (const [key, ask] of confirmingWrites) {
+    if (ask.id !== grant.id) continue;
+    confirmingWrites.delete(key);
+    heldConfirms.delete(key);
+  }
   for (const ask of grant.writeAsks) {
     if (ask.answer !== undefined) continue;
     const noticeId = writeNoticeId(grant.id, ask.site);

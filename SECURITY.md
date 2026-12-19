@@ -115,8 +115,33 @@ agent's tabs; they are not a sandbox, and these are what they leave:
 **A click is the only check of a pairing.** Any account on this computer may raise an ask (`tabrika pair`), and a busy answer names no browser; only your click on the extension's own page answers it. The extension's page answers only a trusted click, no agent may open it or a
 pairing link, it never shows in a tab an agent owned, attached to or opened (nor in one such a tab opened), and the relay
 refuses the browser's WebAuthn methods to every agent. An agent on this Mac that can click for you (macOS automation,
-System Events) could still allow a link it asked for, or a new local name. The notification at every Allow is how you see a pairing you did not make; end it from the
-Tabrika icon's menu or with `tabrika unpair`.
+System Events) could still allow a link it asked for unless the check at Allow below is on; a new local agent name
+stays a plain click either way.
+The notification at every Allow is how you see a pairing you did not make; end it from the Tabrika icon's menu or with
+`tabrika unpair`.
+
+**The check at Allow, if you turn it on.** From 0.13.1 the Tabrika icon's menu has **Ask Touch ID or Windows Hello at
+Allow**, off until you tick it; it shows while it is on or while your computer can ask (a Mac's owner check, Touch ID or
+the login password; Windows Hello), never on Linux. With it on, the relay asks your computer's own check before it
+records an Allow: a pairing link's (a remote one once its code matched) and an agent's first change on a Write site. The
+prompt names the agent, the browser profile and the end of the pairing, and the relay runs only `/usr/bin/osascript`
+(LocalAuthentication) or the system's own PowerShell (`UserConsentVerifier`) by full path, with no shell, the words as
+an argument on a Mac and in the helper's environment on Windows, never in its script. A no, 60 seconds with no answer,
+or a helper that fails or answers anything else is a failed check: nothing is recorded. Turning it on asks the same
+check once, and only a pass turns it on, so a computer whose check cannot ask never keeps it on with every Allow
+refused. Turning it off asks the same check while the computer can ask; only the computer's own answer that it cannot
+ask turns it off with no prompt. A file `os-check` that Tabrika cannot read counts as on. If the check ever refuses
+everything, deleting the file `os-check` in Tabrika's folder turns it off; a program running as you could delete it
+too, and such a program is out of scope (below).
+
+- _What it proves._ Someone at this computer passed its own check at that Allow, in a prompt that sits outside the
+  browser, where an agent's clicks and keys in a tab do not reach. A program that clicks for you can no longer allow a
+  link, or untick the check first, unless it can also pass that check (type your login password on a Mac, say).
+- _What it does not prove._ Who the agent is: the prompt shows the name the agent asked under, or the one you saved for
+  its key, and a known key proves only what is said below. A program that can read the relay token (`~/.tabrika/token`)
+  is out of scope, as before: it is you, to Tabrika. The words of the prompt come from the relay, so a program that can
+  change the relay, or a person who passes the check without reading, can still allow. On a Mac the prompt may name
+  osascript as the app that asks.
 
 **A remote link is a secret until its agent connects.** Anyone who reads it first can pose as your browser to the agent
 (never as the agent to your browser, which needs the agent's own secret): the agent would then talk to them. Your page

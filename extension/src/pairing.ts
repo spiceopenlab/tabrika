@@ -1,8 +1,9 @@
 // Pairing links and the swap that keeps a meeting point's page from loading (0.13.0), the consent page's states, words
-// and choices (a remote link's card, 0.12.0, and the card before an agent's first change on a site, 0.13.0, among them),
-// the local agents the person allowed, and the End and Forget items of the icon's menu. No browser call here, so the
-// tests run it in Node, and the consent page loads the built file as it is (page/pair-page.ts).
-import type { KeyVerdict, PairGrant, PairingItem, PairPrompt, Site } from './protocol.ts';
+// and choices (a remote link's card, 0.12.0, the card before an agent's first change on a site, 0.13.0, and the check
+// at Allow, 0.13.1, among them), the local agents the person allowed, and the End, Forget and check items of the icon's
+// menu. No browser call here, so the tests run it in Node, and the consent page loads the built file as it is
+// (page/pair-page.ts).
+import type { KeyVerdict, OsCheck, PairGrant, PairingItem, PairPrompt, Site } from './protocol.ts';
 
 /** A pairing link of a relay on this computer: `http://127.0.0.1:<port>/pair/<id>#<code>`. */
 const LINK = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/pair\/([A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})$/;
@@ -162,6 +163,9 @@ export interface MenuItem {
   parentId?: string;
   /** False: shown greyed, and does nothing. */
   enabled?: false;
+  /** A tick box (the check at Allow, 0.13.1), ticked when `checked`. */
+  type?: 'checkbox';
+  checked?: boolean;
 }
 
 /** The menu id of the item that opens Chrome's settings for Tabrika, shown while it lacks site access On all sites. */
@@ -170,12 +174,25 @@ export const ACCESS_ITEM = 'tabrika-access';
 export const EMPTY_ITEM = 'tabrika-none';
 
 /** What the icon's menu says besides the pairings and the local agents: each pairing's open tabs, by pairing id,
- * whether the extension lacks site access On all sites (0.11.0), and the known agents, each by its key's fingerprint
- * and the name the person saved it under (0.12.0). */
+ * whether the extension lacks site access On all sites (0.11.0), the known agents, each by its key's fingerprint and
+ * the name the person saved it under (0.12.0), and the check at Allow as the relay last said it (0.13.1). */
 export interface MenuState {
   tabs?: Readonly<Record<string, number>>;
   noAccess?: boolean;
   known?: readonly { fingerprint: string; name: string }[];
+  osCheck?: OsCheck;
+}
+
+/** The menu id of the check at Allow's tick box (0.13.1). */
+export const OS_CHECK_ITEM = 'tabrika-os-check';
+/** Its words, which the consent page names when the computer cannot ask. */
+export const OS_CHECK_TITLE = 'Ask Touch ID or Windows Hello at Allow';
+
+/** The check at Allow's tick box: shown while the check is on, or while the computer can ask (never on a computer that
+ * cannot, which Linux never can); ticked while on. */
+export function osCheckItem(osCheck: OsCheck | undefined): MenuItem | undefined {
+  if (osCheck === undefined || (osCheck.on !== true && osCheck.available !== true)) return undefined;
+  return { id: OS_CHECK_ITEM, title: OS_CHECK_TITLE, type: 'checkbox', checked: osCheck.on === true };
 }
 
 /** The icon menu's items: one End per pairing, soonest end first; past Chrome's limit they go under one parent item. */
@@ -222,7 +239,8 @@ export function localAllowed(local: LocalAgents, agent: string, all: boolean): b
 
 /** The icon menu's items: the site access item while the extension lacks it, one End per pairing, soonest end first,
  * or a greyed "No agent is paired", then one Forget per local agent the person allowed, by name, and one per known
- * agent, by name (0.12.0). Past Chrome's limit of 6 at the top, a kind goes under one parent item. */
+ * agent, by name (0.12.0), and last the check at Allow's tick box while it shows (0.13.1). Past Chrome's limit of 6 at
+ * the top, a kind goes under one parent item. */
 export function menuItems(
   list: readonly PairingItem[],
   local: LocalAgents,
@@ -235,8 +253,13 @@ export function menuItems(
       : []),
     ...(list.length === 0 ? [{ id: EMPTY_ITEM, title: 'No agent is paired', enabled: false as const }] : []),
   ];
-  const left = TOP_LEVEL_LIMIT - fixed.length;
-  return [...fixed, ...pairingItems(list, local, state.known ?? [], now, state.tabs ?? {}, left)];
+  const check = osCheckItem(state.osCheck);
+  const left = TOP_LEVEL_LIMIT - fixed.length - (check === undefined ? 0 : 1);
+  return [
+    ...fixed,
+    ...pairingItems(list, local, state.known ?? [], now, state.tabs ?? {}, left),
+    ...(check === undefined ? [] : [check]),
+  ];
 }
 
 /** The End and Forget items within `limit` at the top. */
@@ -580,11 +603,18 @@ export const PAGE_FINAL: readonly PageShown[] = [
   'no-access',
   'code-locked',
   'signature-bad',
+  'failed',
 ];
 /** The states with Refuse. */
 const ASKING: readonly string[] = ['ask', 'local', 'local-all', 'first-write', ...CARD_OPEN];
 /** The states with Cancel: a remote link that waits for its meeting point. */
 const CANCELLING: readonly PageShown[] = ['meeting-point-down'];
+/** The states the check at Allow puts over a page while nothing is recorded (0.13.1): the computer asks, or cannot. */
+const OS_OVER: readonly PageShown[] = ['confirming', 'unavailable'];
+/** What a page says while the computer asks (0.13.1). */
+const CONFIRMING = 'Confirm on your computer with Touch ID or Windows Hello…';
+/** What a page says when the computer cannot ask now (0.13.1). */
+const UNAVAILABLE = "Your computer can't confirm right now.";
 
 const namesSites = (prompt: PairPrompt | undefined): prompt is PairPrompt & { sites: Site[] } =>
   Array.isArray(prompt?.sites) && prompt.sites.length > 0;
@@ -641,6 +671,19 @@ export function pageState(
     if (waits) return { ...model, prompt: next, choice };
   }
   const sameLink = model.prompt?.link === next.link;
+  // While the computer asks, or cannot ask (0.13.1), the typed code, the name and the picks stay for the card it covers,
+  // which comes back once the person turns the check off; its Allow turns on `ARM_MS` after it is back.
+  if (OS_OVER.includes(state) && sameLink) {
+    return {
+      shown: state,
+      prompt: next,
+      choice,
+      ...(model.typed === undefined ? {} : { typed: model.typed }),
+      ...(model.nameFor === undefined
+        ? {}
+        : { name: model.name, nameFor: model.nameFor, nameWhy: model.nameWhy, nameChecked: model.nameChecked }),
+    };
+  }
   const before = sameLink ? model.prompt?.card : undefined;
   const card = next.card;
   const offer = offerOf(next, state);
@@ -1198,6 +1241,19 @@ export function pageView(model: PageModel, now = new Date()): PageView {
         firstWriteView('first-write', agent, 'this site', until, arming ? model.armsAt : undefined) ??
         said('Checking this link…', '')
       );
+    case 'holding':
+      // a first change's Allow waiting for the relay (0.13.1), drawn as any first-write card's
+      return firstWriteView('holding', agent, 'this site', until, undefined) ?? said('Checking this link…', '');
+    // The check at Allow (0.13.1), over a link's page.
+    case 'confirming':
+      return { ...said(CONFIRMING, 'Nothing is shared until you do.'), tone: 'card' };
+    case 'failed':
+      return { ...said('Not confirmed. Nothing was paired.', 'Ask the agent for a new link.'), tone: 'card' };
+    case 'unavailable':
+      return {
+        ...said(UNAVAILABLE, `To pair without it: right-click the Tabrika icon and untick ${OS_CHECK_TITLE}.`),
+        tone: 'card',
+      };
     case 'restarted':
       return local
         ? said(
@@ -1399,6 +1455,24 @@ function firstWriteView(
       );
     case 'unknown':
       return card(`${agent}'s access has ended.`, 'Nothing changed. You can close this tab.');
+    case 'confirming':
+      return card(CONFIRMING, 'Nothing changes until you do.');
+    case 'failed':
+      return card(
+        `Not confirmed, so ${agent} can still only look at ${site}.`,
+        'Nothing changed. It can ask again the next time it tries to change something there. You can close this tab.',
+      );
+    case 'unavailable':
+      return card(
+        UNAVAILABLE,
+        `To allow it without that: right-click the Tabrika icon and untick ${OS_CHECK_TITLE}. This card then asks again.`,
+      );
+    case 'holding':
+      return card(
+        'Waiting for Tabrika to answer…',
+        'Your Allow goes once it does, and nothing changes until then. If this stays, check that Tabrika runs ' +
+          '(tabrika status in a terminal).',
+      );
     default:
       return undefined;
   }

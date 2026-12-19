@@ -1,7 +1,7 @@
 // Where Tabrika keeps its files, the port agents connect to, and the token they must present. The relay, the CLI and
 // the native host all read it the same way.
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isInside } from '../platform/acl.ts';
@@ -123,6 +123,40 @@ export const meetingPointPath = (home: string): string => join(home, 'meeting-po
 export function savedMeetingPoint(home: string): string | undefined {
   const text = readText(meetingPointPath(home));
   return text === undefined ? undefined : meetingPointHost(text);
+}
+
+/** Where the relay keeps whether the person turned on the check at Allow (0.13.1): `on` in the file; no file is off. */
+export const osCheckPath = (home: string): string => join(home, 'os-check');
+
+/** Whether the relay asks Touch ID or Windows Hello before it records an Allow (src/relay/os-check.ts): off by default,
+ * and off for a file that says anything but `on`. Only a missing file is off by its absence: a file the relay cannot
+ * read (its access, a folder in its place, a disk error) is on, so each Allow still asks and the menu shows it on;
+ * deleting the file turns it off (README). Read at each use, so the relay and a restart agree. */
+export function savedOsCheck(home: string): boolean {
+  let text: string;
+  try {
+    text = readFileSync(osCheckPath(home), 'utf8');
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
+  }
+  return text.trim() === 'on';
+}
+
+/** Turns the check at Allow on or off. On is written beside, then moved into place, private to this user; off removes
+ * the file. The relay asks the computer before it turns the check on or off (src/relay/relay.ts). */
+export function saveOsCheck(home: string, on: boolean): void {
+  const path = osCheckPath(home);
+  if (!on) {
+    rmSync(path, { force: true });
+    return;
+  }
+  const draft = `${path}.${process.pid}.${randomBytes(4).toString('hex')}`;
+  writeFileSync(draft, 'on\n', { mode: 0o600, flag: 'wx' });
+  try {
+    renameSync(draft, path);
+  } finally {
+    rmSync(draft, { force: true });
+  }
 }
 
 /** What a token file holds: 32 random bytes in hex (a line end, LF or CRLF, is trimmed). */

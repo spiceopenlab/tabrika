@@ -5,6 +5,20 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.13.1 (2026-12-20)
+
+- **Optional: Touch ID or Windows Hello at Allow.** Right-click the Tabrika icon and tick "Ask Touch ID or Windows Hello
+  at Allow" (off until you do; shown on a Mac or Windows PC that can ask, never on Linux). With it on, Tabrika records
+  an Allow, of a pairing link or of an agent's first change on a Write site, only once your computer's own check passes.
+  Its prompt names the agent, the browser profile and the end of the pairing.
+- **A no is a no.** A no, no answer in 60 seconds, or a check that fails pairs nothing: the page says "Not confirmed",
+  and the agent asks again with a new link. A first change stays at Read. When the computer cannot ask right now, the
+  page says so and waits; untick the item to go on without it.
+- **Turning it on or off asks too.** Ticking the item asks your computer's check once, and it turns on only if you
+  pass (else it stays off and says why). Unticking it asks first while your computer can ask, so a program that clicks
+  for you cannot turn it off and then click Allow. If the check ever refuses everything, deleting the file `os-check`
+  in Tabrika's folder turns it off. SECURITY.md says what the check proves and what it does not.
+
 ## 0.13.0 (2026-12-20)
 
 - **A Write site starts at Read until you allow the agent's first change there.** The first time an agent tries to
