@@ -69,6 +69,7 @@ import {
   endedBy,
   forgotBy,
   forgotKey,
+  fromConsentPage,
   grantFrom,
   isAgentName,
   type LocalAgents,
@@ -1192,7 +1193,7 @@ async function tellPage(prompt: PairPrompt): Promise<void> {
 /** Messages from the consent page: it reads its tab's prompt, and sends the person's click. */
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   const tabId = sender.tab?.id;
-  if (sender.id !== chrome.runtime.id || tabId === undefined || sender.url?.split('#')[0] !== PAIR_PAGE) return false;
+  if (sender.id !== chrome.runtime.id || tabId === undefined || !fromConsentPage(sender.url, PAIR_PAGE)) return false;
   const { kind, allow, grant, typed, name } = (typeof message === 'object' && message !== null ? message : {}) as {
     kind?: unknown;
     allow?: unknown;

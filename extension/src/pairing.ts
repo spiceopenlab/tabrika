@@ -136,6 +136,13 @@ export function meetingPointSwap(
   return { tabId: details.tabId, url: `${page}?${params}`, address: `https://${parsed.hostname}${parsed.pathname}` };
 }
 
+/** Whether a message comes from the consent page (`page`, its full address), with or without a query or a fragment.
+ * Chrome keeps the address a page loaded with as the sender's, even after the page drops its query
+ * (`history.replaceState`): a card the swap opened (`meetingPointSwap`) still names the link it carried. */
+export function fromConsentPage(url: string | undefined, page: string = CONSENT_PAGE): boolean {
+  return url !== undefined && url.split(/[?#]/)[0] === page;
+}
+
 /** The remote link a consent page's address carries after the swap (`meetingPointSwap`), as the meeting point's address
  * it stood for; undefined for any other address, the consent page's own with no parameters included. */
 export function swappedLink(url: string, page: string = CONSENT_PAGE): string | undefined {

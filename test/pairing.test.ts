@@ -25,6 +25,7 @@ import {
   firstChoice,
   forgotBy,
   forgotKey,
+  fromConsentPage,
   type GrantAsk,
   type GrantChoice,
   grantFrom,
@@ -1218,6 +1219,25 @@ describe('the swap before a meeting point loads (AT14)', () => {
     assert.deepEqual(params, { meetingPoint: host, path: '/pair/abc', fragment: 'code' });
     assert.equal(swappedLink(swap.url, page), top.url, 'the consent page reads the link back');
     assert.equal(meetingPointSwap(top, host)?.url.startsWith(`${CONSENT_PAGE}?`), true);
+  });
+
+  it('takes the answers of the card the swap opened, as Chrome keeps the address a page loaded with', () => {
+    const swap = meetingPointSwap(top, host, page);
+    assert.ok(swap);
+    // Chrome names the sender by this address even after the page drops its query: a check of the address alone
+    // dropped every answer of a remote link's card, its code, Allow and Refuse
+    assert.equal(fromConsentPage(swap.url, page), true);
+    assert.equal(fromConsentPage(page, page), true);
+    assert.equal(fromConsentPage(`${page}#write/abc/crm.example.com`, page), true);
+    for (const url of [
+      undefined,
+      'chrome-extension://abc/page/other.html',
+      'chrome-extension://abc/page/pair.html.evil',
+      'chrome-extension://abd/page/pair.html',
+      `https://${host}/pair/abc#code`,
+    ]) {
+      assert.equal(fromConsentPage(url, page), false, url);
+    }
   });
 
   it('gives nothing for frame 1, the path /other, another host, or no meeting point saved', () => {

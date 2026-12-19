@@ -5,6 +5,13 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.13.3 (2026-12-20)
+
+- **A link from another computer can be answered again.** Since 0.13.0 the card of a link through your meeting point
+  showed, but took no answer: typing the code, Allow and Refuse all ended in "Tabrika does not answer". Chrome keeps
+  the address a page opened with, and Tabrika refused the card's messages because that address carried the link.
+  Nothing was ever paired by mistake. The card now answers.
+
 ## 0.13.2 (2026-12-20)
 
 - **A paired agent opens tabs again.** Since 0.11.0 Chrome refused the rule that keeps a paired agent off local and
