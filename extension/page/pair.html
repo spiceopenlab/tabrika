@@ -14,6 +14,11 @@
         --line: #d9d4e2;
         --accent: #6b3fa0;
         --ring: #8b5cc8;
+        --warn: #8a5300;
+        --warn-back: #fff3d6;
+        --danger: #b3261e;
+        --danger-back: #fde8e6;
+        --good: #1e6b3a;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -24,6 +29,11 @@
           --line: #3a3543;
           --accent: #c9a6f2;
           --ring: #b48be6;
+          --warn: #f4c46a;
+          --warn-back: #362a10;
+          --danger: #ffb4ab;
+          --danger-back: #3d1411;
+          --good: #8fd6a5;
         }
       }
       * {
@@ -105,11 +115,79 @@
         opacity: 0.5;
         cursor: default;
       }
-      .number {
-        font: 600 40px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      .who {
+        border-left: 4px solid var(--line);
+        padding: 2px 0 2px 12px;
+        margin: 0 0 12px;
+      }
+      .who h1 {
+        margin: 0 0 4px;
+      }
+      .who.warning,
+      .who.danger {
+        border-radius: 0 8px 8px 0;
+        padding: 8px 12px;
+      }
+      .who.warning {
+        border-color: var(--warn);
+        background: var(--warn-back);
+      }
+      .who.warning h1 {
+        color: var(--warn);
+      }
+      .who.danger {
+        border-color: var(--danger);
+        background: var(--danger-back);
+      }
+      .who.danger h1 {
+        color: var(--danger);
+      }
+      .calls {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      .field {
+        display: grid;
+        gap: 4px;
+        margin: 0 0 12px;
+      }
+      .field > label {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .input {
+        font: inherit;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 8px 10px;
+        background: var(--card);
+        color: var(--text);
+        min-width: 0;
+      }
+      .input.code {
+        font: 600 24px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace;
         font-variant-numeric: tabular-nums;
-        letter-spacing: 0.08em;
-        margin: 16px 0;
+        letter-spacing: 0.18em;
+        width: 11ch;
+      }
+      .input:read-only {
+        opacity: 0.8;
+      }
+      .note {
+        font-size: 14px;
+        margin: 0;
+      }
+      .note.bad {
+        color: var(--danger);
+      }
+      .note.good {
+        color: var(--good);
+      }
+      .grant {
+        font-weight: 600;
+        margin: 4px 0 8px;
       }
       .why {
         overflow-wrap: anywhere;
@@ -221,12 +299,34 @@
   <body>
     <main aria-live="polite">
       <p class="brand">Tabrika</p>
-      <h1 id="title" tabindex="-1">Checking this link…</h1>
+      <div id="who">
+        <h1 id="title" tabindex="-1">Checking this link…</h1>
+        <p id="calls" class="calls" hidden></p>
+      </div>
       <p id="lead" hidden></p>
       <p id="why" class="why" hidden></p>
-      <p id="number" class="number" hidden></p>
+      <div id="code-field" class="field" hidden>
+        <label id="code-label" for="code">The code the agent shows</label>
+        <input
+          id="code"
+          class="input code"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="9"
+          aria-describedby="code-note"
+        />
+        <p id="code-note" class="note" hidden></p>
+      </div>
+      <div id="name-field" class="field" hidden>
+        <label for="name">Save it as</label>
+        <input id="name" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="name-why" />
+        <p id="name-why" class="note bad" hidden></p>
+      </div>
       <fieldset id="choice" class="choice" hidden>
         <legend class="visually-hidden">The sites and the length</legend>
+        <p id="grant" class="grant" hidden></p>
         <ul id="sites" class="sites"></ul>
         <p class="key">Each site includes its subdomains.</p>
         <p class="row">
@@ -241,6 +341,7 @@
       <p id="status" class="status" hidden></p>
       <div id="buttons" class="buttons" hidden>
         <button id="cancel" type="button" hidden>Cancel</button>
+        <button id="different" type="button" hidden>This is a different agent</button>
         <button id="refuse" type="button">Refuse</button>
         <button id="allow" type="button" class="allow">Allow</button>
       </div>

@@ -1,16 +1,164 @@
-// A relay on a temporary folder and a free port, a fake extension on its socket, and a CDP client for agents.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer, connect as netConnect, type Socket } from 'node:net';
+// A relay on a temporary folder and a free port, a fake extension on its socket, and a CDP client for agents; and, for
+// the key proof (0.12.0), an agent's own folder, the browser profile's key the fake extension holds, and a fake key
+// signer. Every key here is made for the test, in memory or in a temporary folder: never the person's.
+import { generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Duplex } from 'node:stream';
+import type { TLSSocket } from 'node:tls';
 import { WebSocket } from 'ws';
-import type { Command, Event, Operation, Request, SavedFile, Target } from '../extension/src/protocol.ts';
+import type {
+  Command,
+  Event,
+  KeyVerdict,
+  Operation,
+  Request,
+  SavedFile,
+  SignedKey,
+  Target,
+} from '../extension/src/protocol.ts';
 import type { Config } from '../src/relay/config.ts';
 import { encodeFrame, FrameReader } from '../src/relay/frames.ts';
+import {
+  AGENT_ALPN,
+  type AgentSigner,
+  fingerprintOf,
+  type Role,
+  signedText,
+  verifyProof,
+} from '../src/relay/key-proof.ts';
 import { Relay, type RelayOptions } from '../src/relay/relay.ts';
+import {
+  agentConnection,
+  linkBrowserSeat,
+  linkKey,
+  randomId,
+  randomSecret,
+  seatHash,
+  tlsClient,
+  tlsServer,
+} from '../src/relay/remote.ts';
 import { VERSION } from '../src/version/version.ts';
+import type { MemoryMeetingPoint } from './meeting-point.ts';
 
 export const TOKEN = 'a'.repeat(64);
+
+/** The folders `agentHome` made, removed by `removeAgentHomes`. */
+const agentHomes: string[] = [];
+
+/** A new folder that stands for an agent's $TABRIKA_HOME, on its own computer: never the real one. */
+export function agentHome(): string {
+  const home = mkdtempSync(join(tmpdir(), 'tabrika-agent-'));
+  agentHomes.push(home);
+  return home;
+}
+
+/** Removes every folder `agentHome` made. */
+export function removeAgentHomes(): void {
+  for (const home of agentHomes.splice(0)) rmSync(home, { recursive: true, force: true });
+}
+
+/** A new ECDSA P-256 key pair, and its public key as SPKI DER, base64url. */
+export function testKey(): { privateKey: KeyObject; key: string; fingerprint: string } {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const key = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+  return { privateKey, key, fingerprint: fingerprintOf(key) };
+}
+
+/** An agent signer holding a test key, as the key file does. */
+export function testSigner(key = testKey()): AgentSigner & { key: string; fingerprint: string } {
+  return {
+    key: key.key,
+    fingerprint: key.fingerprint,
+    sign: async (value) => signAs(key.privateKey, key.key, 'agent', value),
+  };
+}
+
+/** Two byte streams back to back, like the two sockets of one connection. */
+export function streamPair(): [Duplex, Duplex] {
+  const ends: Duplex[] = [];
+  for (let at = 0; at < 2; at++) {
+    ends.push(
+      new Duplex({
+        read() {},
+        write(chunk, _encoding, done) {
+          const other = ends[1 - at];
+          setImmediate(() => other?.push(chunk));
+          done();
+        },
+        final(done) {
+          ends[1 - at]?.push(null);
+          done();
+        },
+      }),
+    );
+  }
+  return [ends[0] as Duplex, ends[1] as Duplex];
+}
+
+/** One TLS-PSK connection, the agent's end and the relay's, with the key proof's ALPN offered (and picked when
+ * `keys`), as a remote pairing's first connection runs it; `alpn` null: an agent older than 0.12.0, which offers none. */
+export async function tlsPair(
+  keys = true,
+  alpn: readonly string[] | null = AGENT_ALPN,
+): Promise<{ agent: TLSSocket; relay: TLSSocket }> {
+  const psk = Buffer.alloc(32, 7);
+  const [agentSide, relaySide] = streamPair();
+  const [agent, relay] = await Promise.all([
+    tlsClient(agentSide, 'link', psk, alpn ?? undefined),
+    tlsServer(
+      relaySide,
+      () => psk,
+      () => keys,
+    ).then(({ socket }) => socket),
+  ]);
+  return { agent, relay };
+}
+
+/** A remote link an agent made (its room at the meeting point), opened in `extension`'s tab: its pages, and the
+ * agent's first connection with the link's key, offering `alpn` (none: an agent older than 0.12.0). */
+export async function openLink(
+  meetingPoint: MemoryMeetingPoint,
+  extension: FakeExtension,
+  options: { agent?: string; forMs?: number; sites?: string; tabId?: number } = {},
+) {
+  const { agent = 'my-agent', forMs = 8 * 3_600_000, sites = 'r:example.com', tabId = 7 } = options;
+  const id = randomId();
+  const code = randomSecret();
+  const agentSeat = randomSecret();
+  await meetingPoint.create(id, seatHash(agentSeat), seatHash(linkBrowserSeat(code)));
+  extension.send({ event: 'pairOpened', tabId, id, code, remote: { agent, forMs, host: meetingPoint.host, sites } });
+  const pages = () => extension.sent('pairPrompt').filter((request) => request.link === id);
+  const page = (state: string, ms = 3000) =>
+    until(() => pages().find((request) => request.state === state), `the ${state} page`, ms);
+  const connect = (alpn?: readonly string[], ms = 3000) =>
+    until(
+      () =>
+        agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, agent, forMs, sites), alpn).catch(
+          () => undefined,
+        ),
+      'the first handshake',
+      ms,
+    );
+  /** Whether the room is gone: the agent's seat opens nothing (404). */
+  const roomGone = () =>
+    agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, agent, forMs, sites)).then(
+      (socket) => {
+        socket.destroy();
+        return false;
+      },
+      (error: unknown) => (error as { status?: number }).status === 404,
+    );
+  return { id, code, agent, agentSeat, pages, page, connect, roomGone };
+}
+
+/** A signature by `privateKey` over `tabrika-keys/1` ‖ `role` ‖ the value, as the key proof makes it. */
+export function signAs(privateKey: KeyObject, key: string, role: Role, value: Buffer): SignedKey {
+  const sig = sign('sha256', signedText(role, value), { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return { key, sig: sig.toString('base64url') };
+}
 export const AUTH = { authorization: `Bearer ${TOKEN}` };
 
 export async function freePort(): Promise<number> {
@@ -88,6 +236,9 @@ export class FakeExtension {
   /** As a 0.11.0 extension does once its rules are set: each pairing with sites in a `pairings` list is held
    * (`grantHeld`). False stands for one that cannot hold them (no site access) or is older than 0.11.0. */
   holdsGrants = true;
+  /** As a 0.12.0 extension: this profile's key, and the agent keys the person saved, by fingerprint. */
+  readonly browserKey = testKey();
+  readonly savedAgents = new Map<string, { name: string; since: string }>();
   /** The asks waiting for the person's click. */
   private readonly localWaiting: ((allow: boolean) => void)[] = [];
   private readonly socket: Socket;
@@ -229,7 +380,85 @@ export class FakeExtension {
         return { result: null };
       case 'localAsk':
         return { result: false }; // answered in `handle`
+      case 'signExporter': {
+        // As the extension: a value of 32 bytes and the agent's signature over it, else it signs nothing.
+        const value = Buffer.from(request.value, 'base64url');
+        if (value.length !== 32 || !verifyProof(request.agent, 'agent', value)) return { error: 'not signed' };
+        const signed = signAs(this.browserKey.privateKey, this.browserKey.key, 'browser', value);
+        return { result: { ...signed, verdict: this.verdictOf(fingerprintOf(request.agent.key), request.calls) } };
+      }
+      case 'nameCheck': {
+        const looksLike = this.looksLike(request.calls);
+        return { result: looksLike === undefined ? {} : { looksLike } };
+      }
+      case 'lookupAgain':
+        return { result: { saved: this.savedAgents.has(request.fingerprint) } };
     }
+  }
+
+  /** What this profile holds of an agent's key: saved under a name, or not, or not but under a lookalike name. */
+  private verdictOf(fingerprint: string, calls: string): KeyVerdict {
+    const saved = this.savedAgents.get(fingerprint);
+    if (saved !== undefined) return { kind: 'saved', name: saved.name, since: saved.since };
+    const name = this.looksLike(calls);
+    return name === undefined ? { kind: 'unsaved' } : { kind: 'clash', name };
+  }
+
+  /** The saved name a link's name looks like (the extension's own rule is finer): the same start, in lower case. */
+  private looksLike(calls: string): string | undefined {
+    const wanted = calls.toLowerCase();
+    return [...this.savedAgents.values()].find(({ name }) => wanted.startsWith(name.toLowerCase()))?.name;
+  }
+}
+
+/** A key signer on a Unix socket of mode 600 in a folder of mode 700: one line `{"sign"}` in, one line `{"key","sig"}`
+ * out. It records every line it reads; `wrong` makes it sign another value, `other` answer with another key. */
+export class FakeSigner {
+  readonly path: string;
+  readonly folder: string;
+  readonly lines: string[] = [];
+  key = testKey();
+  wrong = false;
+  private readonly server: Server;
+
+  private constructor(folder: string, server: Server) {
+    this.folder = folder;
+    this.path = join(folder, 'signer.sock');
+    this.server = server;
+  }
+
+  static async start(mode = 0o600): Promise<FakeSigner> {
+    const parent = mkdtempSync(join(tmpdir(), 'tabrika-signer-'));
+    const folder = join(parent, 's');
+    mkdirSync(folder, { mode: 0o700 });
+    const server = createServer();
+    const signer = new FakeSigner(folder, server);
+    server.on('connection', (socket) => {
+      let got = '';
+      socket.on('data', (chunk) => {
+        got += chunk.toString('utf8');
+        const at = got.indexOf('\n');
+        if (at < 0) return;
+        const line = got.slice(0, at);
+        signer.lines.push(line);
+        const value = Buffer.from((JSON.parse(line) as { sign: string }).sign, 'base64url');
+        const signed = signAs(
+          signer.key.privateKey,
+          signer.key.key,
+          'agent',
+          signer.wrong ? Buffer.alloc(32, 1) : value,
+        );
+        socket.end(`${JSON.stringify(signed)}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(signer.path, resolve));
+    chmodSync(signer.path, mode);
+    return signer;
+  }
+
+  async stop(): Promise<void> {
+    await new Promise((resolve) => this.server.close(resolve));
+    rmSync(join(this.folder, '..'), { recursive: true, force: true });
   }
 }
 

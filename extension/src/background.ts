@@ -27,11 +27,34 @@ import {
   tabPlan,
   whenClosedPlan,
 } from './grant-rules.js';
+import { AGENTS_KEY, indexedDbKeys, storedAgents } from './key-store.js';
+import {
+  type ForgetStep,
+  forgetPlan,
+  forget as forgetSaved,
+  fromBase64url,
+  isSaved,
+  type KnownAgent,
+  listAgents,
+  lookAlike,
+  lookup,
+  nameFree,
+  OWED_FORGETS_KEY,
+  owedForgetsIn,
+  owedForgetsPlan,
+  save,
+  signExporter,
+  VALUE_BYTES,
+  verifyAgent,
+} from './known-agents.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
 import {
   ACCESS_ITEM,
+  cardAllowed,
+  cardOpen,
   endedBy,
   forgotBy,
+  forgotKey,
   grantFrom,
   isAgentName,
   type LocalAgents,
@@ -39,10 +62,27 @@ import {
   localAllowed,
   menuItems,
   newInstallId,
+  type OpenedLink,
+  offersDifferent,
+  type PagePrompt,
   pairingLinkIn,
+  takesCode,
+  typedCode,
+  type Vouched,
+  vouchedPrompt,
 } from './pairing.js';
 import { leavesAgentsGroup, marksOpened, mayShowConsent, NO_GROUP } from './person-tabs.js';
-import type { Command, ExtensionMessage, PairingItem, PairPrompt, Request, SavedFile, Target } from './protocol.js';
+import type {
+  Command,
+  ExtensionMessage,
+  KeyVerdict,
+  PairingItem,
+  PairPrompt,
+  Request,
+  SavedFile,
+  SignedKey,
+  Target,
+} from './protocol.js';
 import { AgentDownloads, bubbleQuiet } from './quiet.js';
 
 /** The native messaging host that pipes messages to the relay (installed by setup: src/setup/files.ts). */
@@ -68,11 +108,14 @@ const activeTabs = new Map<number, number>();
 let ownersTurn = Promise.resolve();
 /** Reads of the tabs' state for the relay, one at a time, in order (see inReadTurn). */
 let readTurn: Promise<unknown> = Promise.resolve();
+/** Whether this connection's first list of pairings came yet: the Forgets owed to the relay go again with it. */
+let listedOnce = false;
 
 function connect(): void {
   if (port) return;
   port = chrome.runtime.connectNative(HOST);
   said = {}; // a new connection has heard nothing of the pairings' rules
+  listedOnce = false; // nor of the Forgets owed to the relay
   port.onMessage.addListener((request: Request) => void handle(request));
   port.onDisconnect.addListener(() => {
     console.warn('tabrika: relay link closed:', chrome.runtime.lastError?.message ?? 'host exited');
@@ -134,6 +177,7 @@ async function profileName(): Promise<string> {
   }
 }
 
+/** Posts to the relay; a message sent while the port is down is lost (a Forget keeps what it owes: settleForgets). */
 function send(message: ExtensionMessage): void {
   port?.postMessage(message);
 }
@@ -173,6 +217,11 @@ async function perform(request: Request): Promise<unknown> {
     case 'pairings':
       relayPort = request.port;
       meetingPoint = request.meetingPoint;
+      // the Forgets the relay may not have heard go again with this connection's first list, until it lists them no more
+      settleForgets(request.list, !listedOnce).catch((error: unknown) =>
+        console.warn('tabrika: the Forgets owed to the relay were not settled:', error),
+      );
+      listedOnce = true;
       await showPairings(request.list);
       // Each connection starts with this list: the rules of the pairings it names are checked, then said held.
       holdPairings(request.list).catch(grantsFailed);
@@ -188,6 +237,13 @@ async function perform(request: Request): Promise<unknown> {
         if (left.length > 0) throw new Error(`tabrika: tabs ${left.join(', ')} of the pairing did not close`);
       });
       return null;
+    case 'signExporter':
+      return signFor(request);
+    case 'nameCheck':
+      return nameCheckFor(request);
+    case 'lookupAgain':
+      // asked as the relay records an Allow: a key forgotten since its card opened pairs nothing
+      return { saved: await isSaved(agentStore, request.fingerprint) };
   }
 }
 
@@ -839,11 +895,44 @@ let meetingPoint: string | undefined;
 /** The consent page's address. */
 const PAIR_PAGE = chrome.runtime.getURL('page/pair.html');
 
-/** The tabs showing a pairing link's consent page: the link's id and code, and what the relay last said for it. */
-const pairTabs = new Map<number, { id: string; code: string; prompt?: PairPrompt }>();
+/** A tab showing a pairing link's consent page: the link's id and code, the agent and length a remote link names, and
+ * what the page shows, from what the relay last said for it. */
+interface PairTab {
+  id: string;
+  code: string;
+  remote?: OpenedLink['remote'];
+  prompt?: PagePrompt;
+}
+
+/** The tabs showing a pairing link's consent page. */
+const pairTabs = new Map<number, PairTab>();
 
 /** The states of a link's page that the relay still moves on; past them the page says how it ended. */
-const OPEN_STATES: readonly PairPrompt['state'][] = ['ask', 'connecting', 'check', 'meeting-point-down'];
+const OPEN_STATES: readonly PairPrompt['state'][] = [
+  'ask',
+  'meeting-point-down',
+  'waiting-agent',
+  'known',
+  'known-code',
+  'new',
+  'older',
+  'name-clash',
+  'code-wrong',
+];
+/** The states after which the relay says nothing more of a link. */
+const ENDED_STATES: readonly PairPrompt['state'][] = [
+  'allowed',
+  'refused',
+  'used',
+  'expired',
+  'unknown',
+  'stopped',
+  'restarted',
+  'answer-refused',
+  'no-sites',
+  'code-locked',
+  'signature-bad',
+];
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url === undefined) return;
@@ -863,6 +952,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 /** The relay's link closed (it restarted, or Tabrika stopped): every page still waiting on it loses its link, and says
  * so (`restarted`) instead of waiting for good; a local ask the relay will not hear the answer of says so too. */
 function lostPairPages(): void {
+  linkKeys.clear();
   for (const [tabId, tab] of pairTabs) {
     if (tab.prompt !== undefined && !OPEN_STATES.includes(tab.prompt.state)) continue;
     pairTabs.delete(tabId);
@@ -951,14 +1041,32 @@ async function isDebugged(tabId: number): Promise<boolean> {
 }
 
 /** What the relay says a consent page shows: kept for the page to read, and passed to it at once. The page writes its
- * own words from it (pairing.ts, `pageView`). */
+ * own words from it (pairing.ts, `pageView`). A remote link's card shows only what this extension vouched for its agent
+ * (pairing.ts, `vouchedPrompt`): a card naming a saved agent this profile did not vouch for ends the link. Once a link
+ * is allowed, the key its agent proved is saved under the name the person kept, even when its tab closed already. */
 async function showPrompt(prompt: PairPrompt): Promise<void> {
+  const entry = linkKeys.get(prompt.link);
+  const kept = prompt.state === 'allowed' && entry !== undefined ? await keepAgent(entry) : undefined;
+  if (ENDED_STATES.includes(prompt.state)) linkKeys.delete(prompt.link);
   const tab = pairTabs.get(prompt.tabId);
   if (tab === undefined || tab.id !== prompt.link) return;
+  let shown: PagePrompt = vouchedPrompt(prompt, entry?.vouched, tab.remote?.agent);
+  if (shown.state === 'signature-bad' && prompt.state !== 'signature-bad') {
+    linkKeys.delete(prompt.link);
+    send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow: false });
+  }
   // An ask that names its sites, while the rules could not hold them: the page says what is missing, and has no Allow.
-  const names = prompt.state === 'ask' && prompt.sites !== undefined && prompt.sites.length > 0;
-  tab.prompt = names && !(await readHostAccess()) ? { ...prompt, state: 'no-access' } : prompt;
-  await tellPage(tab.prompt);
+  const names = (shown.state === 'ask' || cardOpen(shown.state)) && shown.sites !== undefined && shown.sites.length > 0;
+  if (names && !(await readHostAccess())) shown = { ...shown, state: 'no-access' };
+  else if (shown.state === 'new' || shown.state === 'code-wrong') {
+    // the name field refuses a look-alike of a saved name
+    const saved = await listAgents(agentStore).catch((): KnownAgent[] => []);
+    shown = { ...shown, taken: saved.map(({ name }) => name) };
+  }
+  if (kept !== undefined)
+    shown = { ...shown, card: { calls: shown.card?.calls ?? shown.agent ?? '', name: kept.name } };
+  tab.prompt = shown;
+  await tellPage(shown);
 }
 
 /** Passes a page what it shows. */
@@ -972,59 +1080,130 @@ async function tellPage(prompt: PairPrompt): Promise<void> {
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   const tabId = sender.tab?.id;
   if (sender.id !== chrome.runtime.id || tabId === undefined || sender.url?.split('#')[0] !== PAIR_PAGE) return false;
-  const { kind, allow, same, grant } = (typeof message === 'object' && message !== null ? message : {}) as {
+  const { kind, allow, grant, typed, name } = (typeof message === 'object' && message !== null ? message : {}) as {
     kind?: unknown;
     allow?: unknown;
-    same?: unknown;
     grant?: unknown;
+    typed?: unknown;
+    name?: unknown;
   };
   if (kind === 'pairPrompt') {
     reply(pairTabs.get(tabId)?.prompt ?? localTabs.get(tabId)?.prompt ?? null);
     return false;
   }
   if (kind === 'pairAnswer' && typeof allow === 'boolean') {
-    const answered = localTabs.has(tabId) ? localAnswer(tabId, allow) : pairAnswer(tabId, allow, grant);
+    const answered = localTabs.has(tabId)
+      ? localAnswer(tabId, allow)
+      : pairAnswer(tabId, allow, { grant, typed, name });
     void answered.then(reply, () => reply(false));
+    return true;
+  }
+  if (kind === 'pairCode' && typeof typed === 'string') {
+    void pairCode(tabId, typed).then(reply, () => reply(false));
+    return true;
+  }
+  if (kind === 'pairDifferent') {
+    void pairDifferent(tabId).then(reply, () => reply(false));
     return true;
   }
   if (kind === 'pairCancel') {
     void pairCancel(tabId).then(reply, () => reply(false));
     return true;
   }
-  if (kind === 'pairConfirm' && typeof same === 'boolean') {
-    void pairConfirm(tabId, same).then(reply, () => reply(false));
-    return true;
-  }
   return false;
 });
+
+/** What a page sent with Allow: the sites and length kept, the code typed, a new agent's name; checked here, never
+ * passed on as sent. */
+interface SentAnswer {
+  grant?: unknown;
+  typed?: unknown;
+  name?: unknown;
+}
 
 /** The person clicked Allow or Refuse on the consent page of `tabId`: the relay gets the answer with the link's code.
  * On a link that names its sites, Allow carries what the person kept (`sent`), forwarded only when it holds the same or
  * fewer sites than the ask the relay sent, with the same or less access, and a length on the page's menu (pairing.ts,
  * `grantFrom`); else nothing is sent. A link that names no sites (an older agent, while the relay still takes one) is
- * answered with Allow alone. */
-async function pairAnswer(tabId: number, allow: boolean, sent: unknown): Promise<boolean> {
+ * answered with Allow alone. On a remote link's card, Allow goes only when the card offers it (`cardAnswer`); Refuse
+ * goes from any of its states that can be answered, waiting for the agent included, and ends the link and its room. */
+async function pairAnswer(tabId: number, allow: boolean, sent: SentAnswer): Promise<boolean> {
   const tab = pairTabs.get(tabId);
   const prompt = tab?.prompt;
-  if (tab === undefined || prompt?.state !== 'ask' || port === undefined) return false;
+  if (tab === undefined || prompt === undefined || port === undefined) return false;
+  if (prompt.state !== 'ask' && !cardOpen(prompt.state)) return false;
   if (!(await mayAnswerIn(tabId))) return false;
-  if (!allow || prompt.sites === undefined || prompt.sites.length === 0) {
+  if (!allow) {
     send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
     return true;
   }
-  const grant = grantFrom({ sites: prompt.sites, askedForMs: prompt.askedForMs }, sent);
+  if (prompt.state !== 'ask') return cardAnswer(tab, prompt, sent);
+  if (prompt.sites === undefined || prompt.sites.length === 0) {
+    send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
+    return true;
+  }
+  const grant = grantFrom({ sites: prompt.sites, askedForMs: prompt.askedForMs }, sent.grant);
   if (grant === undefined) return false;
   send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow, grant });
   return true;
 }
 
-/** The person clicked Cancel on a remote link's page while it waits for the agent or for the number check: the relay
- * ends the pairing and its room (a no, sent with the link's code). */
+/** Allow on a remote link's card: only when the card offers it (a known agent, or a code the relay took), with a grant
+ * within the ask, the typed code, and on a new key's card a name that looks like no saved agent's, checked here again
+ * against the agents saved now. The name is kept for the save once the link is allowed. */
+async function cardAnswer(tab: PairTab, prompt: PagePrompt, sent: SentAnswer): Promise<boolean> {
+  const answer = cardAllowed(prompt, sent);
+  if (answer === undefined) return false;
+  let name: string | undefined;
+  if (answer.named) {
+    const check = nameFree(typeof sent.name === 'string' ? sent.name : '', await listAgents(agentStore));
+    if (!check.ok) return false;
+    name = check.name;
+    const entry = linkKeys.get(tab.id);
+    if (entry !== undefined) entry.name = name;
+  }
+  send({
+    event: 'pairAnswer',
+    id: tab.id,
+    code: tab.code,
+    allow: true,
+    ...(answer.grant === undefined ? {} : { grant: answer.grant }),
+    ...(answer.typed === undefined ? {} : { typed: answer.typed }),
+    ...(name === undefined ? {} : { name }),
+  });
+  return true;
+}
+
+/** The person typed the code on a remote link's card: its six digits go to the relay, which checks them against the
+ * code it derived; only while the card waits for the code. */
+async function pairCode(tabId: number, typed: string): Promise<boolean> {
+  const tab = pairTabs.get(tabId);
+  const prompt = tab?.prompt;
+  const digits = typedCode(typed);
+  if (tab === undefined || prompt === undefined || port === undefined || digits === undefined) return false;
+  if (!takesCode(prompt) || !(await mayAnswerIn(tabId))) return false;
+  send({ event: 'pairCode', id: tab.id, code: tab.code, typed: digits });
+  return true;
+}
+
+/** The person chose "This is a different agent" on the red card of a key not saved whose name looks like a saved
+ * agent's: the relay sends the card again as a new key's, which this extension then lets show. */
+async function pairDifferent(tabId: number): Promise<boolean> {
+  const tab = pairTabs.get(tabId);
+  const prompt = tab?.prompt;
+  if (tab === undefined || prompt === undefined || port === undefined || !offersDifferent(prompt)) return false;
+  if (!(await mayAnswerIn(tabId))) return false;
+  const entry = linkKeys.get(tab.id);
+  if (entry !== undefined) entry.vouched = { ...entry.vouched, different: true };
+  send({ event: 'pairDifferent', id: tab.id, code: tab.code });
+  return true;
+}
+
+/** The person clicked Cancel on a remote link's page while it waits for its meeting point: the relay ends the pairing
+ * and its room (a no, sent with the link's code). */
 async function pairCancel(tabId: number): Promise<boolean> {
   const tab = pairTabs.get(tabId);
-  const state = tab?.prompt?.state;
-  if (tab === undefined || port === undefined) return false;
-  if (state !== 'connecting' && state !== 'check' && state !== 'meeting-point-down') return false;
+  if (tab === undefined || port === undefined || tab.prompt?.state !== 'meeting-point-down') return false;
   if (!(await mayAnswerIn(tabId))) return false;
   send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow: false });
   return true;
@@ -1035,14 +1214,188 @@ async function mayAnswerIn(tabId: number): Promise<boolean> {
   return !(await isAgentsOwn(tabId)) && !(await isDebugged(tabId)) && (await consentAllowedIn(tabId));
 }
 
-/** The person compared a remote pairing's number with the agent's on the page of `tabId`: the relay gets the answer
- * with the link's code. */
-async function pairConfirm(tabId: number, same: boolean): Promise<boolean> {
-  const tab = pairTabs.get(tabId);
-  if (tab?.prompt?.state !== 'check' || port === undefined) return false;
-  if (!(await mayAnswerIn(tabId))) return false;
-  send({ event: 'pairConfirm', id: tab.id, code: tab.code, same });
-  return true;
+// ---- known keys (0.12.0) -------------------------------------------------------------------------------------------
+// The relay asks, for a remote link's first connection, this profile's signature over the value that connection exports
+// (`signExporter`), with the agent's key and its own signature, or, when the agent showed no key, whether its name looks
+// like a saved agent's (`nameCheck`); and asks again as it records an Allow (`lookupAgain`). This profile's key lives in
+// IndexedDB and is never exported; the agents the person allowed live in chrome.storage.local (key-store.ts).
+
+const keyStore = indexedDbKeys();
+const agentStore = storedAgents();
+
+/** What this extension vouched for a remote link (by link id): the key its agent proved, with its fingerprint, and the
+ * verdict on it, or that it showed none; and the name the person kept with Allow. Kept until the link ends. */
+interface LinkKey {
+  key?: string;
+  fingerprint?: string;
+  vouched: Vouched;
+  name?: string;
+}
+
+const linkKeys = new Map<string, LinkKey>();
+/** No profile has this many links waiting at once (the relay holds 5). */
+const LINK_KEYS_MAX = 32;
+
+function rememberLink(link: string, entry: LinkKey): void {
+  linkKeys.delete(link);
+  linkKeys.set(link, entry);
+  for (const oldest of linkKeys.keys()) {
+    if (linkKeys.size <= LINK_KEYS_MAX) break;
+    linkKeys.delete(oldest);
+  }
+}
+
+/** The tab whose card shows link `link`, a remote one. */
+function remoteCardOf(link: string): (PairTab & { remote: NonNullable<PairTab['remote']> }) | undefined {
+  for (const tab of pairTabs.values()) {
+    if (tab.id === link && tab.remote !== undefined) return { ...tab, remote: tab.remote };
+  }
+  return undefined;
+}
+
+type Asked<O extends Request['op']> = Extract<Request, { op: O }>;
+
+/** Signs the value a remote link's first connection exports, only for a link whose card this profile shows under the
+ * name its link gives, only 32 bytes, and only once the agent's own signature over it verifies; and says what this
+ * profile holds of the agent's key. */
+async function signFor({
+  link,
+  value,
+  agent,
+  calls,
+}: Asked<'signExporter'>): Promise<SignedKey & { verdict: KeyVerdict }> {
+  const tab = remoteCardOf(link);
+  if (tab === undefined || calls !== tab.remote.agent)
+    throw new Error('tabrika: no card of this profile shows that link');
+  const bytes = fromBase64url(value);
+  if (bytes?.length !== VALUE_BYTES) throw new Error(`tabrika: a connection's exported value is ${VALUE_BYTES} bytes`);
+  const { key, sig } = (typeof agent === 'object' && agent !== null ? agent : {}) as Partial<SignedKey>;
+  if (typeof key !== 'string' || typeof sig !== 'string' || !(await verifyAgent(key, sig, bytes))) {
+    throw new Error("tabrika: the agent's signature does not verify");
+  }
+  const { fingerprint, verdict } = await lookup(agentStore, key, calls);
+  const signed = await signExporter(keyStore, bytes);
+  rememberLink(link, { key, fingerprint, vouched: { verdict } });
+  return { ...signed, verdict };
+}
+
+/** For a remote link whose agent showed no key: the saved agent whose name its link's name looks like, if any. */
+async function nameCheckFor({ link, calls }: Asked<'nameCheck'>): Promise<{ looksLike?: string }> {
+  const tab = remoteCardOf(link);
+  if (tab === undefined || calls !== tab.remote.agent)
+    throw new Error('tabrika: no card of this profile shows that link');
+  const looksLike = lookAlike(await listAgents(agentStore), calls);
+  rememberLink(link, { vouched: { noKey: true, looksLike } });
+  return looksLike === undefined ? {} : { looksLike };
+}
+
+/** Once a link is allowed: the key its agent proved, saved under the name the person kept, or seen now when it was
+ * known already and is still saved (a key forgotten meanwhile is not saved again). An agent that showed no key saves
+ * nothing. */
+async function keepAgent(entry: LinkKey): Promise<KnownAgent | undefined> {
+  const verdict = entry.vouched.verdict;
+  if (entry.key === undefined || entry.fingerprint === undefined || verdict === undefined) return undefined;
+  try {
+    if (verdict.kind === 'saved') {
+      return (await isSaved(agentStore, entry.fingerprint))
+        ? await save(agentStore, entry.key, verdict.name, new Date())
+        : undefined;
+    }
+    if (entry.name === undefined) return undefined;
+    const made = await save(agentStore, entry.key, entry.name, new Date());
+    // a key forgotten, then saved again: no Forget owed for it can end its new pairing
+    await changeOwedForgets((owed) => owed.filter((fingerprint) => fingerprint !== made.fingerprint)).catch(() => {});
+    return made;
+  } catch (error) {
+    console.warn('tabrika: the agent was not saved:', error instanceof Error ? error.message : error);
+    return undefined;
+  }
+}
+
+/** Forget for a known agent, from the icon's menu: its key goes from this profile, its live pairings end and their tabs
+ * close, any card open for its key closes (its link refused), the relay hears `forgetAgent`, and the person is told
+ * (known-agents.ts, `forgetPlan`). Nothing more happens when the key could not be removed. Once it is, the Forget is
+ * kept as owed until a list of the relay's no longer carries that key's pairings (`settleForgets`), so one sent while
+ * the port was down reaches the relay when it connects again. */
+async function forgetKnown(fingerprint: string): Promise<void> {
+  const agent = (await listAgents(agentStore)).find((each) => each.fingerprint === fingerprint);
+  if (agent === undefined) return;
+  const pairings = await Promise.all(
+    livePairings
+      .filter((pairing) => pairing.fingerprint === fingerprint)
+      .map(async ({ id }) => ({ id, fingerprint, tabIds: await pairingTabs(id).catch((): number[] => []) })),
+  );
+  const cards = [...pairTabs].flatMap(([tabId, tab]) =>
+    linkKeys.get(tab.id)?.fingerprint === fingerprint ? [{ tabId, link: tab.id, fingerprint }] : [],
+  );
+  for (const [link, entry] of linkKeys) if (entry.fingerprint === fingerprint) linkKeys.delete(link);
+  for (const step of forgetPlan(agent, pairings, cards)) {
+    if ('remove' in step) {
+      await forgetSaved(agentStore, step.remove);
+      await changeOwedForgets((owed) => (owed.includes(fingerprint) ? owed : [...owed, fingerprint])).catch(
+        (error: unknown) => console.warn('tabrika: a Forget owed to the relay was not kept:', error),
+      );
+      continue;
+    }
+    await forgetStep(step).catch((error: unknown) => console.warn('tabrika: a step of Forget failed:', error));
+  }
+}
+
+/** The Forgets owed to the relay, kept in chrome.storage.local and changed one at a time: `change` gives the new list. */
+let owedTurn: Promise<unknown> = Promise.resolve();
+function changeOwedForgets(change: (owed: string[]) => string[]): Promise<void> {
+  const next = owedTurn.then(async () => {
+    const stored: Record<string, unknown> = await chrome.storage.local.get(OWED_FORGETS_KEY);
+    const owed = owedForgetsIn(stored[OWED_FORGETS_KEY]);
+    const kept = change(owed);
+    if (kept.length !== owed.length || kept.some((fingerprint, at) => fingerprint !== owed[at]))
+      await chrome.storage.local.set({ [OWED_FORGETS_KEY]: kept });
+  });
+  owedTurn = next.catch(() => {});
+  return next;
+}
+
+/** With a list of the relay's live pairings: the Forgets owed go again with a connection's first list, and a key it no
+ * longer carries a pairing of is no longer owed (known-agents.ts, `owedForgetsPlan`). */
+function settleForgets(list: readonly PairingItem[], firstOfConnection: boolean): Promise<void> {
+  return changeOwedForgets((owed) => {
+    const { send: owedMessages, keep } = owedForgetsPlan(owed, list, firstOfConnection);
+    for (const message of owedMessages) send(message);
+    return keep;
+  });
+}
+
+async function forgetStep(step: Exclude<ForgetStep, { remove: string }>): Promise<void> {
+  if ('end' in step) {
+    send({ event: 'pairEnd', id: step.end });
+  } else if ('closeTabs' in step) {
+    await inGrantsTurn(() => applyGrantSteps(closePlan(step.closeTabs.pairing)));
+    await Promise.allSettled(step.closeTabs.tabIds.map((tabId) => chrome.tabs.remove(tabId)));
+  } else if ('closeCard' in step) {
+    const { tabId, link } = step.closeCard;
+    const tab = pairTabs.get(tabId);
+    if (tab?.id === link) {
+      pairTabs.delete(tabId);
+      send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow: false });
+    }
+    await chrome.tabs.remove(tabId);
+  } else if ('send' in step) {
+    send(step.send);
+  } else {
+    notify(step.notify);
+  }
+}
+
+/** Tells the person something, as a system notification once the extension may show one; until then, in its log. */
+function notify(text: string): void {
+  const notifications = (chrome as { notifications?: typeof chrome.notifications }).notifications;
+  if (notifications === undefined) {
+    console.warn(`tabrika: ${text}`);
+    return;
+  }
+  notifications
+    .create({ type: 'basic', iconUrl: chrome.runtime.getURL('icons/128.png'), title: 'Tabrika', message: text })
+    .catch((error: unknown) => console.warn('tabrika: a notification did not show:', error));
 }
 
 // ---- local agents: one click before a new name ---------------------------------------------------------------------
@@ -1132,7 +1485,7 @@ async function localAnswer(tabId: number, allow: boolean): Promise<boolean> {
 
 chrome.tabs.onRemoved.addListener((tabId) => localTabs.delete(tabId));
 
-// ---- the icon's menu: End a pairing, Forget a local agent ----------------------------------------------------------
+// ---- the icon's menu: End a pairing, Forget a local or known agent -------------------------------------------------
 
 let menuTurn: Promise<void> = Promise.resolve();
 /** The relay's last list of this profile's live pairings. */
@@ -1145,13 +1498,18 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
 }
 
 /** Rebuilds the icon's menu: the site access item while Tabrika lacks it, an End item per live pairing with its sites
- * and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per local agent the person allowed. */
+ * and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per local agent the person allowed,
+ * and one per known agent (0.12.0). */
 function showMenu(): Promise<void> {
   menuTurn = menuTurn.then(async () => {
     try {
       const local = await readLocal().catch((): LocalAgents => ({}));
       const tabs = await tabCounts().catch((): Record<string, number> => ({}));
-      const state = { tabs, noAccess: hostAccess === false };
+      const known = (await listAgents(agentStore).catch((): KnownAgent[] => [])).map(({ fingerprint, name }) => ({
+        fingerprint,
+        name,
+      }));
+      const state = { tabs, noAccess: hostAccess === false, known };
       await chrome.contextMenus.removeAll();
       for (const { id, title, parentId, enabled } of menuItems(livePairings, local, new Date(), state)) {
         chrome.contextMenus.create({
@@ -1180,8 +1538,8 @@ async function tabCounts(): Promise<Record<string, number>> {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  // a new local agent, or a tab an agent got or lost (the End items count them)
-  if (area === 'local' && (LOCAL_KEY in changes || OWNERS_KEY in changes)) void showMenu();
+  // a new local or known agent, or a tab an agent got or lost (the End items count them)
+  if (area === 'local' && (LOCAL_KEY in changes || OWNERS_KEY in changes || AGENTS_KEY in changes)) void showMenu();
 });
 
 chrome.contextMenus.onClicked.addListener(({ menuItemId }) => {
@@ -1195,6 +1553,10 @@ chrome.contextMenus.onClicked.addListener(({ menuItemId }) => {
   if (id !== undefined) send({ event: 'pairEnd', id });
   const agent = forgotBy(menuItemId);
   if (agent !== undefined) void forgetLocal(agent);
+  const fingerprint = forgotKey(menuItemId);
+  if (fingerprint !== undefined) {
+    void forgetKnown(fingerprint).catch((error: unknown) => console.warn('tabrika: Forget did not finish:', error));
+  }
 });
 
 /** Forgets a local agent name: the relay ends its live connections to this profile, and its next connection asks the

@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { gitBashCommand, installGuide } from '../installer/src/guide.ts';
+import { signerFingerprints } from '../installer/src/release.ts';
+
+const ROOT = join(import.meta.dirname, '..');
+const VERSION = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }).version;
+
+// two release keys as release-signers.txt holds them (ssh's allowed-signers lines), and `ssh-keygen -l`'s fingerprints
+const SIGNERS = [
+  'release@example.com namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNg0VhBbCtxRaS36GwDHwJj2NMAsu58nXJnDyRbBcUz release',
+  '# the next key, while the keys change',
+  '',
+  'next@example.com namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICtY5AEVvWtqJ3kmZGNdCwepSpKmdQCmJWqibhvFVFcx',
+].join('\n');
+const FINGERPRINTS = [
+  'SHA256:kw9Da7ZLZqeC3dBbd3beTp5yMgYjCY5k4AsyeobQfVo',
+  'SHA256:5TZmlmdbzFo3wzOXT+MZZst0mw7wsF2/+FhENIjmlSc',
+];
 
 const WINDOWS_PLACES = {
   windows: true,
@@ -20,7 +36,7 @@ const MAC_PLACES = {
 describe('the install guide an agent reads from npx tabrika', () => {
   it("gives a PC the line that never prompts, the clicks that stay the person's, and its own folders", () => {
     const guide = installGuide(WINDOWS_PLACES);
-    assert.match(guide, /npx --yes tabrika@latest install chrome/);
+    assert.ok(guide.includes(`npx --yes tabrika@${VERSION} install chrome`), 'the command pins its version');
     assert.match(guide, /Type chrome:\/\/extensions in the address bar/);
     assert.match(guide, /Developer mode[\s\S]*Load unpacked[\s\S]*Allow access to file URLs/);
     assert.ok(guide.includes(WINDOWS_PLACES.extension), 'the folder to paste');
@@ -44,6 +60,27 @@ describe('the install guide an agent reads from npx tabrika', () => {
     assert.match(guide, /steps 2 to 4 with another browser's name/);
     assert.doesNotMatch(guide, /not installed/);
     assert.match(installGuide(WINDOWS_PLACES), /It is not installed on this PC yet/);
+  });
+
+  it('pins the version it prints, never @latest, and names each release key by its fingerprint', () => {
+    for (const places of [WINDOWS_PLACES, MAC_PLACES]) {
+      const guide = installGuide({ ...places, version: '0.12.0', signers: signerFingerprints(SIGNERS) });
+      assert.ok(guide.includes('npx --yes tabrika@0.12.0 install chrome'));
+      assert.doesNotMatch(guide, /@latest/);
+      for (const fingerprint of FINGERPRINTS) assert.ok(guide.includes(fingerprint), `names ${fingerprint}`);
+    }
+    // with none given, this package's own: its version, and the keys of the repository's release-signers.txt
+    const own = installGuide(MAC_PLACES);
+    assert.ok(own.includes(`tabrika@${VERSION} install`));
+    for (const fingerprint of signerFingerprints(readFileSync(join(ROOT, 'release-signers.txt'), 'utf8'))) {
+      assert.ok(own.includes(fingerprint), 'a key of release-signers.txt');
+    }
+  });
+
+  it("gives a release key's fingerprint as ssh-keygen does, and skips what is no key", () => {
+    assert.deepEqual(signerFingerprints(SIGNERS), FINGERPRINTS);
+    assert.deepEqual(signerFingerprints(''), []);
+    assert.deepEqual(signerFingerprints('someone@example.com namespaces="git" ssh-ed25519\n# ssh-ed25519 AAAA\n'), []);
   });
 
   it('spells the command for Git Bash, and leaves a path it cannot read as it is', () => {
@@ -76,7 +113,7 @@ describe('the install guide an agent reads from npx tabrika', () => {
       for (const args of [['guide'], [], ['--help']]) {
         const run = npx(args);
         assert.equal(run.status, 0, `${args.join(' ')}: ${run.stderr}`);
-        assert.match(run.stdout, /npx --yes tabrika@latest install chrome/);
+        assert.ok(run.stdout.includes(`npx --yes tabrika@${VERSION} install chrome`), 'the command pins its version');
         assert.ok(run.stdout.includes(join(empty, 'app', 'extension')), 'the folder this computer would paste');
       }
     });
@@ -84,7 +121,7 @@ describe('the install guide an agent reads from npx tabrika', () => {
     it('and still says it, with exit 2, for a command it does not know', () => {
       const run = npx(['frobnicate']);
       assert.equal(run.status, 2);
-      assert.match(run.stdout, /npx --yes tabrika@latest install chrome/);
+      assert.ok(run.stdout.includes(`npx --yes tabrika@${VERSION} install chrome`), 'the command pins its version');
     });
   });
 });

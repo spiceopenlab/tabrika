@@ -52,14 +52,32 @@ export interface Operations {
    * as no. */
   localAsk: { request: { agent: string; all: boolean; ask?: boolean }; result: boolean };
   /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items;
-   * and the meeting point the person saved (0.9.0), the one host whose remote links the extension takes. */
-  pairings: { request: { port: number; list: PairingItem[]; meetingPoint?: string }; result: null };
+   * and the meeting point the person saved (0.9.0), the one host whose remote links the extension takes; and the
+   * check at Allow (`osCheck`, 0.13.1), for the menu's switch, sent again once the relay took the person's `osCheck`. */
+  pairings: { request: { port: number; list: PairingItem[]; meetingPoint?: string; osCheck?: OsCheck }; result: null };
   /** A pairing ended (0.11.0): the extension closes every tab of pairing `pairing` and answers once they are closed,
    * and the relay sends the pairings without it only after that answer, or after 5 seconds; the extension drops the
    * pairing's rules once its tabs are closed. The pairing's id is `pairing`, never `id`, which is the request's own.
    * An extension older than 0.11.0 answers at once, with an error or nothing, and closes nothing: the relay closes the
    * agent's tabs itself too. */
   closeTabs: { request: { pairing: string }; result: null };
+  /** The key proof of a remote link's first connection (0.12.0), asked only of the extension of the browser profile that
+   * opened link `link`, and only when its `hello` says 0.12.0 or later. `value`: the value that connection exports
+   * (label `EXPORTER-tabrika-known-keys`, 32 bytes, base64url); `agent`: the agent's key and its signature over
+   * `tabrika-keys/1` ‖ `agent` ‖ that value; `calls`: the name the link gives. The extension refuses a value that is not
+   * 32 bytes and checks the agent's signature, then answers with this profile's key, its signature over
+   * `tabrika-keys/1` ‖ `browser` ‖ the value (the one thing it ever signs), and what it holds of the agent's key. */
+  signExporter: {
+    request: { link: string; value: string; agent: SignedKey; calls: string };
+    result: SignedKey & { verdict: KeyVerdict };
+  };
+  /** A remote link whose agent showed no key (0.12.0): `looksLike`, the saved agent whose name the link's name (`calls`)
+   * looks like, if any. */
+  nameCheck: { request: { link: string; calls: string }; result: { looksLike?: string } };
+  /** Asked again as the relay records an Allow of link `link` (0.12.0): whether this profile still holds the agent key
+   * whose fingerprint is `fingerprint`. The relay records nothing when the answer no longer fits the card the person
+   * answered, nor when none comes in 5 seconds: a key forgotten while its card was open pairs nothing. */
+  lookupAgain: { request: { link: string; fingerprint: string }; result: { saved: boolean } };
 }
 
 /** A site of a pairing (0.11.0): a DNS host name as the relay cleans it (lower case, no trailing dot, an international
@@ -77,6 +95,39 @@ export interface PairGrant {
   forMs: number;
 }
 
+/** A key and its signature (0.12.0): `key`, an ECDSA P-256 public key in SPKI DER, base64url, whose fingerprint is the
+ * SHA-256 of that form, base64url; `sig`, a signature with it, ECDSA with SHA-256 in IEEE P1363 form (r‖s), base64url. */
+export interface SignedKey {
+  key: string;
+  sig: string;
+}
+
+/** What this browser profile holds of an agent's key (0.12.0): `saved`, under the name the person gave it, since `since`
+ * (ISO 8601); `unsaved`; or `clash`: not saved, and the name its link gives looks like that of the saved agent `name`. */
+export type KeyVerdict =
+  { kind: 'saved'; name: string; since: string } | { kind: 'unsaved' } | { kind: 'clash'; name: string };
+
+/** What a remote link's card says of its agent (0.12.0): `calls`, the name its link gives; `name` and `since`, the name
+ * the person saved its key under and when (ISO 8601); `clashWith`, the saved agent whose name `calls` looks like;
+ * `noKey`, the agent showed no key (its `name-clash` card then offers Refuse alone); `triesLeft`, after a wrong code;
+ * `matched`, the relay took the typed code, and Allow turns on 1.5 s later. */
+export interface PairCard {
+  calls: string;
+  name?: string;
+  since?: string;
+  clashWith?: string;
+  noKey?: boolean;
+  triesLeft?: number;
+  matched?: boolean;
+}
+
+/** The check at Allow (0.13.1): whether the person turned it on, and whether this computer can ask Touch ID or Windows
+ * Hello now. */
+export interface OsCheck {
+  on: boolean;
+  available: boolean;
+}
+
 /** A pairing link's page. `link`: the link's own id (0.10.2; `id` before, which the request's id overwrote, so no
  * answer was ever matched). `state`: `ask` while it can be answered; `allowed`, `refused`, `used`, `expired` or
  * `unknown` after (`why`: the reason a remote link cannot be used, 0.10.2). A remote link (part 2, 0.8.0) adds
@@ -84,12 +135,20 @@ export interface PairGrant {
  * `mismatch` (the person said the numbers differ), `meeting-point-down` and `stopped` (the agent left before the
  * number was confirmed, 0.10.2). `until`: when an allowed pairing would end, ISO 8601. `host`: the meeting point a
  * remote link goes through. The extension adds states of its own for its page: `restarted` (it or the relay restarted
- * and lost the link), and `local` and `local-all` with `local` set (its ask for a program on this computer, `localAsk`).
+ * and lost the link; from 0.12.0 the relay sends it too, for a remote link that waited when it restarted), and `local`
+ * and `local-all` with `local` set (its ask for a program on this computer, `localAsk`).
  * A link that names its sites (0.11.0) adds `sites`: in `ask` the sites the agent asked, once allowed the ones the
  * person kept; and `askedForMs`, the length the agent asked, which the page's length menu preselects. Its states add
  * `answer-refused` (the relay did not take the page's answer, `why` saying which part, and the pairing still waits)
  * and `no-sites` (a remote link of the older form, which names no sites and pairs nothing); the extension adds
- * `no-access` (it lacks site access on all sites, so it cannot hold a pairing to its sites). */
+ * `no-access` (it lacks site access on all sites, so it cannot hold a pairing to its sites). From 0.12.0 a remote link's
+ * card proves its agent's key before Allow, and `card` says what it shows of the agent: `waiting-agent` (the agent has
+ * not connected yet), `known` (a saved key whose agent trusts this browser: no code), `known-code` (a saved key whose
+ * agent asks its code once more), `new` (a key this profile has not saved: the typed code and a name), `older` (an
+ * agent that showed no key: the typed code, nothing saved), `name-clash` (an unsaved key, or no key, under a name that
+ * looks like a saved agent's), `code-wrong` (a wrong code, with the tries left), and the ends `code-locked` (three wrong
+ * codes) and `signature-bad` (a signature or the code's commitment did not check); `stopped` then also ends a link whose
+ * agent never connected. The card replaces the number check: `connecting`, `check`, `mismatch` and the number go. */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -100,9 +159,6 @@ export interface PairPrompt {
     | 'used'
     | 'expired'
     | 'unknown'
-    | 'connecting'
-    | 'check'
-    | 'mismatch'
     | 'meeting-point-down'
     | 'stopped'
     | 'restarted'
@@ -110,25 +166,35 @@ export interface PairPrompt {
     | 'local-all'
     | 'answer-refused'
     | 'no-sites'
-    | 'no-access';
+    | 'no-access'
+    | 'waiting-agent'
+    | 'known'
+    | 'known-code'
+    | 'new'
+    | 'older'
+    | 'name-clash'
+    | 'code-wrong'
+    | 'code-locked'
+    | 'signature-bad';
   agent?: string;
   until?: string;
   browser?: string;
   host?: string;
-  check?: string;
   why?: string;
   local?: boolean;
   sites?: Site[];
   askedForMs?: number;
+  card?: PairCard;
 }
 
 /** A live pairing of this browser profile, for its End item; `sites` (0.11.0): the sites it holds, none for a pairing
- * that names no sites. */
+ * that names no sites; `fingerprint` (0.12.0): the fingerprint of the key its agent proved, which Forget ends it by. */
 export interface PairingItem {
   id: string;
   agent: string;
   until: string;
   sites?: Site[];
+  fingerprint?: string;
 }
 
 /** Why the extension ended a pairing itself (0.11.0): a tab its page opened went outside its sites first, or its time
@@ -191,20 +257,47 @@ export type Event =
     }
   /** The person clicked Allow or Refuse on a pairing link's page; or, `allow: false` (0.10.2), Cancel on a remote
    * link's page while it waits for the agent or for the number check. `grant` (0.11.0): with Allow on a link that
-   * names its sites, what the person kept. */
-  | { event: 'pairAnswer'; id: string; code: string; allow: boolean; grant?: PairGrant }
-  /** The person compared a remote pairing's number with the agent's: the same, or not (0.8.0). */
-  | { event: 'pairConfirm'; id: string; code: string; same: boolean }
+   * names its sites, what the person kept. `code` is the link's own secret, as in every pairing event. On a remote
+   * link's card (0.12.0) Allow also carries the code the person typed, spaces dropped (`typed`), and on a new key's
+   * card the name the person kept for its agent (`name`). */
+  | {
+      event: 'pairAnswer';
+      id: string;
+      code: string;
+      allow: boolean;
+      grant?: PairGrant;
+      typed?: string;
+      name?: string;
+    }
+  /** The person typed the code its agent shows on a remote link's card (0.12.0), spaces dropped (`typed`): the relay
+   * checks it against the code it derived and sends the card again, with `card.matched`, or as `code-wrong` with the
+   * tries left, or as `code-locked` after the third wrong code. */
+  | { event: 'pairCode'; id: string; code: string; typed: string }
+  /** The person chose "This is a different agent" on the `name-clash` card of an agent that showed its key (0.12.0):
+   * the relay sends the card again as `new`. */
+  | { event: 'pairDifferent'; id: string; code: string }
   /** The person ended a pairing from the icon's menu; or, with `why` (0.11.0), the extension ended it itself. */
   | { event: 'pairEnd'; id: string; why?: PairEndWhy }
   /** The person chose Forget for a local agent name in the icon's menu (0.10.2): the relay ends that name's live
    * connections to this browser profile, and its next connection asks the person again. */
   | { event: 'forgetLocal'; agent: string }
+  /** The person chose Forget for a known agent in the icon's menu (0.12.0), `fingerprint` naming its key: the relay ends
+   * that key's live pairings and refuses an Allow from a card still open for it. */
+  | { event: 'forgetAgent'; fingerprint: string }
   /** This profile's rules hold pairing `id` on each of its open tabs (0.11.0), read back from the browser: sent at each
    * connection to the relay and when site access comes back. The relay runs none of the pairing's commands until it
    * hears it after the browser connected, nor after `grantLost`. */
   | { event: 'grantHeld'; id: string }
   /** The rules can no longer hold pairing `id` (0.11.0): the extension lost its site access, and closed its tabs. */
-  | { event: 'grantLost'; id: string };
+  | { event: 'grantLost'; id: string }
+  /** A tab of pairing `pairing` started a change on its Write site `site` that the Read rules blocked, and the extension
+   * asked the person with a notification (0.13.0): the first change on each Write site waits for one Allow. */
+  | { event: 'firstWriteAsk'; pairing: string; site: string }
+  /** The person's answer to that ask, on its card (0.13.0): Allow lifts the Read rules on `site` for the rest of the
+   * pairing; Refuse keeps it Read. */
+  | { event: 'firstWriteAnswer'; pairing: string; site: string; allow: boolean }
+  /** The person ticked or unticked "Ask Touch ID or Windows Hello at Allow" in the icon's menu (0.13.1): before the
+   * relay turns the check off it asks the computer, while the computer can ask, then sends `pairings` with `osCheck`. */
+  | { event: 'osCheck'; on: boolean };
 
 export type ExtensionMessage = Reply | Event;

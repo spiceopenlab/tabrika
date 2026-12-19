@@ -23,6 +23,7 @@ import { remoteFragment } from '../extension/src/pairing.ts';
 import {
   isRemote,
   LOCK_STALE_MS,
+  type PairOptions,
   parsePairArgs,
   REMOTE_NEEDS_HOST,
   type RemoteTokenFile,
@@ -32,6 +33,7 @@ import {
 } from '../src/cli/pair.ts';
 import {
   checkFileOf,
+  NOT_BOUND,
   PAIRING_ENDED,
   pairRemote,
   readTunnelInfo,
@@ -51,13 +53,17 @@ import {
   seatSecret,
   UNCONFIRMED,
 } from '../src/relay/remote.ts';
+import { agentHome, removeAgentHomes } from './helpers.ts';
 import { MemoryMeetingPoint } from './meeting-point.ts';
 
 const HOUR = 3_600_000;
 const BROWSER = 'Google Chrome (person@example.com)';
 
 const folder = mkdtempSync(join(tmpdir(), 'tabrika-tunnel-cli-'));
-after(() => rmSync(folder, { recursive: true, force: true }));
+after(() => {
+  rmSync(folder, { recursive: true, force: true });
+  removeAgentHomes();
+});
 let files = 0;
 const newPath = () => join(folder, `token-${++files}.json`);
 
@@ -120,13 +126,14 @@ type Relay = ReturnType<typeof fakeRelay>;
 
 /** `tabrika pair --remote` against the meeting point in memory, and the relay's end that the link the agent printed
  * starts in the person's browser once the person clicks Allow (`allow: false`: the person has not clicked yet).
- * `signal` stands for SIGTERM, SIGINT or SIGHUP sent to the command. */
+ * `signal` stands for SIGTERM, SIGINT or SIGHUP sent to the command; `more`, options the agent passes besides. */
 async function startPairing(
   meetingPoint: MemoryMeetingPoint,
   relay: Relay,
   tokenFile: string,
   expect?: string,
   allow = true,
+  more: Partial<PairOptions> = {},
 ) {
   const lines: string[] = [];
   const errors: string[] = [];
@@ -139,9 +146,11 @@ async function startPairing(
       forMs: HOUR,
       remote: meetingPoint.host,
       ...(expect === undefined ? {} : { expect }),
+      ...more,
     },
     {
       meetingPoint,
+      home: agentHome(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10))),
       now: Date.now,
       out: (line) => lines.push(line),
@@ -310,7 +319,7 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     assert.throws(() => readTokenFile(loose), /readable by others/);
   });
 
-  it('pairs end to end in memory: one number at both ends, K kept, the seat re-registered, then waits for the person', async () => {
+  it('pairs end to end in memory with a relay older than 0.12.0: one number at both ends, no key proof, K kept, the seat re-registered, then waits for the person', async () => {
     const meetingPoint = new MemoryMeetingPoint();
     const relay = fakeRelay();
     const tokenFile = newPath();
@@ -344,6 +353,9 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     assert.equal(pairing.listening(), false, 'no signal handler is left');
     const said = pairing.lines.join('\n');
     assert.ok(said.includes(`my-agent is paired with ${BROWSER}`));
+    // the relay picked no tabrika-keys/1: the agent sent no proof, and says its pairing is bound to no key
+    assert.ok(pairing.lines.includes(NOT_BOUND), said);
+    assert.equal((readTokenFile(tokenFile) as { keyRef?: unknown }).keyRef, undefined);
     assert.ok(said.includes(`TABRIKA_TOKEN_FILE='${tokenFile}'`));
     assert.ok(!said.includes(key) && !said.includes(file.agentSeat), 'neither K nor the seat is printed');
     const notLink = pairing.lines.filter((line) => !line.startsWith('https://')).join('\n');
@@ -353,6 +365,25 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
       [],
       'no Authorization goes to the relay',
     );
+    pairing.end.stop();
+    relay.stop();
+  });
+
+  it('with --require-keys, refuses a relay that picks no key proof: the link ends, nothing is shown, kept or paired', async () => {
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const tokenFile = newPath();
+    const pairing = await startPairing(meetingPoint, relay, tokenFile, undefined, true, { requireKeys: true });
+    assert.equal(await pairing.run, 3);
+    assert.deepEqual(pairing.errors, [
+      "tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; ask the person to update it, or pair without --require-keys",
+    ]);
+    assert.ok(!pairing.lines.some((line) => line.startsWith('The number is')), 'no number to compare');
+    assert.ok(!pairing.lines.includes(NOT_BOUND));
+    assert.equal(existsSync(tokenFile), false, 'the token file is removed');
+    assert.equal(existsSync(checkFileOf(tokenFile)), false, 'and no check file is left');
+    assert.equal(await roomHeld(meetingPoint, pairing.id, pairing.code), false, 'the link no longer works');
+    assert.equal(relay.seen.asks, 0, 'nothing reached the relay');
     pairing.end.stop();
     relay.stop();
   });
@@ -399,6 +430,8 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     );
     assert.equal(typeof refused, 'string');
     assert.match(String(refused), /--expect is for a pairing on this computer/);
+    assert.match(String(refused), /the person types the code this command prints/, 'what the person does now');
+    assert.doesNotMatch(String(refused), /compare the number/i);
     const meetingPoint = new MemoryMeetingPoint();
     const relay = fakeRelay();
     const tokenFile = newPath();

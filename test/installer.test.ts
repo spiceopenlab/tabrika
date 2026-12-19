@@ -243,7 +243,10 @@ describe('the npm installer', () => {
         env: { ...process.env, TABRIKA_APP: join(dir ?? '', 'no-app-here') },
       });
       assert.equal(help.status, 0, help.stderr);
-      assert.match(help.stdout, /npx --yes tabrika@latest install chrome/);
+      // the guide pins the package's own version, so an agent installs what it read about (never @latest)
+      const { version } = JSON.parse(readFileSync(join(dir ?? '', 'package.json'), 'utf8')) as { version: string };
+      assert.ok(help.stdout.includes(`npx --yes tabrika@${version} install chrome`), help.stdout);
+      assert.doesNotMatch(help.stdout, /tabrika@latest/);
     } finally {
       if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
     }

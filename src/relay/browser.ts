@@ -21,7 +21,7 @@ const SAVED_FILE_WAIT_MS = 300;
 /** What the relay hears of pairings from a browser: links opened, answered or ended, and the pairings its rules hold. */
 export type PairingEvent = Extract<
   Event,
-  { event: 'pairOpened' | 'pairAnswer' | 'pairConfirm' | 'pairEnd' | 'grantHeld' | 'grantLost' }
+  { event: 'pairOpened' | 'pairAnswer' | 'pairEnd' | 'grantHeld' | 'grantLost' }
 >;
 
 /** A download that started in an agent's own tab (never one of the person's): `tabrika download` waits for it. */
@@ -511,7 +511,6 @@ export class Browser {
         break;
       case 'pairOpened':
       case 'pairAnswer':
-      case 'pairConfirm':
       case 'pairEnd':
       case 'grantHeld':
       case 'grantLost':

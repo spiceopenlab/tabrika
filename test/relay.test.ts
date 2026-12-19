@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createServer as createNetServer, type Socket } from 'node:net';
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { meetingPointPath, proofOf } from '../src/relay/config.ts';
 import { GUARD_BINDING } from '../src/relay/guard.ts';
+import { AGENT_ALPN, agentProof, spacedCode, writeFrame } from '../src/relay/key-proof.ts';
 import { ExtensionLink } from '../src/relay/link.ts';
 import { isLook } from '../src/relay/memory.ts';
 import { type Pairings, pairingProof } from '../src/relay/pairing.ts';
@@ -19,7 +20,19 @@ import { Relay } from '../src/relay/relay.ts';
 import { linkBrowserSeat, randomId, randomSecret } from '../src/relay/remote.ts';
 import { agentsAtWork } from '../src/setup/relay-busy.ts';
 import { VERSION } from '../src/version/version.ts';
-import { AgentClient, AUTH, FakeExtension, refusal, startRelay, type TestRelay, TOKEN, until } from './helpers.ts';
+import {
+  AgentClient,
+  AUTH,
+  FakeExtension,
+  openLink,
+  refusal,
+  startRelay,
+  type TestRelay,
+  TOKEN,
+  testSigner,
+  until,
+} from './helpers.ts';
+import { MemoryMeetingPoint } from './meeting-point.ts';
 
 let relay: TestRelay;
 let extension: FakeExtension;
@@ -27,6 +40,8 @@ let extension: FakeExtension;
 const SITES = [{ host: 'example.com', write: true }];
 /** What the person keeps on the grant page: the asked sites, for the agent's default hour. */
 const GRANT = { sites: SITES, forMs: 3_600_000 };
+/** What the person keeps on a remote link's card that asks to read example.com for 8 hours. */
+const GRANT_EXAMPLE = { sites: [{ host: 'example.com', write: false }], forMs: 8 * 3_600_000 };
 
 const agents: AgentClient[] = [];
 
@@ -1980,5 +1995,248 @@ describe('a program on this computer with the relay token', () => {
     } finally {
       brave.close();
     }
+  });
+});
+
+describe("a remote link's card (0.12.0)", () => {
+  const cards: { relay: TestRelay; extension: FakeExtension } = {} as never;
+  let meetingPoint: MemoryMeetingPoint;
+  let now = Date.now();
+
+  beforeEach(async () => {
+    now = Date.now();
+    meetingPoint = new MemoryMeetingPoint();
+    cards.relay = await startRelay({ meetingPoint, clock: () => now, keyAskMs: 200 });
+    writeFileSync(meetingPointPath(cards.relay.config.home), `${meetingPoint.host}\n`);
+    cards.extension = await FakeExtension.connect(
+      cards.relay.config.socketPath,
+      'Brave',
+      '0.12.0',
+      undefined,
+      undefined,
+      'K'.repeat(22),
+    );
+    await until(() => cards.extension.sent('pairings')[0], 'the relay taking the browser');
+  });
+
+  afterEach(async () => {
+    cards.extension.close();
+    await cards.relay.stop();
+  });
+
+  /** The pairings the relay lists as allowed. */
+  const allowedIds = async (): Promise<string[]> => {
+    const answer = await fetch(`http://127.0.0.1:${cards.relay.config.port}/pairings`, { headers: AUTH });
+    const { pairings } = (await answer.json()) as { pairings: { id: string; state: string }[] };
+    return pairings.filter(({ state }) => state === 'allowed').map(({ id }) => id);
+  };
+
+  /** A link whose agent proved `signer`'s key, trusting the browser (`knows`) or not: its card, and the code. */
+  async function proved(
+    options: { agent?: string; signer?: ReturnType<typeof testSigner>; knows?: boolean; tabId?: number } = {},
+  ) {
+    const link = await openLink(meetingPoint, cards.extension, { ...options });
+    await link.page('waiting-agent');
+    const socket = await link.connect(AGENT_ALPN);
+    const proof = await agentProof(socket, options.signer ?? testSigner(), () => options.knows === true);
+    socket.end();
+    return { ...link, typed: spacedCode(proof.code) };
+  }
+
+  /** Sends an Allow (with `typed`, if given), and says whether it was recorded. */
+  async function allows(
+    link: { id: string; code: string; pages: () => { state: string }[] },
+    typed?: string,
+  ): Promise<boolean> {
+    cards.extension.send({
+      event: 'pairAnswer',
+      id: link.id,
+      code: link.code,
+      allow: true,
+      grant: GRANT_EXAMPLE,
+      ...(typed === undefined ? {} : { typed }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return link.pages().some(({ state }) => state === 'allowed') || (await allowedIds()).includes(link.id);
+  }
+
+  it('records an Allow only where the card offers it, and a Refuse ends the room', async () => {
+    const extension = cards.extension;
+    // waiting-agent: no agent yet
+    const waiting = await openLink(meetingPoint, extension, { agent: 'waiting', tabId: 1 });
+    await waiting.page('waiting-agent');
+    assert.equal(await allows(waiting), false, 'waiting-agent');
+    // new, known-code and older before the code matched
+    const fresh = await proved({ agent: 'fresh', tabId: 2 });
+    await fresh.page('new');
+    assert.equal(await allows(fresh), false, 'new, no code');
+    const savedSigner = testSigner();
+    extension.savedAgents.set(savedSigner.fingerprint, { name: 'Printer', since: '2026-12-01T09:00:00.000Z' });
+    const knownCode = await proved({ agent: 'printer', signer: savedSigner, tabId: 3 });
+    await knownCode.page('known-code');
+    assert.equal(await allows(knownCode), false, 'known-code, no code');
+    const older = await openLink(meetingPoint, extension, { agent: 'scanner-bot', tabId: 4 });
+    const oldSocket = await older.connect();
+    await older.page('older');
+    assert.equal(await allows(older), false, 'older, no code');
+    oldSocket.destroy();
+    // name-clash, even with its code
+    const clash = await proved({ agent: 'printer-x', tabId: 5 });
+    await clash.page('name-clash');
+    assert.equal(await allows(clash, clash.typed), false, 'name-clash');
+    // signature-bad
+    const bad = await openLink(meetingPoint, extension, { agent: 'bad', tabId: 6 });
+    const badSocket = await bad.connect(AGENT_ALPN);
+    writeFrame(badSocket, {
+      frame: 'keyProof1',
+      ...(await testSigner().sign(Buffer.alloc(32))),
+      commit: 'A'.repeat(43),
+    });
+    await bad.page('signature-bad');
+    assert.equal(await allows(bad), false, 'signature-bad');
+    badSocket.destroy();
+    // code-locked: the relay refuses a code it did not derive, three times
+    const locked = await proved({ agent: 'locked', tabId: 7 });
+    await locked.page('new');
+    const wrong = locked.typed === '123 456' ? '123 457' : '123 456';
+    extension.send({ event: 'pairCode', id: locked.id, code: locked.code, typed: wrong });
+    assert.equal((await locked.page('code-wrong')).card?.triesLeft, 2);
+    assert.equal(await allows(locked, wrong), false, 'a wrong code carried by the Allow counts as a try');
+    assert.equal(locked.pages().at(-1)?.card?.triesLeft, 1);
+    extension.send({ event: 'pairCode', id: locked.id, code: locked.code, typed: wrong });
+    await locked.page('code-locked');
+    assert.equal(await allows(locked, locked.typed), false, 'code-locked');
+    assert.equal(await locked.roomGone(), true, 'its room ended');
+    // stopped: 60 s with no agent
+    now += 60_000;
+    await waiting.page('stopped', 3000);
+    assert.equal(await allows(waiting), false, 'stopped');
+    assert.deepEqual(await allowedIds(), [], 'nothing was recorded');
+    // new, after the code matched: recorded, bound to the key
+    extension.send({ event: 'pairCode', id: fresh.id, code: fresh.code, typed: fresh.typed });
+    await until(
+      () => fresh.pages().find((page) => page.state === 'new' && page.card?.matched),
+      'the code matched',
+      3000,
+    );
+    assert.equal(await allows(fresh), true, 'new, the code matched');
+    assert.deepEqual(await allowedIds(), [fresh.id]);
+    // known-code, with the code the Allow carries
+    assert.equal(await allows(knownCode, knownCode.typed), true, 'known-code, the code carried');
+    // Refuse ends the relay's end of the room and the room
+    const refused = await proved({ agent: 'refused', tabId: 8 });
+    await refused.page('new');
+    extension.send({ event: 'pairAnswer', id: refused.id, code: refused.code, allow: false });
+    await refused.page('refused');
+    await until(refused.roomGone, 'the room ending', 3000);
+  });
+
+  it('refuses an Allow whose key the browser no longer holds, forgot, or does not confirm in time', async () => {
+    const extension = cards.extension;
+    const signer = testSigner();
+    const saved = { name: 'Printer', since: '2026-12-01T09:00:00.000Z' };
+    // the browser forgot the key while its known card was open: the record-time lookup says so
+    extension.savedAgents.set(signer.fingerprint, saved);
+    const forgotten = await proved({ signer, knows: true, tabId: 1 });
+    await forgotten.page('known');
+    extension.savedAgents.delete(signer.fingerprint);
+    assert.equal(await allows(forgotten), false, 'the lookup no longer finds the key');
+    assert.deepEqual(
+      extension.sent('lookupAgain').map(({ fingerprint }) => fingerprint),
+      [signer.fingerprint],
+    );
+    // Forget sent while the card was open: an Allow pairs nothing, even with the key saved again
+    extension.savedAgents.set(signer.fingerprint, saved);
+    extension.send({ event: 'forgetAgent', fingerprint: signer.fingerprint });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await allows(forgotten), false, 'forgotten while the card was open');
+    // the browser does not answer the lookup within its time (keyAskMs here, 5 s by default)
+    const late = await proved({ agent: 'late-agent', signer: testSigner(), knows: true, tabId: 2 });
+    await late.page('new');
+    extension.send({ event: 'pairCode', id: late.id, code: late.code, typed: late.typed });
+    await until(
+      () => late.pages().find((page) => page.state === 'new' && page.card?.matched),
+      'the code matched',
+      3000,
+    );
+    const release = extension.hold('lookupAgain');
+    extension.send({ event: 'pairAnswer', id: late.id, code: late.code, allow: true, grant: GRANT_EXAMPLE });
+    await new Promise((resolve) => setTimeout(resolve, 400)); // past keyAskMs
+    release(); // the answer comes late
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(!late.pages().some(({ state }) => state === 'allowed'), 'no answer in time: nothing recorded');
+    assert.deepEqual(await allowedIds(), []);
+  });
+
+  it('ends a link that waited when the relay restarted: its name, slot and room go, and its page never offers Allow', async () => {
+    const link = await proved({ agent: 'printer', tabId: 1 });
+    await link.page('new'); // its agent connected: the link holds its name and a waiting slot
+    cards.extension.close();
+    await cards.relay.relay.close();
+    const again = new Relay(cards.relay.config, { quietMs: 0, meetingPoint, clock: () => now, keyAskMs: 200 });
+    await again.listen();
+    const browser = await FakeExtension.connect(
+      cards.relay.config.socketPath,
+      'Brave',
+      '0.12.0',
+      undefined,
+      undefined,
+      'K'.repeat(22),
+    );
+    try {
+      const kept = JSON.parse(readFileSync(join(cards.relay.config.home, 'pairings.json'), 'utf8')) as {
+        pairings: { id: string; state: string; why?: string; remote?: { key?: string; seat: string } }[];
+      };
+      const record = kept.pairings.find(({ id }) => id === link.id);
+      assert.equal(record?.state, 'ended');
+      assert.match(record?.why ?? '', /the relay restarted/);
+      assert.ok(record?.remote !== undefined && record.remote.key === undefined && record.remote.seat === '', 'no key');
+      await until(link.roomGone, 'its room ending', 3000);
+      const store = (again as unknown as { pairings: Pairings }).pairings;
+      assert.equal(store.holding('printer'), undefined, 'its name is free');
+      assert.deepEqual(store.waiting(), [], 'and its waiting slot');
+      // opened again, its page says Tabrika restarted; an Allow sent anyway records nothing
+      await until(() => browser.sent('pairings')[0], 'the relay taking the browser');
+      const remote = { agent: 'printer', forMs: 8 * 3_600_000, host: meetingPoint.host, sites: 'r:example.com' };
+      browser.send({ event: 'pairOpened', tabId: 2, id: link.id, code: link.code, remote });
+      const pages = () => browser.sent('pairPrompt').filter((request) => request.link === link.id);
+      await until(() => pages().find(({ state }) => state === 'restarted'), 'the restarted page');
+      const allow = { event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant: GRANT_EXAMPLE } as const;
+      browser.send({ ...allow, typed: link.typed });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.ok(!pages().some(({ state }) => state === 'ask' || state === 'allowed'), 'never a live Allow');
+      assert.deepEqual(store.allowed(), [], 'nothing recorded');
+      // a new link under the same name waits for its agent
+      const next = await openLink(meetingPoint, browser, { agent: 'printer', tabId: 3 });
+      await next.page('waiting-agent');
+    } finally {
+      browser.close();
+      await again.close();
+    }
+  });
+
+  it('ends the live pairings of a key the person forgot, and that key pairs again only as a new agent', async () => {
+    const extension = cards.extension;
+    const signer = testSigner();
+    extension.savedAgents.set(signer.fingerprint, { name: 'Printer', since: '2026-12-01T09:00:00.000Z' });
+    const known = await proved({ signer, knows: true });
+    await known.page('known');
+    assert.equal(await allows(known), true, 'known: the Allow alone');
+    const listed = await until(
+      () =>
+        extension
+          .sent('pairings')
+          .at(-1)
+          ?.list.find(({ id }) => id === known.id),
+      'its End item',
+      3000,
+    );
+    assert.equal(listed.fingerprint, signer.fingerprint);
+    // the person picks Forget: the extension removes the key, then tells the relay
+    extension.savedAgents.delete(signer.fingerprint);
+    extension.send({ event: 'forgetAgent', fingerprint: signer.fingerprint });
+    await until(async () => (await allowedIds()).length === 0, 'the pairing ended', 3000);
+    const again = await proved({ signer, knows: true, tabId: 9 });
+    assert.deepEqual((await again.page('new')).card, { calls: 'my-agent' }, 'a new agent');
   });
 });

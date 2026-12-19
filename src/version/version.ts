@@ -11,6 +11,8 @@ export type Part = 'major' | 'minor' | 'patch';
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 /** The files that ship (the code, the extension and the skill): a change to one needs a new version. */
 const SHIPPED = /^(src|extension|skills|installer)\//;
+/** The pin of an install line, `npx --yes tabrika@<version>`; a tag such as `latest` is a pin that never matches. */
+const PIN = /(npx --yes tabrika@)([^\s`'"]+)/g;
 /** The commit subjects a changelog lists: features, fixes and speed. */
 const LISTED = /^(feat|fix|perf)(\([^)]*\))?!?: (.+)$/;
 
@@ -43,6 +45,16 @@ export function withVersion(json: string, version: string): string {
   const replaced = json.replace(/("version"\s*:\s*)"[^"]*"/, `$1"${version}"`);
   if (declared(replaced) !== version) throw new Error('no "version" field to set');
   return replaced;
+}
+
+/** The versions the install lines of a text pin, in order: each `npx --yes tabrika@<version>`. */
+export function pinned(text: string): string[] {
+  return [...text.matchAll(PIN)].map((match) => match[2] ?? '');
+}
+
+/** The text with every install line's pin set to `version`, everything else as written. */
+export function withPins(text: string, version: string): string {
+  return text.replace(PIN, `$1${version}`);
 }
 
 /** The release tags (`v<x.y.z>`, as `refs/tags/<tag>` lines, alone or after a hash and a tab as `git ls-remote`
@@ -84,12 +96,14 @@ export interface Release {
   /** installer/package.json, when there is one. */
   installer?: string;
   changelog: string;
+  /** The files whose install lines pin a version (README.md and the skill), by path: each must pin package.json's. */
+  pins?: Record<string, string>;
   /** The branch this change merges into: its version and the files the change touches. */
   base?: { packageJson: string; changed: string[] };
 }
 
 /** What stops this tree from being a release: each line says what to do. */
-export function problems({ packageJson, manifest, installer, changelog, base }: Release): string[] {
+export function problems({ packageJson, manifest, installer, changelog, pins, base }: Release): string[] {
   const version = declared(packageJson);
   const found: string[] = [];
   if (!SEMVER.test(version)) found.push(`package.json's version "${version}" is not major.minor.patch.`);
@@ -102,6 +116,17 @@ export function problems({ packageJson, manifest, installer, changelog, base }: 
     found.push(
       `installer/package.json says ${declared(installer)} and package.json ${version}: run \`pnpm run bump\`.`,
     );
+  }
+  for (const [file, text] of Object.entries(pins ?? {})) {
+    const says = pinned(text);
+    const other = says.find((pin) => pin !== version);
+    if (says.length === 0) {
+      found.push(`${file} has no \`npx --yes tabrika@${version}\` install line: pin the version it installs.`);
+    } else if (other !== undefined) {
+      found.push(
+        `${file} says npx --yes tabrika@${other} and package.json ${version}: run \`pnpm run bump\` (never @latest).`,
+      );
+    }
   }
   const notes = section(changelog, version);
   if (notes === undefined) found.push(`CHANGELOG.md has no "## ${version}" section.`);

@@ -4,10 +4,12 @@ import { type Gh, releasePages } from '../src/version/pages.ts';
 import {
   compare,
   next,
+  pinned,
   problems,
   section,
   VERSION,
   withoutPage,
+  withPins,
   withSection,
   withVersion,
 } from '../src/version/version.ts';
@@ -62,6 +64,31 @@ describe('versions', () => {
     const empty = changelog.replace('## 0.2.0 (2026-12-14)\n\n- Downloads.', '## 0.2.0 (2026-12-14)');
     const [bare] = problems({ packageJson: pkg('0.2.0'), manifest: manifest('0.2.0'), changelog: empty });
     assert.match(bare ?? '', /lists no change/);
+  });
+
+  it("wants each install line's pin to be package.json's version, naming the file that pins another", () => {
+    const tree = { packageJson: pkg('0.2.0'), manifest: manifest('0.2.0'), changelog };
+    const line = (version: string) =>
+      `Run \`npx --yes tabrika@${version} guide\`, then \`npx --yes tabrika@${version} install chrome\`.`;
+    const current = { 'README.md': line('0.2.0'), 'skills/tabrika/SKILL.md': line('0.2.0') };
+    assert.deepEqual(problems({ ...tree, pins: current }), []);
+    const stale = problems({ ...tree, pins: { ...current, 'README.md': line('0.1.0') } });
+    assert.equal(stale.length, 1);
+    assert.match(stale[0] ?? '', /^README\.md says npx --yes tabrika@0\.1\.0 and package\.json 0\.2\.0/);
+    const latest = problems({ ...tree, pins: { 'README.md': line('latest') } });
+    assert.match(latest[0] ?? '', /README\.md says npx --yes tabrika@latest/);
+    const half = `${line('0.2.0')} Or \`npx --yes tabrika@0.1.0 guide\`.`;
+    const [other] = problems({ ...tree, pins: { 'README.md': half } });
+    assert.match(other ?? '', /README\.md says npx --yes tabrika@0\.1\.0/);
+    const [none] = problems({ ...tree, pins: { 'README.md': 'No install line.' } });
+    assert.match(none ?? '', /README\.md has no .*install line/);
+  });
+
+  it('reads and sets the pins of a text, and leaves the rest as written', () => {
+    const text = (pin: string, other: string) =>
+      `Run \`npx --yes tabrika@${pin} guide\`.\nThen npx tabrika install chrome, or \`npx --yes tabrika@${other} install\`.\n`;
+    assert.deepEqual(pinned(text('0.1.0', 'latest')), ['0.1.0', 'latest']);
+    assert.equal(withPins(text('0.1.0', 'latest'), '0.3.0'), text('0.3.0', '0.3.0'));
   });
 
   it('wants a new version for a change that ships code, and never an older one', () => {

@@ -1,5 +1,7 @@
 // What `npx tabrika` prints on a computer without Tabrika: the steps an AI agent (or a person) follows to install it,
 // with the clicks that stay the person's. The npm page and the README say the same.
+import { readFileSync } from 'node:fs';
+import { signerFingerprints } from './release.ts';
 
 /** Where the guide's steps point on this computer. */
 export interface GuidePlaces {
@@ -10,6 +12,25 @@ export interface GuidePlaces {
   command: string;
   /** Tabrika's code folder when Tabrika is on this computer already. */
   installed?: string;
+  /** The version the commands pin, `npx --yes tabrika@<version>`: this package's own when none is given. */
+  version?: string;
+  /** The fingerprint of each release key this package carries (`SHA256:…`): its release-signers.txt's when none is
+   * given. */
+  signers?: string[];
+}
+
+/** This package's own folder, the one beside `src` (and `dist`): its package.json and release-signers.txt. */
+const PACKAGE = new URL('../', import.meta.url);
+
+/** The fingerprints of the keys this package carries: its own release-signers.txt (put there when it is published),
+ * or in a checkout the repository's. */
+function ownSigners(): string[] {
+  for (const file of ['release-signers.txt', '../release-signers.txt']) {
+    try {
+      return signerFingerprints(readFileSync(new URL(file, PACKAGE), 'utf8'));
+    } catch {}
+  }
+  return [];
 }
 
 const README = 'https://github.com/spiceopenlab/tabrika';
@@ -22,7 +43,14 @@ export function gitBashCommand(command: string): string {
 }
 
 /** The install guide for this computer. */
-export function installGuide({ windows, extension, command, installed }: GuidePlaces): string {
+export function installGuide({
+  windows,
+  extension,
+  command,
+  installed,
+  version = (JSON.parse(readFileSync(new URL('package.json', PACKAGE), 'utf8')) as { version: string }).version,
+  signers = ownSigners(),
+}: GuidePlaces): string {
   const computer = windows ? 'PC' : 'Mac';
   const tools = windows
     ? `   node --version            24 or later: from https://nodejs.org, its own installer
@@ -48,6 +76,12 @@ export function installGuide({ windows, extension, command, installed }: GuidePl
      Git Bash:    "${gitBashCommand(command)}" status`
     : `When ~/.local/bin is not on the PATH, the install prints
    the line that adds it to ~/.zprofile; until then run: ${command} status`;
+  const keys =
+    signers.length === 0
+      ? ''
+      : `
+   The download must be signed by one of the release keys this package carries (SHA256 fingerprints):
+${signers.map((fingerprint) => `     ${fingerprint}`).join('\n')}`;
   return `Tabrika lets AI agents use this person's own browser (Chrome, Brave or Edge), with their sign-ins, in
 background tabs that never take their screen. ${
     installed === undefined
@@ -62,9 +96,10 @@ To install it (an AI agent does steps 1, 2, 4 and 5; step 3 is the person's):
 ${tools}
 
 2. Run${windows ? ', in a normal window (never as administrator)' : ''}:
-   npx --yes tabrika@latest install chrome          (or edge, brave)
-   Start it in the background or with a timeout over 10 minutes: it checks that the download is a signed
-   release, sets Tabrika up, opens the browser, then waits up to 10 minutes for the person's clicks.
+   npx --yes tabrika@${version} install chrome          (or edge, brave)
+   Keep the version in the command: npx runs that release and no other. Start it in the background or with a
+   timeout over 10 minutes: it checks that the download is a signed release, sets Tabrika up, opens the browser, then
+   waits up to 10 minutes for the person's clicks.${keys}
 
 3. While it waits, tell the person these clicks, and wait for them. Never make them yourself.
    a. ${page}.

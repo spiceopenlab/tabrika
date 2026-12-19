@@ -2,15 +2,17 @@
 // relay token; the person opens the link in the browser profile the agent may use and clicks Allow; the pairing's
 // token goes to the file, and TABRIKA_TOKEN_FILE=<path> then makes `tabrika` and `tabrika mcp` work with it alone.
 // With --remote the agent is on another computer and pairs through the meeting point (src/cli/tunnel.ts); its token
-// file holds its seat there and the pairing's key, and is replaced only by a rename under a lock; `<path>.check` holds
-// the number while the person compares it. A token file is the person's alone: mode 600 on macOS and Linux, an access
-// list of the person and SYSTEM on Windows (./windows.ts).
+// file holds its seat there, the pairing's key and, from 0.12.0, which agent key paired it (`keyRef`, src/cli/keys.ts),
+// and is replaced only by a rename under a lock; `<path>.check` holds the code while the person types it (with a relay
+// older than 0.12.0, the number they compare). A token file is the person's alone: mode 600 on macOS and Linux, an
+// access list of the person and SYSTEM on Windows (./windows.ts).
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { type System, systemOf } from '../platform/system.ts';
 import { meetingPointHost } from '../relay/config.ts';
 import { GrantError, grantText, parseSites, SITES_REQUIRED, type Site, sitesText } from '../relay/grant.ts';
 import { MAX_FOR_MS, parseDuration } from '../relay/pairing.ts';
+import { isKeyRef, type KeyRef } from './keys.ts';
 import { othersWhoCanRead, writeSecretFile } from './windows.ts';
 
 /** A pairing's token file, mode 600, written once by `tabrika pair`. */
@@ -39,6 +41,10 @@ export interface RemoteTokenFile {
   agent: string;
   /** K, base64url, once the first handshake is done. */
   key?: string;
+  /** The agent key that paired it (0.12.0): its file or its signer, which `tabrika tunnel` signs every connection
+   * with; and that key's fingerprint, which every connection must show. Neither for a pairing made with no key proof. */
+  keyRef?: KeyRef;
+  agentKey?: string;
 }
 
 /** Either kind of token file, as `readTokenFile` gives it. */
@@ -94,19 +100,33 @@ function remoteFile(path: string, file: Partial<RemoteTokenFile> & Partial<Token
     SECRET.test(file.agentSeat ?? '') &&
     AGENT_NAME.test(file.agent ?? '') &&
     (file.key === undefined || SECRET.test(file.key)) &&
+    (file.keyRef === undefined) === (file.agentKey === undefined) &&
+    (file.keyRef === undefined || isKeyRef(file.keyRef)) &&
+    (file.agentKey === undefined || SECRET.test(file.agentKey)) &&
     file.relay === undefined &&
     file.token === undefined;
   if (!valid) throw new Error(`tabrika: ${path} is not a Tabrika token file`);
   return remoteFields(file as RemoteTokenFile);
 }
 
-const remoteFields = ({ v, remote, pairing, agentSeat, agent, key }: RemoteTokenFile): RemoteTokenFile => ({
+const remoteFields = ({
+  v,
+  remote,
+  pairing,
+  agentSeat,
+  agent,
+  key,
+  keyRef,
+  agentKey,
+}: RemoteTokenFile): RemoteTokenFile => ({
   v,
   remote,
   pairing,
   agentSeat,
   agent,
   ...(key === undefined ? {} : { key }),
+  ...(keyRef === undefined ? {} : { keyRef: 'file' in keyRef ? { file: keyRef.file } : { signer: keyRef.signer } }),
+  ...(agentKey === undefined ? {} : { agentKey }),
 });
 
 const fileText = (file: RemoteTokenFile): string => `${JSON.stringify(remoteFields(file))}\n`;
@@ -178,10 +198,20 @@ export interface PairOptions {
   sites?: Site[];
   /** What the cleaning changed, as the lines the CLI prints before it asks. */
   notes?: string[];
+  /** The agent's key for a remote pairing (0.12.0): a key file, or a key signer's socket; neither, the default key
+   * file in $TABRIKA_HOME (src/cli/keys.ts). */
+  key?: string;
+  keySigner?: string;
+  /** Skip the code for a browser known on both sides (0.12.0, off by default): without it the agent asks for the code
+   * at every pairing. */
+  skipKnownCode?: boolean;
+  /** Refuse a person's Tabrika that does not run the key proof (0.12.0, off by default): without it a relay older than
+   * 0.12.0 pairs as before, with the number and no key. */
+  requireKeys?: boolean;
 }
 
 export const PAIR_USAGE =
-  'usage: tabrika pair <agent> --read <site,…> --write <site,…> [--for <1h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote <meeting point> --read <site,…> --write <site,…> [--for <1h|90m|2d>] --token-file <path>';
+  'usage: tabrika pair <agent> --read <site,…> --write <site,…> [--for <1h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote <meeting point> --read <site,…> --write <site,…> [--for <1h|90m|2d>] [--key <file> | --key-signer <socket>] [--skip-known-code] [--require-keys] --token-file <path>';
 
 /** How `tabrika pair` reads its options. */
 export interface PairArgsOptions {
@@ -218,16 +248,24 @@ export function parsePairArgs(
         options.remote = value;
         at++;
       } else options.remote = env.TABRIKA_MEETING_POINT ?? '';
+    } else if (arg === '--skip-known-code') {
+      options.skipKnownCode = true;
+    } else if (arg === '--require-keys') {
+      options.requireKeys = true;
     } else if (
       arg === '--for' ||
       arg === '--expect' ||
       arg === '--token-file' ||
       arg === '--read' ||
-      arg === '--write'
+      arg === '--write' ||
+      arg === '--key' ||
+      arg === '--key-signer'
     ) {
       if (value === undefined || value.startsWith('--')) return `tabrika: ${arg} needs a value. ${PAIR_USAGE}`;
       at++;
       if (arg === '--token-file') options.tokenFile = value;
+      else if (arg === '--key') options.key = value;
+      else if (arg === '--key-signer') options.keySigner = value;
       else if (arg === '--read') read.push(value);
       else if (arg === '--write') write.push(value);
       else if (arg === '--expect') options.expect = value;
@@ -267,8 +305,19 @@ export function parsePairArgs(
     }
     options.remote = host;
   }
+  const keyed =
+    options.key !== undefined ||
+    options.keySigner !== undefined ||
+    options.skipKnownCode === true ||
+    options.requireKeys === true;
+  if (options.remote === undefined && keyed) {
+    return `tabrika: --key, --key-signer, --skip-known-code and --require-keys are for a remote pairing (--remote). ${PAIR_USAGE}`;
+  }
+  if (options.key !== undefined && options.keySigner !== undefined) {
+    return `tabrika: --key or --key-signer, not both. ${PAIR_USAGE}`;
+  }
   if (options.remote !== undefined && options.expect !== undefined) {
-    return 'tabrika: --expect is for a pairing on this computer: a remote browser names itself. Compare the number instead.';
+    return 'tabrika: --expect is for a pairing on this computer: a remote browser names itself, and the person types the code this command prints instead.';
   }
   if (options.remote !== undefined && options.forMs !== undefined && !validLength(options.forMs)) {
     return `tabrika: a pairing lasts from 1 minute to 7 days. ${PAIR_USAGE}`;

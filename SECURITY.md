@@ -35,9 +35,10 @@ public issue for it.
   (broker/), which passes TLS records it cannot read. Tabrika names none of its own: you deploy yours on your own
   Cloudflare account and save its address (`tabrika meeting-point`), and your browsers take remote links on that
   address only. Inside it: TLS 1.2 with a pre-shared key, the
-  link's code for the first connection and then a key K both ends derive from it. Both ends show a number derived from
-  that first handshake; the relay serves the agent nothing until you confirm the numbers match, and different numbers
-  end the pairing. The link's name, length and sites are bound into the first key, so an edited link never pairs.
+  link's code for the first connection and then a key K both ends derive from it. Before you can click Allow, each end
+  proves a key of its own over that connection (below), and you type the 6-digit code the agent shows at first contact;
+  the relay serves the agent nothing until you click Allow. The link's name, length and sites are bound into the first
+  key, so an edited link never pairs.
 - **MCP agents stay on the web.** The MCP server's agents open web addresses only (never `file:`), put no file of the
   computer in a form, run only page actions and reads with the flags each command needs, and never your tabs, whatever
   your environment says. The relay holds them to the first two as well.
@@ -119,11 +120,58 @@ Tabrika icon's menu or with `tabrika unpair`.
 
 **A remote link is a secret until its agent connects.** Anyone who reads it first can pose as your browser to the agent
 (never as the agent to your browser, which needs the agent's own secret): the agent would then talk to them. Your page
-then never shows a number, so nothing of your browser is shared, and an agent uses a remote pairing only once you say
-you saw its number. They can also end the pairing before it is confirmed, never serve or confirm it. Send links in a
-private message. The meeting point sees when and from where each end connects and how many bytes pass; its page at the
+then never shows a code, so nothing of your browser is shared. The agent saves such a browser's key as not trusted, and
+uses a remote pairing only once you say you typed its code (`tabrika keys trust`, below). They can also end the pairing
+before it is answered, never serve or allow it. Send links in a private message. The meeting point sees when and from where each end connects and how many bytes pass; its page at the
 link's address shows for a moment before Tabrika's own replaces it, and a meeting point that served script there could
-read the link's code: it would still make two handshakes, and you would see two numbers.
+read the link's code: it would still make two handshakes, and the code on your page would not be the one your agent prints.
+
+**What a known key proves, and what it does not.** From 0.12.0 each agent and each browser profile holds a key of its
+own (ECDSA P-256), made on its own computer, with no account, organisation or server behind it. Before Allow, each end
+signs the connection they share (`tabrika-keys/1`, its role and a value only that connection has), so a signature
+cannot be replayed on another connection or passed off as the other side's. A known agent's card therefore proves one
+thing: this is the same key that was allowed at first contact. It does not prove who holds that key: whoever reads
+`agent.key`, or reaches its signer's socket, can pose as that agent until you choose Forget. A key the browser has not
+saved never shows under a saved name, and a name that looks like a saved one (case, `_` for `-`, `1` for `l`, look-alike
+Cyrillic or Greek letters, one letter more or less, or a longer name that begins with it) gets a red card with Refuse. Code running as the browser's
+extension can use its key, never read it (it is not extractable).
+
+- **A first contact is trust on first use.** The card for a key never seen says so in the warning colour. A rogue agent
+  whose name is unlike any you know shows an honest code and a name you do not know: the warning, and your knowing you
+  asked for this link, are the defence, not the key.
+- **The code is made by commit and reveal.** The agent commits to its random value before it sees the browser's, so a
+  meeting point in the middle that picks its own TLS share cannot search for a handshake whose code it can match: each
+  try costs a new link and wins about once in a million. You type the code, not compare it, so a click cannot pass it.
+  A wrong code three times ends the pairing.
+- **A known pair asks no code only when both sides know each other.** The browser saved the agent's key, and the agent
+  trusts the browser's key, which it does only on your word (`tabrika keys trust <fingerprint>`, after you say you typed
+  the code) and then skips the code only when started with `--skip-known-code`. What one side says it knows never takes a
+  code away from the other. A link thief that answered as your browser is never trusted, so it buys no silence later.
+- **A pairing is bound to its agent key.** The token file names the key that made it (`keyRef`) and the relay keeps the
+  key's fingerprint in `pairings.json`; each later connection signs with that key and is refused with another key or with
+  none, and you are notified once. A copy of the token file on another computer connects nothing without the key.
+  Going back to an older release unbinds token files: an older Tabrika neither signs nor checks the key, so a pairing
+  made under 0.12.0 is no longer bound, and a copy of its token file works from another computer until the pairing
+  ends (at most 7 days).
+- **The agent key's file and its signer.** `agent.key` is made on first use by an exclusive create with mode 600 (on
+  Windows an access list for you alone) and refused when others can read it. `--key-signer <socket>` is refused unless
+  the socket is mode 600 in a folder of mode 700 that you own; the CLI checks every signature the signer returns, and
+  refuses one that gives another key than the pairing's. `--key-signer` is refused on Windows: use `--key <file>`.
+  The browser's key lives in the extension's own storage; clearing it makes every agent new once.
+- **Older Tabrika, on either side.** An agent that shows no key gets the "older" card with the typed code and nothing
+  saved, or, when its name looks like a saved agent's, the red card with Refuse only. A 0.12 browser still accepts it;
+  refusing agents with no key is planned for a later release. In the other direction, a browser older than 0.12.0
+  cannot prove its key. A 0.12 agent started without `--require-keys` still pairs with it, with no key proof and the
+  weaker check of 0.11.0: you compare a number the agent prints with the one your page shows, nothing is saved, and the
+  agent prints `tabrika: this pairing is not bound to a key`. That check is weaker: a party
+  in the middle that holds the link (the meeting point, or whoever read the link first) could make the two numbers
+  match, which the key proof and the typed code prevent. `tabrika pair --remote … --require-keys` makes the agent
+  refuse such a browser (`tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; ask the person
+  to update it, or pair without --require-keys`), and pair only with a browser that proves its key. A 0.12 relay also
+  refuses a remote link opened in an extension older than 0.12.0; on one computer the two update together, so this
+  lasts only until the extension reloads itself.
+- **Forget** ends the agent's pairings at once, closes their tabs and any card open for that key, and the relay checks
+  again when it records an Allow, so a key forgotten while its card was open pairs nothing.
 
 **A command-line agent reaches what you reach.** Through the `tabrika` command an agent may open local `file:` pages
 (the extension's "Allow access to file URLs") and upload any file you can read: an agent with a shell on your computer can

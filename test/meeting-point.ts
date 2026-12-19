@@ -20,6 +20,10 @@ export class MemoryMeetingPoint implements MeetingPoint {
   readonly host = 'meeting.test';
   /** The bytes each connection socket sent, in order. */
   readonly passed: Buffer[][] = [];
+  /** A meeting point that tampers with what the agent sends: it sees each binary frame of an agent's connection, one
+   * send at a time, and what it gives back passes instead (none drops it; a frame held back and given with the next
+   * one reorders them). */
+  tamper: ((frames: Buffer[]) => Buffer[]) | undefined;
   private readonly rooms = new Map<string, { room: Room; open: Set<RoomSocket> }>();
 
   private roomOf(id: string): { room: Room; open: Set<RoomSocket> } {
@@ -85,9 +89,14 @@ export class MemoryMeetingPoint implements MeetingPoint {
       send: (data, done) => {
         setImmediate(() => {
           if (closed) return done?.(new Error('closed'));
-          if (typeof data !== 'string') sent.push(Buffer.from(data));
-          const frame = typeof data === 'string' ? data : (new Uint8Array(data).buffer as ArrayBuffer);
-          void room.message(server, frame);
+          const agent = server.role.kind === 'connection' && server.role.seat === 'agent';
+          const frames =
+            typeof data !== 'string' && agent && this.tamper !== undefined ? this.tamper([Buffer.from(data)]) : [data];
+          for (const each of frames) {
+            if (typeof each !== 'string') sent.push(Buffer.from(each));
+            const frame = typeof each === 'string' ? each : (new Uint8Array(each).buffer as ArrayBuffer);
+            void room.message(server, frame);
+          }
           done?.();
         });
       },

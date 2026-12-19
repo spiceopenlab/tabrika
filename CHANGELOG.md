@@ -5,6 +5,46 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.12.0 (2026-12-20)
+
+- **Breaking: the number check is gone.** A remote pairing no longer asks you to compare a number. At an agent's first
+  contact you type the 6-digit code the agent prints (`tabrika pair` and `<token file>.check`), and the code is made so
+  that neither side, nor a meeting point in the middle, can pick it. An agent that reads the number from
+  `<token file>.check` now reads a code, and the person types it instead of clicking "Same number".
+- **Both computers should update.** A pairing between a 0.12.0 side and an older one still works, with the number check
+  of 0.11.0: the agent prints `tabrika: this pairing is not bound to a key`, and an older agent's card in a 0.12.0
+  browser says "did not show who it is. It may be an older Tabrika" (the code field, no name, nothing saved). Run
+  `tabrika update` on both computers. Refusing agents with no key is planned for a later release.
+- **`tabrika pair --require-keys`.** The agent refuses a browser whose Tabrika is older than 0.12.0, which cannot prove
+  its key, and prints `tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; ask the person to
+  update it, or pair without --require-keys`. Without it, a 0.12.0 agent still pairs with an older browser, with no key
+  proof and the weaker number check of 0.11.0, which a party in the middle that holds the link could match.
+- **An older extension cannot open a remote link.** A 0.12.0 relay refuses a remote link opened in an extension older
+  than 0.12.0. They update together on one computer, so this lasts only until the extension reloads itself.
+- **Agents are known by a key of their own.** Each agent makes a key on its own computer (`agent.key` in Tabrika's
+  folder, mode 600; `--key <file>` or `--key-signer <socket>` name another; `tabrika key` prints its fingerprint), and
+  each browser profile makes one in the extension, which nothing can read out. Before you can click Allow, each proves
+  its key over the connection they share. There is no account or organisation behind either.
+- **A known agent pairs in two clicks.** The card says "my-agent, known since 19 Dec" and asks no code, when the
+  browser saved the agent and the agent trusts the browser and was started with `--skip-known-code`. Without that flag
+  the card says "my-agent is known, but needs its code once more". The agent trusts a browser only when you say you typed
+  its code: `tabrika keys trust <fingerprint>`, printed by the command that pairs.
+- **A new key never wears a known name.** A key the browser has not saved shows "An agent this profile has never paired
+  with" in the warning colour and asks for the code and a name of yours. A new key whose link name looks like a saved
+  agent's (`my_agent`, `MY-AGENT`, `my-agent-2`, look-alike letters) gets a red card: Refuse, or "This is a different
+  agent" if it truly is one.
+- **Forget.** The Tabrika icon's menu lists each known agent as "Forget my-agent (ends its access now)": it ends its
+  pairings, closes their tabs and any open card, and the agent can pair again only as a new one.
+- **A token file is bound to its key.** A pairing records the key that made it (`keyRef` in the token file) and every
+  connection proves that key, so a copy of the token file on another computer connects nothing; you are notified once
+  when that is tried. Going back to an older release unbinds token files.
+- **The card waits for the agent.** A remote link's card says "Waiting for my-agent to connect…" until the agent has
+  connected and proved its key (it ends after a minute), Allow turns on a moment after it is offered, and a sixth link
+  waiting at once is refused ("Too many links at once"). The agent keeps waiting while the card is open.
+- **The install guide names its version.** `npx --yes tabrika@0.12.0 guide` and the README and skill's install lines
+  pin the version they were written for, and the guide prints the fingerprint of each release key the package carries.
+  `pnpm run bump` keeps the pins current and `node src/version/main.ts check` fails when one differs.
+
 ## 0.11.0 (2026-12-19)
 
 - **Breaking: a pairing names its sites.** `tabrika pair` now needs `--read <site,…>` and `--write <site,…>` (each a

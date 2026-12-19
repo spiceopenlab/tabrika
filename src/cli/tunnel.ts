@@ -1,8 +1,10 @@
 // The agent's end of a remote pairing, on the agent's own computer. `tabrika pair <agent> --remote`
-// makes the pairing through the meeting point: a link for the person, the first handshake with the link's key, the
-// number both ends show, then the wait for the person to confirm it. `tabrika tunnel <token file>` then serves the
-// pairing on 127.0.0.1 to this user's programs, with a local token of its own: every request goes to the person's relay
-// on a new connection with the pairing's key K, the local token left behind. It needs nothing from ~/.tabrika or HOME.
+// makes the pairing through the meeting point: a link for the person, the first handshake with the link's key and, from
+// 0.12.0, the key proof (src/relay/key-proof.ts) with the agent's own key (src/cli/keys.ts), the code the person types
+// at first contact (or, with a relay older than 0.12.0, the number both ends show), then the wait for the person's
+// answer. `tabrika tunnel <token file>` then serves the pairing on 127.0.0.1 to this user's programs, with a local token
+// of its own: every request goes to the person's relay on a new connection with the pairing's key K, signed by the
+// agent key the token file names, the local token left behind. It needs nothing else from ~/.tabrika or HOME.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { linkSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import {
@@ -19,7 +21,20 @@ import type { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
 import { remoteLinkText } from '../../extension/src/pairing.ts';
 import { type System, systemOf } from '../platform/system.ts';
+import { homeOf } from '../relay/config.ts';
 import { ASK_FOR_MS, grantText, sitesText } from '../relay/grant.ts';
+import {
+  AGENT_ALPN,
+  type AgentProof,
+  agentProof,
+  BrowserProofError,
+  fingerprintOf,
+  KEYS_ALPN,
+  knownBothWays,
+  OtherKeyError,
+  sendLaterProof,
+  spacedCode,
+} from '../relay/key-proof.ts';
 import { DEFAULT_FOR_MS, pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import {
@@ -38,6 +53,7 @@ import {
   seatHash,
   seatSecret,
 } from '../relay/remote.ts';
+import { type AgentKey, chosenKey, KeyError, keyOf, loadKey, rememberBrowser, trusts } from './keys.ts';
 import {
   type AnyTokenFile,
   isRemote,
@@ -57,6 +73,11 @@ export const PAIRING_ENDED =
 
 /** A remote token file from before the first handshake: no key, so no tunnel. */
 export const NOT_PAIRED_YET = 'tabrika: not paired yet: run tabrika pair --remote';
+
+/** What `tabrika pair --remote --require-keys` says when the person's Tabrika picked no key proof (`tabrika-keys/1`) on
+ * the link's first connection: one older than 0.12.0, or one that left the proof out. The link ends; nothing is paired. */
+export const KEYS_REQUIRED =
+  "tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; ask the person to update it, or pair without --require-keys";
 
 /** What `tabrika pair --remote` says when the first handshake fails: the browser read the link otherwise than it was
  * printed (an edited link, or a Tabrika there older than 0.11.0, which reads no sites in it). */
@@ -83,13 +104,16 @@ export interface RemotePairIo {
   meetingPoint: MeetingPoint;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
-  /** What the agent reads: the link, the number and the outcome. */
+  /** What the agent reads: the link, the code (or an older relay's number) and the outcome. */
   out: (line: string) => void;
   /** Why it failed. */
   err: (line: string) => void;
   /** Calls `stop` when the command is asked to stop, and gives back what stops listening (default: SIGTERM, SIGINT and
    * SIGHUP; tests pass their own). */
   signals?: (stop: (signal: NodeJS.Signals) => void) => () => void;
+  /** Tabrika's folder, where the default agent key and its browsers' list are: $TABRIKA_HOME (homeOf) by default; tests
+   * pass a folder of their own. */
+  home?: string;
 }
 
 /** How long a stopping `tabrika pair --remote` waits for the meeting point to end its room. */
@@ -103,11 +127,16 @@ const REFUSED_BEFORE_MS = 30_000;
 /** The command was asked to stop: what still runs ends quietly. */
 class Stopped extends Error {}
 
+/** With --require-keys, the person's Tabrika picked no key proof on the link's first connection: trying again changes
+ * nothing. */
+class NoKeyProof extends Error {}
+
 /** How long the link can be answered (the meeting point ends an unconfirmed room after 10 minutes). */
 export const LINK_WAIT_MS = 10 * 60_000;
-/** How long the agent waits for the person to confirm the number. */
+/** How long the agent waits for the person's answer: their Allow (with a relay older than 0.12.0, their confirm of the
+ * number). */
 export const CONFIRM_WAIT_MS = 12 * 60_000;
-/** How often it tries again while the person's end is not there or the person has not confirmed. */
+/** How often it tries again while the person's end is not there or the person has not answered. */
 export const RETRY_MS = 2000;
 /** Other failures in a row before it gives up (waits of 2, 4, 8 and 16 s between them). */
 const TRIES = 5;
@@ -133,6 +162,14 @@ async function untilDone<T>(
       await io.sleep(RETRY_MS);
     } catch (error) {
       if (error instanceof Stopped) throw error;
+      // a key that cannot sign, or a browser whose proof does not check: trying again changes nothing
+      if (
+        error instanceof KeyError ||
+        error instanceof BrowserProofError ||
+        error instanceof OtherKeyError ||
+        error instanceof NoKeyProof
+      )
+        return error;
       const status = error instanceof MeetingPointError ? error.status : undefined;
       if (status === 404 || status === 4001) return 'gone';
       if (status === 503 || status === 504 || status === 4004) {
@@ -160,7 +197,8 @@ function processSignals(stop: (signal: NodeJS.Signals) => void): () => void {
   };
 }
 
-/** Where `tabrika pair --remote --token-file <p>` writes the number while the person compares it: `<p>.check`. */
+/** Where `tabrika pair --remote --token-file <p>` writes the code (or the number) while the person types it:
+ * `<p>.check`. */
 export const checkFileOf = (tokenFile: string): string => `${tokenFile}.check`;
 
 /** A remote pairing in the making: its room, the agent seat's secret now, and whether the command was asked to stop. */
@@ -172,16 +210,36 @@ interface Making {
   stopped: boolean;
 }
 
-/** `tabrika pair <agent> --remote`: the exit status, 0 once the person confirmed the number and the token file holds
- * the pairing's key. Asked to stop (SIGTERM, SIGINT, SIGHUP), it ends its room, so the link no longer works, removes
- * the token file and exits 128 plus the signal's number. While the person compares the number, `<token file>.check`
- * holds it; it is removed at every exit. */
+/** `tabrika pair <agent> --remote`: the exit status, 0 once the person allowed the pairing (with a relay older than
+ * 0.12.0, confirmed the number) and the token file holds the pairing's key. Asked to stop (SIGTERM, SIGINT, SIGHUP), it
+ * ends its room, so the link no longer works, removes the token file and exits 128 plus the signal's number. While the
+ * person types the code (or, with an older relay, compares the number), `<token file>.check` holds it; it is removed at
+ * every exit. With --require-keys, a relay that picks no key proof ends the link at its first connection: exit 3. */
 export async function pairRemote(options: PairOptions, io: RemotePairIo): Promise<number> {
   const { tokenFile: path } = options;
   const forMs = options.forMs ?? (options.sites === undefined ? DEFAULT_FOR_MS : ASK_FOR_MS);
   if (!validLength(forMs)) return failed(io, 2, 'tabrika: a pairing lasts from 1 minute to 7 days');
   const problem = tokenFileProblem(path);
   if (problem !== undefined) return failed(io, 2, problem);
+  // A key file or signer the agent named is checked before anything is asked: one that cannot be used fails here, not
+  // after the person opened the link. The default key is made, or read, on first use: when the relay asks the proof.
+  const home = io.home ?? homeOf();
+  let named: AgentKey | undefined;
+  if (options.key !== undefined || options.keySigner !== undefined) {
+    try {
+      named = chosenKey(
+        options.keySigner === undefined ? { key: options.key ?? '' } : { signer: options.keySigner },
+        home,
+      );
+    } catch (error) {
+      return failed(io, error instanceof KeyError ? error.code : 2, (error as Error).message);
+    }
+  }
+  let made: AgentKey | undefined;
+  const key = (): AgentKey => {
+    made ??= named ?? loadKey(home);
+    return made;
+  };
   // A number a run before left (one killed outright, with no time to remove it) is never read as this run's.
   rmSync(checkFileOf(path), { force: true });
   for (const note of options.notes ?? []) io.out(note);
@@ -208,6 +266,7 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   // Once stopped, what still runs says nothing more and waits no more.
   const quiet: RemotePairIo = {
     meetingPoint: io.meetingPoint,
+    home,
     now: io.now,
     sleep: async (ms) => {
       await io.sleep(ms);
@@ -222,7 +281,7 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   };
   const unlisten = (io.signals ?? processSignals)(stop);
   // Once stopped, the stop's status is the answer, whatever the steps still give; a file a step still wrote goes too.
-  const flow = makeRemotePairing(options, forMs, quiet, making).then(
+  const flow = makeRemotePairing(options, forMs, quiet, making, key).then(
     (status) => {
       if (!making.stopped) return status;
       removeFiles();
@@ -255,18 +314,19 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-/** Writes the number for the agent to read while the person compares it: the file of a run before is replaced. */
+/** Writes the code (or number) for the agent to read while the person types it: the file of a run before is replaced. */
 function writeCheckFile(path: string, number: string): void {
   rmSync(path, { force: true });
   writeSecretFile(path, `${number}\n`);
 }
 
-/** The steps of `tabrika pair --remote`, from the token file to the person's confirmation. */
+/** The steps of `tabrika pair --remote`, from the token file to the person's answer. */
 async function makeRemotePairing(
   options: PairOptions,
   forMs: number,
   io: RemotePairIo,
   making: Making,
+  keyFor: () => AgentKey,
 ): Promise<number> {
   const { agent, tokenFile: path } = options;
   const meetingPoint = io.meetingPoint;
@@ -302,15 +362,38 @@ async function makeRemotePairing(
     throw new Stopped();
   }
   io.out(
-    `Send this link to the person. They open it in the browser ${agent} may use and click Allow; both of you will then see a number. It works once, for 10 minutes:`,
+    `Send this link to the person. They open it in the browser ${agent} may use and click Allow; the first time, they also type a code you get here. It works once, for 10 minutes:`,
   );
   io.out(`${remoteLinkText({ id, code, agent, forMs }, meetingPoint.host)}${sites === undefined ? '' : `.${sites}`}`);
 
-  // The first connection, with the link's key: it goes through once the person clicked Allow.
+  // The first connection, with the link's key: it goes through once the person opened the link (with a relay older
+  // than 0.12.0, once they clicked Allow), and runs the key proof when the relay picks it.
   const linkUntil = io.now() + LINK_WAIT_MS;
-  const first = await untilDone(io, linkUntil, () =>
-    agentConnection(meetingPoint, id, seat, 'link', linkKey(code, agent, forMs, sites)),
-  );
+  const first = await untilDone(io, linkUntil, async () => {
+    const socket = await agentConnection(
+      meetingPoint,
+      id,
+      seat,
+      'link',
+      linkKey(code, agent, forMs, sites),
+      AGENT_ALPN,
+    );
+    if (socket.alpnProtocol !== KEYS_ALPN) {
+      // a relay older than 0.12.0 (or one that left the proof out): it pairs with the number and no key, unless the
+      // agent asked for the proof
+      if (options.requireKeys !== true) return { socket, proof: undefined };
+      socket.destroy();
+      throw new NoKeyProof();
+    }
+    try {
+      const agentKey = keyFor();
+      const trusted = (browser: string): boolean => options.skipKnownCode === true && trusts(agentKey.folder, browser);
+      return { socket, proof: await agentProof(socket, agentKey, trusted) };
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    }
+  });
   if (first === 'gone') {
     // The person's Tabrika ends the room at once on Refuse, and on Cancel after Allow.
     return io.now() < linkUntil - REFUSED_BEFORE_MS
@@ -322,25 +405,40 @@ async function makeRemotePairing(
     return abandon(3, `tabrika: nobody opened the link and clicked Allow in 10 minutes${older}; no pairing was made`);
   }
   if (first instanceof HandshakeError) return abandon(3, LINK_CHANGED);
+  if (first instanceof KeyError) return abandon(first.code, first.message);
+  if (first instanceof BrowserProofError) return abandon(3, first.message);
+  if (first instanceof NoKeyProof) return abandon(3, KEYS_REQUIRED);
   if (first instanceof Error) {
     return abandon(4, `tabrika: the first connection failed: ${first.message}; no pairing was made`);
   }
-  const key = pairingKey(first);
-  const number = checkNumber(first);
-  first.destroy();
-  // The person's page shows the number from now: the agent can read it in a file as well as on stdout.
+  const { socket: firstSocket, proof } = first;
+  const key = pairingKey(firstSocket);
+  const number = checkNumber(firstSocket);
+  // end, not destroy: the last frame may still be on its way to the relay
+  firstSocket.on('error', () => {});
+  firstSocket.end();
+  // What the person types: the code, unless each side knows the other; with a relay older than 0.12.0, the number.
+  const shown = proof === undefined ? number : knownBothWays(proof) ? undefined : spacedCode(proof.code);
+  // The person's page asks for it from now: the agent can read it in a file as well as on stdout.
   if (making.stopped) throw new Stopped();
-  try {
-    writeCheckFile(checkFileOf(path), number);
-  } catch (error) {
-    return abandon(2, `tabrika: cannot write ${checkFileOf(path)}: ${(error as Error).message}; no pairing was made`);
+  if (shown !== undefined) {
+    try {
+      writeCheckFile(checkFileOf(path), shown);
+    } catch (error) {
+      return abandon(2, `tabrika: cannot write ${checkFileOf(path)}: ${(error as Error).message}; no pairing was made`);
+    }
   }
 
   // K first, then the seat's new secret at the meeting point, then in the file: a run that stops between two steps
-  // leaves a file the tunnel finishes (it registers the seat again from K).
+  // leaves a file the tunnel finishes (it registers the seat again from K). The file records the key that paired it.
   const next = seatSecret(key, 'agent');
+  const bound = proof === undefined ? undefined : fingerprintOf(proof.agentKey);
   try {
-    await updateTokenFile(path, (file) => ({ ...file, key: key.toString('base64url') }));
+    await updateTokenFile(path, (file) => ({
+      ...file,
+      key: key.toString('base64url'),
+      ...(bound === undefined ? {} : { keyRef: keyFor().ref, agentKey: bound }),
+    }));
   } catch (error) {
     return abandon(2, `tabrika: cannot keep the pairing in ${path}: ${(error as Error).message}`);
   }
@@ -366,12 +464,36 @@ async function makeRemotePairing(
   } catch (error) {
     return abandon(2, `tabrika: cannot keep the pairing in ${path}: ${(error as Error).message}`);
   }
-  io.out(`The number is ${number}.`);
-  io.out('Tell the person this number: they confirm it only if their screen shows the same one.');
+  if (proof === undefined) {
+    io.out(NOT_BOUND);
+    io.out(`The number is ${number}.`);
+    io.out('Tell the person this number: they confirm it only if their screen shows the same one.');
+  } else if (shown !== undefined) {
+    io.out(`The code is ${shown}.`);
+    io.out(`Tell the person this code: they type it in their browser before they can allow ${agent}.`);
+  } else {
+    io.out(`tabrika: the browser knows ${agent}'s key and ${agent} trusts it: the person clicks Allow, with no code.`);
+  }
 
-  // The person confirms the number in the browser: until then the relay answers every request 403, unconfirmed.
+  // The person answers in the browser: until then the relay answers every request 403, unconfirmed, and each
+  // connection of a pairing made with the key proof proves the key first.
   const confirmed = await untilDone(io, io.now() + CONFIRM_WAIT_MS, async () => {
-    const socket = await agentConnection(meetingPoint, id, seat, 'pairing', key);
+    const socket = await agentConnection(
+      meetingPoint,
+      id,
+      seat,
+      'pairing',
+      key,
+      bound === undefined ? undefined : AGENT_ALPN,
+    );
+    if (bound !== undefined && socket.alpnProtocol === KEYS_ALPN) {
+      try {
+        await sendLaterProof(socket, keyFor(), bound);
+      } catch (error) {
+        socket.destroy();
+        throw error;
+      }
+    }
     const answer = await requestOver(socket, `/status?agent=${agent}`);
     if (answer.status === 403 && answer.body.unconfirmed === true) return undefined;
     if (answer.status !== 200) {
@@ -383,12 +505,14 @@ async function makeRemotePairing(
   if (confirmed === 'gone') {
     return drop(
       3,
-      'tabrika: the pairing ended before it was confirmed: the person refused it, the numbers did not match, or its time ran out. No pairing was made.',
+      'tabrika: the person refused, or the pairing ended before they allowed it (a wrong code or number, or its time ran out); no pairing was made',
     );
   }
   if (confirmed === 'late') {
-    return abandon(3, 'tabrika: the person did not confirm the number in 12 minutes; no pairing was made');
+    return abandon(3, 'tabrika: the person did not answer the link in 12 minutes; no pairing was made');
   }
+  if (confirmed instanceof KeyError) return abandon(confirmed.code, confirmed.message);
+  if (confirmed instanceof OtherKeyError) return abandon(3, confirmed.message);
   if (confirmed instanceof Error) {
     return abandon(4, `tabrika: the pairing was not confirmed: ${confirmed.message}`);
   }
@@ -404,11 +528,37 @@ async function makeRemotePairing(
       `tabrika: ${agent} is paired with ${browser ?? 'the browser'} for ${lengthText(forMs)} from the person's Allow.`,
     );
   }
-  io.out(
-    'Use it only once the person says their page showed the same number: a link someone else took first pairs with them, not with the person.',
-  );
+  if (proof === undefined) {
+    io.out(
+      'Use it only once the person says their page showed the same number: a link someone else took first pairs with them, not with the person.',
+    );
+  } else afterProof(proof, shown, keyFor(), io);
   io.out(`Run it with TABRIKA_TOKEN_FILE='${path}' tabrika <command>, or tabrika --token-file '${path}' <command>.`);
   return 0;
+}
+
+/** What `tabrika pair --remote` says of a pairing made with no key proof (a relay older than 0.12.0). */
+export const NOT_BOUND = 'tabrika: this pairing is not bound to a key';
+
+/** Once the Allow is recorded: a browser key this agent has not met is kept untrusted, and the agent is told to trust it
+ * only on the person's word; a code it showed is used only once the person says they typed it. */
+function afterProof(proof: AgentProof, shown: string | undefined, agentKey: AgentKey, io: RemotePairIo): void {
+  const browser = proof.browserFingerprint;
+  const known = trusts(agentKey.folder, browser);
+  if (!known) {
+    try {
+      rememberBrowser(agentKey.folder, proof.browserKey, new Date(io.now()));
+    } catch (error) {
+      io.err(`tabrika: could not keep the browser's key in ${agentKey.folder}: ${(error as Error).message}`);
+    }
+    const where =
+      'file' in agentKey.ref && agentKey.folder !== (io.home ?? homeOf()) ? ` --key '${agentKey.ref.file}'` : '';
+    io.out(
+      `tabrika: a browser this agent has not paired with: use it only once the person says they typed ${shown ?? ''}, then run tabrika keys trust ${browser}${where}`,
+    );
+  } else if (shown !== undefined) {
+    io.out(`Use it only once the person says they typed ${shown}.`);
+  }
 }
 
 /** A pairing's length in words: "8 h", "90 min", "2 d". */
@@ -631,6 +781,8 @@ export interface TunnelOptions {
   meetingPoint?: MeetingPointSource;
   /** How long it stays with no open connection and no request: 10 minutes. */
   idleMs?: number;
+  /** Tabrika's folder, for a signer's browsers' list (default: $TABRIKA_HOME, homeOf). */
+  home?: string;
 }
 
 /** How long a tunnel stays with nothing to do. */
@@ -649,6 +801,15 @@ export async function startTunnel(tokenFile: string, options: TunnelOptions = {}
     throw new TunnelError(2, `tabrika: ${tokenFile} pairs with this computer's own Tabrika: it needs no tunnel`);
   }
   if (file.key === undefined) throw new TunnelError(2, NOT_PAIRED_YET);
+  // The agent key that paired it signs every connection: a token file copied without it connects nothing.
+  let agentKey: AgentKey | undefined;
+  if (file.keyRef !== undefined) {
+    try {
+      agentKey = keyOf(file.keyRef, options.home ?? homeOf());
+    } catch (error) {
+      throw new TunnelError(2, (error as Error).message);
+    }
+  }
   // The meeting point the pairing was made on: a host name (readTokenFile checks it), the person's own.
   const meetingPoint = meetingPointFrom(options.meetingPoint, file.remote);
   const key = Buffer.from(file.key, 'base64url');
@@ -672,6 +833,9 @@ export async function startTunnel(tokenFile: string, options: TunnelOptions = {}
       seat,
       meetingPoint,
       idleMs: options.idleMs ?? IDLE_MS,
+      ...(agentKey === undefined || file.agentKey === undefined
+        ? {}
+        : { proof: { key: agentKey, ...('signer' in agentKey.ref ? { expected: file.agentKey } : {}) } }),
     });
   } catch (error) {
     server.close();
@@ -741,6 +905,9 @@ interface TunnelParts {
   seat: string;
   meetingPoint: MeetingPoint;
   idleMs: number;
+  /** The agent key every connection proves (0.12.0); `expected`, the fingerprint a signer's key must have, checked
+   * before anything is sent (a key file's is the relay's to check). */
+  proof?: { key: AgentKey; expected?: string };
 }
 
 class RemoteTunnel implements Tunnel {
@@ -754,6 +921,7 @@ class RemoteTunnel implements Tunnel {
   private readonly seat: string;
   private readonly meetingPoint: MeetingPoint;
   private readonly idleMs: number;
+  private readonly proof: { key: AgentKey; expected?: string } | undefined;
   /** The local token: this user's programs read it from `.tunnel.json`. */
   private readonly token: string;
   private readonly hosts: string[];
@@ -774,6 +942,7 @@ class RemoteTunnel implements Tunnel {
     this.seat = parts.seat;
     this.meetingPoint = parts.meetingPoint;
     this.idleMs = parts.idleMs;
+    this.proof = parts.proof;
     this.port = (this.server.address() as AddressInfo).port;
     this.hosts = [`127.0.0.1:${this.port}`, `localhost:${this.port}`];
     this.token = randomSecret();
@@ -860,13 +1029,31 @@ class RemoteTunnel implements Tunnel {
     return timingSafeEqual(digest(given), digest(this.token));
   }
 
-  /** A new connection to the person's relay, with K. */
-  private connect(): Promise<TLSSocket> {
-    return agentConnection(this.meetingPoint, this.pairing, this.seat, 'pairing', this.key);
+  /** A new connection to the person's relay, with K; one of a pairing bound to a key proves it first. */
+  private async connect(): Promise<TLSSocket> {
+    const proof = this.proof;
+    const tls = await agentConnection(
+      this.meetingPoint,
+      this.pairing,
+      this.seat,
+      'pairing',
+      this.key,
+      proof === undefined ? undefined : AGENT_ALPN,
+    );
+    if (proof !== undefined && tls.alpnProtocol === KEYS_ALPN) {
+      try {
+        await sendLaterProof(tls, proof.key, proof.expected);
+      } catch (error) {
+        tls.destroy();
+        throw error;
+      }
+    }
+    return tls;
   }
 
   /** What a request gets when its connection could not be made; the pairing ends on a room the meeting point lost. */
   private failure(error: unknown): { status: number; error: string } {
+    if (error instanceof KeyError || error instanceof OtherKeyError) return { status: 403, error: error.message };
     const status = error instanceof MeetingPointError ? error.status : 0;
     if (status === 404 || status === 4001) {
       this.ended = true;

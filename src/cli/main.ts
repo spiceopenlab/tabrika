@@ -42,6 +42,7 @@ import { due } from '../update/update.ts';
 import { VERSION } from '../version/version.ts';
 import { agentName } from './agent-name.ts';
 import { EXTENSION_FOLDER, INSTALLABLE, isInstalled, openExtensionsPage, ROOT, setup } from './install.ts';
+import { keyCommand, keysCommand } from './keys.ts';
 import { meetingPointCommand } from './meeting-point.ts';
 import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
 import { agentBrowserProblem, pathAdvice, windowsPathAdvice } from './prerequisites.ts';
@@ -92,8 +93,16 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
                                            use those sites (Read or Write each) in the browser profile where the
                                            person opens it and clicks Allow; they may keep fewer, or less access
   tabrika pair <agent> --remote <meeting point> --read <site,…> --write <site,…> --token-file <path> [--for 1h]
+                [--key <file> | --key-signer <socket>] [--skip-known-code] [--require-keys]
                                            the same for an agent on another computer: run it there; the link goes
-                                           through the person's meeting point, and they confirm the number you see
+                                           through the person's meeting point, and the first time they type the code
+                                           you see. Your key: agent.key in Tabrika's folder, made on first use, or the
+                                           file or signer named; --skip-known-code: no code for a browser known both ways;
+                                           --require-keys: refuse a browser whose Tabrika cannot prove its key
+  tabrika key [--key <file> | --key-signer <socket>]
+                                           your agent key's fingerprint (never the key)
+  tabrika keys trust <fingerprint> [--key <file>]
+                                           trust a browser key, only once the person said they typed its code
   tabrika meeting-point [<host> | --off]   the meeting point this Mac's browsers take remote links from: the one you
                                            deployed (README, "A meeting point of your own"); checked before saved
   tabrika pairings                         the agents paired by a link, and until when
@@ -684,9 +693,13 @@ async function main(args: string[]): Promise<number> {
       err: (line: string) => console.error(line),
     };
     if (options.remote !== undefined) {
-      return pairRemote(options, { ...io, meetingPoint: new HttpMeetingPoint(options.remote) });
+      return pairRemote(options, { ...io, meetingPoint: new HttpMeetingPoint(options.remote), home: homeOf() });
     }
     return pair(options, relayPort(), { ...io, fetch });
+  }
+  if (argv[0] === 'key' || argv[0] === 'keys') {
+    const io = { home: homeOf(), out: (line: string) => console.log(line), err: (line: string) => console.error(line) };
+    return argv[0] === 'key' ? keyCommand(argv.slice(1), io) : keysCommand(argv.slice(1), io);
   }
   if (argv[0] === 'tunnel') {
     const status = await tunnelCommand(argv.slice(1));

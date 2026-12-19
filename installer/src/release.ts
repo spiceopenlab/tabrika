@@ -1,6 +1,7 @@
 // What the npm installer checks before it runs any code of the copy it cloned: the computer's tools, and that the
 // copy's newest commit is a release signed by a key the package carries. No dependency: only Node and git.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitEnv, installedOnWindows } from './windows.ts';
@@ -9,6 +10,22 @@ export const REPOSITORY = 'https://github.com/spiceopenlab/tabrika.git';
 /** The oldest agent-browser whose commands the relay's allow list was built from. */
 export const AGENT_BROWSER_MIN = '0.45.0';
 const RELEASE = /^v(\d+)\.(\d+)\.(\d+)$/;
+
+/** The fingerprint of each key in a `release-signers.txt` (ssh's allowed-signers lines: principal, options, key type,
+ * key), as `ssh-keygen -l` prints it: `SHA256:` and the unpadded base64 of the SHA-256 of the key. A blank line, a
+ * comment and a line with no key are left out. */
+export function signerFingerprints(text: string): string[] {
+  const found: string[] = [];
+  for (const line of text.split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    if (fields[0] === '' || fields[0]?.startsWith('#')) continue;
+    const at = fields.findIndex((field) => /^(ssh-|ecdsa-sha2-|sk-)/.test(field));
+    const blob = at < 0 ? undefined : Buffer.from(fields[at + 1] ?? '', 'base64');
+    if (blob === undefined || blob.length === 0) continue;
+    found.push(`SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`);
+  }
+  return found;
+}
 
 /** Only SSH signatures, checked by the system's ssh-keygen: never gpg or X.509, which a tag could otherwise carry. */
 const SSH_ONLY = [

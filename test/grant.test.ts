@@ -467,7 +467,7 @@ describe('the answer the person gives', () => {
     });
   });
 
-  it("counts a remote pairing's length from Allow, never from the number check, and ends one not confirmed at its time", () => {
+  it("counts a remote pairing's length from Allow, and ends a short one at its time", () => {
     let now = Date.parse('2026-12-18T05:00:00Z');
     const remotePairing = (store: Pairings, forMs: number) => {
       const id = randomId();
@@ -480,15 +480,14 @@ describe('the answer the person gives', () => {
       return { id, code, pairing };
     };
     const store = new Pairings(undefined, () => now);
-    const { id, code, pairing } = remotePairing(store, HOUR);
+    const { id, pairing } = remotePairing(store, HOUR);
     assert.equal(pairing.until, '2026-12-18T06:00:00.000Z', 'Allow plus the hour');
-    now += 4 * 60_000; // the person reads the number
-    assert.equal(store.confirm(id, code, true), 'confirmed');
+    now += 4 * 60_000;
     assert.equal(store.live(id)?.until, '2026-12-18T06:00:00.000Z', 'still Allow plus the hour');
     now = Date.parse('2026-12-18T06:00:00Z');
     assert.equal(store.live(id), undefined, 'over at Allow plus the hour');
     assert.equal(pairing.why, 'its time ran out');
-    // Allowed for 5 minutes, its number never confirmed: it ends at its time, before the 10 minutes a number may take.
+    // Allowed for 5 minutes: it ends at its time.
     now = Date.parse('2026-12-18T07:00:00Z');
     const short = new Pairings(undefined, () => now);
     const unconfirmed = remotePairing(short, 5 * 60_000);

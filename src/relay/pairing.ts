@@ -46,8 +46,14 @@ export interface Pairing {
   acked?: boolean;
   /** Why it ended, for the log and the asker. */
   why?: string;
-  /** A remote pairing (part 2): it goes through the meeting point, and `acked` means the person confirmed the number. */
+  /** A remote pairing (part 2): it goes through the meeting point, and `acked` means the room is confirmed: by the
+   * person's Allow from 0.12.0, by the number they confirmed with an extension older than that. */
   remote?: RemoteKept;
+  /** The fingerprint of the key its agent proved before the Allow (0.12.0): every later connection must prove the same
+   * key, after a restart too. */
+  agentKey?: string;
+  /** It was made with the key proof (0.12.0). */
+  proof?: boolean;
   /** Its sites (0.11.0), sorted by host: the ones the agent asked while it waits, the ones the person kept once allowed
    * (with `forMs` the length the person picked). None for a pairing that names no sites, as before 0.11.0. */
   sites?: Site[];
@@ -61,18 +67,27 @@ export interface RemoteKept {
   key?: string;
 }
 
-/** Why a remote pairing ended when the person said the numbers differ. */
-export const MISMATCH = 'the person saw another number than the agent';
-/** Why a remote pairing ended when its agent stopped connecting before the number was confirmed. */
-export const STOPPED = 'the agent stopped before the number was confirmed';
-/** Why a remote pairing ended when the person clicked Cancel on its page before the number was confirmed. */
-export const CANCELLED = 'the person cancelled it before the number was confirmed';
 /** Why a stored pairing that names no sites ended when the relay loaded, once sites are required. */
 export const UNSCOPED = 'it was made before Tabrika 0.11.0 and names no sites';
+/** Why a remote link ended (0.12.0): its agent never connected in 60 seconds; a sixth link waited for an answer with
+ * its agent connected; a signature or the code's commitment did not check; three wrong codes; the person forgot the
+ * agent's key. */
+export const NEVER_CONNECTED = 'its agent never connected';
+export const TOO_MANY = 'too many links waited for an answer at once';
+export const SIGNATURE_BAD = "its agent's key proof did not check";
+export const CODE_LOCKED = 'three wrong codes were typed';
+export const FORGOTTEN = "the person forgot its agent's key";
+/** Why a remote link that waited for the person ended when the relay loaded: its card, its code and its end of the room
+ * lived in the relay's memory alone, so nothing could allow it any more. Its page says `restarted`. */
+export const RESTARTED = 'the relay restarted while its link waited for the person';
 
-/** What a link's page shows: `state` is `ask` while it can be answered. A remote link's page also shows the steps after
- * Allow (`connecting`, `check`) and its ends (`mismatch`, `meeting-point-down`, `stopped`). `answer-refused`: the relay
- * did not take the page's answer (the pairing still waits); `no-sites`: a remote link that names no sites. */
+/** What a link's page shows: `state` is `ask` while it can be answered. `answer-refused`: the relay did not take the
+ * page's answer (the pairing still waits); `no-sites`: a remote link that names no sites. From 0.12.0 a remote link's
+ * card proves its agent's key before Allow (extension/src/protocol.ts, `PairPrompt`): `waiting-agent` (and
+ * `meeting-point-down` while the relay cannot reach the meeting point), `known`, `known-code`, `new`, `older`,
+ * `name-clash` and `code-wrong` while it waits, and the ends `code-locked`, `signature-bad` and `stopped` (its agent
+ * never connected, or too many links waited); `restarted`, a remote link that waited when the relay restarted
+ * (`RESTARTED`), which the page already shows when it loses its link. The number check before it is gone. */
 export type PromptState =
   | 'answer-refused'
   | 'no-sites'
@@ -82,11 +97,18 @@ export type PromptState =
   | 'used'
   | 'expired'
   | 'unknown'
-  | 'connecting'
-  | 'check'
-  | 'mismatch'
   | 'meeting-point-down'
-  | 'stopped';
+  | 'stopped'
+  | 'restarted'
+  | 'waiting-agent'
+  | 'known'
+  | 'known-code'
+  | 'new'
+  | 'older'
+  | 'name-clash'
+  | 'code-wrong'
+  | 'code-locked'
+  | 'signature-bad';
 
 /** What the asker reads with its claim. The token comes with every read once allowed, until the asker's `ack`. */
 export interface ClaimView {
@@ -168,11 +190,14 @@ export class Pairings {
   private readonly all = new Map<string, Pairing>();
   /** Tokens of allowed pairings whose asker has not taken them yet: in memory only, never on disk. */
   private readonly unclaimed = new Map<string, string>();
+  /** Remote links whose agent has not connected yet (0.12.0): they count toward MAX_WAITING and hold their agent name
+   * only once it did (`connected`). In memory only. */
+  private readonly unconnected = new Set<string>();
 
   /** Told of each pairing that ends by its time, whichever read noticed it first. */
   private readonly onEnded: (pairing: Pairing) => void;
   private readonly sitesRequired: boolean;
-  /** The stored pairings that named no sites and were ended at load, until the relay takes them. */
+  /** The stored pairings ended at load (they named no sites, or a remote link waited), until the relay takes them. */
   private endedAtLoad: EndedAtLoad[] = [];
 
   constructor(
@@ -188,8 +213,9 @@ export class Pairings {
     this.load();
   }
 
-  /** The pairings ended at load because they name no sites (`sitesRequired`), each once: the relay closes their tabs,
-   * ends their rooms and tells the person. */
+  /** The pairings ended at load, each once: those that name no sites (`sitesRequired`), whose tabs the relay closes
+   * and whose person it tells, and the remote links that waited for the person (`RESTARTED`); the relay ends the room
+   * of each. */
   takeEndedAtLoad(): EndedAtLoad[] {
     const ended = this.endedAtLoad;
     this.endedAtLoad = [];
@@ -241,8 +267,17 @@ export class Pairings {
 
   /** A remote link the relay had not seen, opened in a browser: a pairing waiting for the person, like `ask`'s, but its
    * id, code, agent and length come from the link the agent made, and it has no claim (the agent's end takes K through
-   * the meeting point instead of a token). */
-  remoteAsk(id: string, code: string, agent: string, forMs: number, remote: RemoteKept, sites?: Site[]): Pairing {
+   * the meeting point instead of a token). `unconnected` (0.12.0): it counts toward MAX_WAITING and holds its agent
+   * name only once its agent connected (`connected`). */
+  remoteAsk(
+    id: string,
+    code: string,
+    agent: string,
+    forMs: number,
+    remote: RemoteKept,
+    sites?: Site[],
+    unconnected = false,
+  ): Pairing {
     if (!ID.test(id) || !SECRET.test(code) || this.all.has(id)) {
       throw new PairingError(400, 'tabrika: not a new remote link');
     }
@@ -251,9 +286,10 @@ export class Pairings {
     }
     this.sweep();
     if (this.holding(agent) !== undefined) throw new PairingError(409, `tabrika: ${agent} already has a pairing`);
-    if (this.waiting().length >= MAX_WAITING) {
+    if (!unconnected && this.waiting().length >= MAX_WAITING) {
       throw new PairingError(409, `tabrika: ${MAX_WAITING} pairings already wait for an answer`);
     }
+    if (unconnected) this.unconnected.add(id);
     const now = this.now();
     const pairing: Pairing = {
       id,
@@ -277,31 +313,23 @@ export class Pairings {
     return this.all.has(id);
   }
 
-  /** The person compared a live remote pairing's number with the agent's, on the page of its link (`code`): the same
-   * confirms it, a different one ends it. Undefined when the id, the code or the state does not fit. */
-  confirm(id: string, code: string, same: boolean): 'confirmed' | 'mismatch' | undefined {
-    const pairing = this.live(id);
-    if (pairing?.remote?.key === undefined || pairing.acked || !SECRET.test(code)) return undefined;
-    if (!sameHash(code, pairing.codeHash)) return undefined;
-    if (!same) {
-      this.finish(pairing, 'ended', MISMATCH);
-      return 'mismatch';
-    }
-    // Its length counts from Allow (`until`, set then), whatever time the number check took.
-    pairing.acked = true;
-    this.save();
-    return 'confirmed';
+  /** The waiting pairing with this id, if any. */
+  waitingOne(id: string): Pairing | undefined {
+    this.sweep();
+    const pairing = this.all.get(id);
+    return pairing?.state === 'waiting' ? pairing : undefined;
   }
 
-  /** The person clicked Cancel on the page of a remote pairing they allowed, in the browser profile `install`, before
-   * the number was confirmed: it ends. Undefined when the id, the code, the profile or the state does not fit. */
-  cancel(id: string, code: string, install: string): Pairing | undefined {
-    const pairing = this.live(id);
-    if (pairing?.remote === undefined || pairing.acked || install === '' || pairing.install !== install)
-      return undefined;
-    if (!SECRET.test(code) || !sameHash(code, pairing.codeHash)) return undefined;
-    this.finish(pairing, 'ended', CANCELLED);
-    return pairing;
+  /** A remote link's agent connected (0.12.0): from now it counts toward MAX_WAITING and holds its name. `full` when
+   * MAX_WAITING others already wait, `held` when another pairing holds its name: it does not wait then. */
+  connected(id: string): 'ok' | 'full' | 'held' {
+    if (!this.unconnected.has(id)) return 'ok';
+    const pairing = this.all.get(id);
+    if (pairing === undefined) return 'ok';
+    if (this.holding(pairing.agent) !== undefined) return 'held';
+    if (this.waiting().length >= MAX_WAITING) return 'full';
+    this.unconnected.delete(id);
+    return 'ok';
   }
 
   /** Keeps a change the relay made to a pairing's `remote`. */
@@ -309,28 +337,43 @@ export class Pairings {
     this.save();
   }
 
-  /** The waiting or live pairing that holds this agent name, if any. */
+  /** The waiting or live pairing that holds this agent name, if any: a remote link whose agent has not connected holds
+   * none. */
   holding(agent: string): Pairing | undefined {
     return [...this.all.values()].find(
-      (pairing) => pairing.agent === agent && (pairing.state === 'waiting' || pairing.state === 'allowed'),
+      (pairing) =>
+        pairing.agent === agent &&
+        (pairing.state === 'waiting' || pairing.state === 'allowed') &&
+        !this.unconnected.has(pairing.id),
     );
   }
 
-  /** What the link's page shows for this id and code. */
+  /** What the link's page shows for this id and code: a remote link that waited when the relay restarted says so, with
+   * nothing to allow. */
   prompt(id: string, code: string): { state: PromptState; pairing?: Pairing } {
     this.sweep();
     const pairing = this.all.get(id);
     if (pairing === undefined || !SECRET.test(code) || !sameHash(code, pairing.codeHash)) return { state: 'unknown' };
     if (pairing.state === 'waiting') return { state: 'ask', pairing };
     if (pairing.state === 'expired') return { state: 'expired', pairing };
+    if (pairing.state === 'ended' && pairing.why === RESTARTED) return { state: 'restarted', pairing };
     return { state: 'used', pairing };
   }
 
   /** The person's answer, from the extension of the browser profile `install` named `browser`. The first answer wins.
    * An Allow of a pairing that names its sites carries what the person kept (`grant`): the relay takes it only when it
    * keeps the same or fewer sites, the same or less access, and a length of the menu; else `answer-refused`, with why,
-   * and the pairing still waits. */
-  answer(id: string, code: string, allow: boolean, install: string, browser: string, grant?: unknown): Answered {
+   * and the pairing still waits. A remote link's Allow comes from its card (0.12.0), and confirms its room at once
+   * (`acked`); `keyed` binds it to the agent key it proved (`agentKey`), if any. */
+  answer(
+    id: string,
+    code: string,
+    allow: boolean,
+    install: string,
+    browser: string,
+    grant?: unknown,
+    keyed?: { agentKey?: string },
+  ): Answered {
     const shown = this.prompt(id, code);
     if (shown.state !== 'ask' || shown.pairing === undefined) return shown;
     const pairing = shown.pairing;
@@ -359,8 +402,10 @@ export class Pairings {
       allowedAt: new Date(now).toISOString(),
       until: new Date(now + pairing.forMs).toISOString(),
       tokenHash: hash(token),
+      ...(pairing.remote === undefined ? {} : { acked: true }),
+      ...(keyed?.agentKey === undefined ? {} : { agentKey: keyed.agentKey, proof: true }),
     });
-    this.unclaimed.set(pairing.id, token);
+    if (pairing.remote === undefined) this.unclaimed.set(pairing.id, token);
     this.save();
     return { state: 'allowed', pairing, asked };
   }
@@ -425,14 +470,15 @@ export class Pairings {
     );
   }
 
-  /** The pairings still waiting for an answer. */
+  /** The pairings still waiting for an answer: a remote link whose agent has not connected is not one yet. */
   waiting(): Pairing[] {
-    return [...this.all.values()].filter((pairing) => pairing.state === 'waiting');
+    return [...this.all.values()].filter((pairing) => pairing.state === 'waiting' && !this.unconnected.has(pairing.id));
   }
 
-  /** Ends what is past its time: a link nobody answered, a pairing past its lapse, and one whose asker never took its
-   * token; each goes to `onEnded`, whichever read noticed it. Returns the pairings that ended now. Ends are kept a day,
-   * so a late answer still shows what happened. */
+  /** Ends what is past its time: a link nobody answered, a pairing past its lapse, and one on this computer whose asker
+   * never took its token (a remote pairing is `acked` at its Allow, its room confirmed then); each goes to `onEnded`,
+   * whichever read noticed it. Returns the pairings that ended now. Ends are kept a day, so a late answer still shows
+   * what happened. */
   sweep(): Pairing[] {
     const now = this.now();
     const ended: Pairing[] = [];
@@ -445,13 +491,12 @@ export class Pairings {
         ended.push(pairing);
       } else if (
         pairing.state === 'allowed' &&
+        pairing.remote === undefined &&
         !pairing.acked &&
         pairing.allowedAt !== undefined &&
         Date.parse(pairing.allowedAt) + CLAIM_MS <= now
       ) {
-        const why =
-          pairing.remote === undefined ? 'its asker never took its token' : 'nobody confirmed the number in 10 minutes';
-        this.finish(pairing, 'ended', why, false);
+        this.finish(pairing, 'ended', 'its asker never took its token', false);
         ended.push(pairing);
       } else if (
         pairing.state !== 'waiting' &&
@@ -475,6 +520,7 @@ export class Pairings {
       pairing.remote.seat = '';
     }
     this.unclaimed.delete(pairing.id);
+    this.unconnected.delete(pairing.id);
     if (save) this.save();
   }
 
@@ -488,17 +534,26 @@ export class Pairings {
     }
     for (const pairing of kept.pairings ?? []) {
       if (typeof pairing?.id !== 'string' || !ID.test(pairing.id)) continue;
-      // A token the asker had not taken was in memory only: that pairing can no longer be used.
+      // A token the asker had not taken was in memory only: that pairing can no longer be used. A remote pairing is
+      // `acked` at its Allow from 0.12.0; one that is not was allowed by a relay older than that, whose person had not
+      // confirmed the number yet when it stopped.
       if (pairing.state === 'allowed' && !pairing.acked) {
         const why =
           pairing.remote === undefined
             ? 'the relay restarted before its asker took its token'
-            : 'the relay restarted before the person confirmed the number';
+            : 'the relay restarted before the person confirmed the number of a link older than 0.12.0';
         Object.assign(pairing, { state: 'ended', why });
         if (pairing.remote !== undefined) {
           delete pairing.remote.key;
           pairing.remote.seat = '';
         }
+      }
+      // A remote link that waited for the person: its card, its code and its end of the room were in memory only, so
+      // nothing can allow it now. It ends, freeing its agent name and its waiting slot, and the relay ends its room.
+      if (pairing.state === 'waiting' && pairing.remote !== undefined) {
+        const room = { ...pairing.remote };
+        this.finish(pairing, 'ended', RESTARTED, false);
+        this.endedAtLoad.push({ pairing, room });
       }
       // Once sites are required, a live pairing that names none (made before 0.11.0), or whose sites cannot be read,
       // ends now: an every-site pairing never outlives the release that holds pairings to their sites.

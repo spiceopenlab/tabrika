@@ -1,13 +1,17 @@
 // Remote pairing: an agent on another computer and this browser's relay meet at the meeting point
 // (broker/), which passes bytes between them and nothing else. Inside, Node's own TLS 1.2 with a pre-shared key: the
 // link's code (bound to the agent's name and the pairing's length) for the first connection, then the key K both ends
-// export from it. After that first handshake both ends show the same 6-digit number, and the person confirms it: a
-// meeting point in the middle would make two handshakes and two numbers. Both ends of the protocol are here: the relay's
-// (BrowserEnd) and the agent's (agentConnection); the meeting point behind an interface, so tests run it in memory.
+// export from it. From 0.12.0 the first connection also proves the agent's key and the browser's before the person's
+// Allow (key-proof.ts, ALPN `tabrika-keys/1`), and the person types a code made from both nonces at first contact; an
+// end older than 0.12.0 shows the 6-digit number both ends export instead, which the person compares or types: a
+// meeting point in the middle would make two handshakes and two numbers. Both ends of the protocol are here: the
+// relay's (BrowserEnd) and the agent's (agentConnection); the meeting point behind an interface, so tests run it in
+// memory.
 import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { Duplex } from 'node:stream';
 import { TLSSocket, type TLSSocketOptions, type TlsOptions, connect as tlsConnect } from 'node:tls';
 import WebSocket from 'ws';
+import { HTTP_ALPN, KEYS_ALPN } from './key-proof.ts';
 
 const TLS_OPTIONS = {
   ciphers: 'ECDHE-PSK-CHACHA20-POLY1305',
@@ -37,9 +41,10 @@ export const seatSecret = (key: Buffer, seat: Seat): string => hkdf(key, `${seat
 /** The browser seat's secret before the first handshake: from the link's code, which both ends hold. */
 export const linkBrowserSeat = (code: string): string => seatSecret(Buffer.from(code, 'base64url'), 'browser');
 
-/** What the relay answers every request of a tunnelled connection with until the person confirmed the number: 403,
- * `{"error": UNCONFIRMED, "unconfirmed": true}`. The agent's end waits for confirmation by asking `GET /status`. */
-export const UNCONFIRMED = 'tabrika: the person has not confirmed the number yet';
+/** What the relay answers every request of a tunnelled connection with until the person allowed the pairing: 403,
+ * `{"error": UNCONFIRMED, "unconfirmed": true}`, the body of 0.11.0, which an agent of 0.11.0 waits on. The agent's end
+ * waits by asking `GET /status`. */
+export const UNCONFIRMED = 'tabrika: the person has not allowed this pairing yet';
 
 /** The first connection's key: the link's code bound to the agent's name, the pairing's length and its sites part
  * (0.11.0, exactly as it stands in the fragment; none in a link of the older form) the link names, so a link edited to
@@ -248,29 +253,43 @@ function handshake(socket: TLSSocket, event: 'secure' | 'secureConnect'): Promis
   });
 }
 
-/** The agent's end of a connection: TLS client with the key it holds. A failed handshake is a HandshakeError. */
-export function tlsClient(stream: Duplex, identity: Identity, key: Buffer): Promise<TLSSocket> {
+/** The agent's end of a connection: TLS client with the key it holds, offering `alpn` (0.12.0: `tabrika-keys/1` beside
+ * `http/1.1`, key-proof.ts) when given. A failed handshake is a HandshakeError. */
+export function tlsClient(
+  stream: Duplex,
+  identity: Identity,
+  key: Buffer,
+  alpn?: readonly string[],
+): Promise<TLSSocket> {
   const socket = tlsConnect({
     socket: stream,
     ...TLS_OPTIONS,
     pskCallback: () => ({ psk: key, identity }),
     checkServerIdentity: () => undefined,
+    ...(alpn === undefined ? {} : { ALPNProtocols: [...alpn] }),
   });
   return handshake(socket, 'secureConnect').catch((error: unknown) => {
     throw new HandshakeError(error instanceof Error ? error.message : String(error));
   });
 }
 
-/** The relay's end of a connection: TLS server, with the key for the identity the agent names (none refuses it). */
+/** The relay's end of a connection: TLS server, with the key for the identity the agent names (none refuses it). With
+ * `keys`, it picks `tabrika-keys/1` when the agent offers it and `keys()` says this connection runs the key proof, else
+ * `http/1.1`: TLS 1.2 picks the protocol before the agent names its identity, so the choice is the pairing's. */
 export async function tlsServer(
   stream: Duplex,
   keyFor: (identity: Identity) => Buffer | undefined,
+  keys?: () => boolean,
 ): Promise<{ socket: TLSSocket; identity: Identity }> {
   let used: Identity | undefined;
-  // Node takes a server's pskCallback on a TLSSocket too; its types name it on servers only.
-  const options: TLSSocketOptions & Pick<TlsOptions, 'pskCallback'> = {
+  // Node takes a server's pskCallback and ALPNCallback on a TLSSocket too; its types name them on servers only.
+  const options: TLSSocketOptions & Pick<TlsOptions, 'pskCallback' | 'ALPNCallback'> = {
     isServer: true,
     ...TLS_OPTIONS,
+    ALPNCallback: ({ protocols }) => {
+      if (protocols.includes(KEYS_ALPN) && keys?.() === true) return KEYS_ALPN;
+      return protocols.includes(HTTP_ALPN) ? HTTP_ALPN : undefined;
+    },
     pskCallback: (_socket, identity) => {
       if (identity !== 'link' && identity !== 'pairing') return null;
       const key = keyFor(identity);
@@ -284,13 +303,14 @@ export async function tlsServer(
   return { socket, identity: used };
 }
 
-/** Opens one connection as the agent: waits until the browser's end joins, then TLS with its key. */
+/** Opens one connection as the agent: waits until the browser's end joins, then TLS with its key, offering `alpn`. */
 export async function agentConnection(
   meetingPoint: MeetingPoint,
   id: string,
   seat: string,
   identity: Identity,
   key: Buffer,
+  alpn?: readonly string[],
 ): Promise<TLSSocket> {
   const frames = await meetingPoint.connection(id, randomId(), seat);
   await new Promise<void>((resolve, reject) => {
@@ -309,7 +329,7 @@ export async function agentConnection(
       reject(new MeetingPointError(code, `the meeting point closed the connection (${code})`));
     };
   });
-  return tlsClient(frameStream(frames), identity, key);
+  return tlsClient(frameStream(frames), identity, key, alpn);
 }
 
 /** What the relay keeps of a remote pairing between restarts (with the pairing, in pairings.json, mode 600). */
@@ -329,11 +349,17 @@ export interface BrowserEndState {
 
 /** What the relay does at each step of a remote pairing. */
 export interface BrowserEndHooks {
-  /** The first handshake: K is in the state (keep it), and the person is shown this number. */
+  /** The first handshake: K is in the state (keep it); the number is what an end older than 0.12.0 shows. */
   first(number: string): void;
+  /** Whether this pairing's connections run the key proof now (0.12.0): its first connection's, or every later one's
+   * once it was made with a proof. None: no connection runs it. */
+  keys?(): boolean;
+  /** The first connection, before K is kept (0.12.0): the relay runs the key proof on it, or asks of an agent that
+   * showed none, and says whether the pairing goes on. One such connection at a time. */
+  firstContact?(socket: TLSSocket, number: string): Promise<boolean>;
   /** The seat's secret changed: keep the state. */
   saved(): void;
-  /** A connection with K: the relay serves it (and refuses it until the person confirmed the number). */
+  /** A connection with K: the relay serves it (and refuses it, `unconfirmed`, until the person allowed the pairing). */
   stream(socket: TLSSocket): void;
   /** The control socket is up, or the meeting point cannot be reached (it is tried again), or the room is gone. */
   status(state: 'up' | 'down' | 'gone', why: string): void;
@@ -354,6 +380,8 @@ export class BrowserEnd {
   /** Until when the person confirmed the pairing: sent to the meeting point on a control socket it takes it from. */
   private confirmUntil: number | undefined;
   private roomConfirmed = false;
+  /** A first connection's key proof is running: another one meanwhile is dropped. */
+  private firstBusy = false;
 
   constructor(meetingPoint: MeetingPoint, state: BrowserEndState, hooks: BrowserEndHooks) {
     this.meetingPoint = meetingPoint;
@@ -370,7 +398,7 @@ export class BrowserEnd {
     this.connect().catch((error: unknown) => this.failed(error));
   }
 
-  /** The person confirmed the number: the meeting point keeps the room until `until`. */
+  /** The person allowed the pairing (its Allow confirms the room): the meeting point keeps the room until `until`. */
   confirm(until: number): void {
     this.confirmUntil = until;
     this.sendConfirm();
@@ -485,7 +513,11 @@ export class BrowserEnd {
     stream.once('close', () => this.streams.delete(stream));
     let secured: { socket: TLSSocket; identity: Identity };
     try {
-      secured = await tlsServer(stream, (identity) => this.keyFor(identity));
+      secured = await tlsServer(
+        stream,
+        (identity) => this.keyFor(identity),
+        () => this.hooks.keys?.() === true,
+      );
     } catch {
       stream.destroy();
       return;
@@ -503,8 +535,27 @@ export class BrowserEnd {
     // link's secrets still work, so a crash between two steps loses nothing.
     const key = pairingKey(secured.socket);
     const number = checkNumber(secured.socket);
-    // end, not destroy: the server's last handshake message may still be on its way to the agent.
-    secured.socket.on('error', () => {}); // nothing more is read from it
+    secured.socket.on('error', () => {}); // nothing more is read from it once the proof is done
+    if (this.hooks.firstContact !== undefined) {
+      if (this.firstBusy) {
+        secured.socket.destroy();
+        return;
+      }
+      this.firstBusy = true;
+      let goOn = false;
+      try {
+        goOn = await this.hooks.firstContact(secured.socket, number);
+      } catch {
+        goOn = false;
+      } finally {
+        this.firstBusy = false;
+      }
+      if (!goOn || this.stopped || this.state.key !== undefined) {
+        secured.socket.destroy();
+        return;
+      }
+    }
+    // end, not destroy: the server's last handshake message, or frame, may still be on its way to the agent.
     secured.socket.end();
     this.state.key = key.toString('base64url');
     delete this.state.code;

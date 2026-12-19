@@ -1,21 +1,29 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import type { Logic, Shown } from '../extension/page/logic.d.ts';
+import type { Keys, Logic, Shown } from '../extension/page/logic.d.ts';
+import * as keysCode from '../extension/src/known-agents.ts';
+import { type AgentStore, type KnownAgent, lookAlike, lookup, nameFree, save } from '../extension/src/known-agents.ts';
 import * as pageCode from '../extension/src/pairing.ts';
 import {
   ACCESS_ITEM,
+  ARM_MS,
   askText,
+  cardAllowed,
+  cardFor,
   changeText,
   choose,
+  defaultName,
   EMPTY_ITEM,
   endedBy,
   endItems,
   firstChoice,
   forgotBy,
+  forgotKey,
   type GrantAsk,
   type GrantChoice,
   grantFrom,
@@ -26,19 +34,30 @@ import {
   menuItems,
   narrow,
   newInstallId,
+  offersDifferent,
   onAllow,
   onCancel,
+  onCode,
+  onDifferent,
   onRefuse,
+  PAGE_FINAL,
   type PageModel,
+  type PagePrompt,
   type PageShown,
   pageState,
   pageView,
   pairingLinkIn,
   remoteFragment,
   remoteLinkText,
+  sinceText,
+  TOO_MANY,
+  takesCode,
+  typedCode,
+  type Vouched,
+  vouchedPrompt,
   whenText,
 } from '../extension/src/pairing.ts';
-import type { PairPrompt } from '../extension/src/protocol.ts';
+import type { PairCard, PairPrompt } from '../extension/src/protocol.ts';
 import { type PairIo, pair, parsePairArgs, readTokenFile, tokenFileProblem } from '../src/cli/pair.ts';
 import {
   CLAIM_MS,
@@ -54,6 +73,8 @@ import { startRelay } from './helpers.ts';
 const INSTALL = 'A'.repeat(22);
 const OTHER = 'B'.repeat(22);
 const HOUR = 3_600_000;
+/** The page before the extension said anything. */
+const PAGE_START_MODEL: PageModel = pageCode.PAGE_START;
 
 let folder: string;
 beforeEach(() => {
@@ -402,17 +423,11 @@ describe("the extension's link check and menu", () => {
   it('shows the next step after a click on the consent page, and ignores only the state the click was sent from', () => {
     // The page runs this rule through pageState, which keeps `sending` only while it holds.
     const page = { keepsSending };
-    // Allow on a remote link's ask: the page shows the wait for the agent, then the number, as they come.
     assert.equal(page.keepsSending('ask', 'ask'), true, 'the ask again: the Allow is still on its way');
-    assert.equal(page.keepsSending('ask', 'connecting'), false, 'connecting shows');
-    assert.equal(page.keepsSending('ask', 'check'), false, 'the number shows');
-    assert.equal(page.keepsSending('ask', 'meeting-point-down'), false);
-    // Cancel while it waits for the agent: the same state again is the Cancel on its way; how it ended shows.
-    assert.equal(page.keepsSending('connecting', 'connecting'), true, 'connecting again is ignored');
-    assert.equal(page.keepsSending('connecting', 'refused'), false);
-    // Same number, and a local agent's Allow.
-    assert.equal(page.keepsSending('check', 'check'), true);
-    assert.equal(page.keepsSending('check', 'allowed'), false);
+    assert.equal(page.keepsSending('ask', 'allowed'), false, 'how it ended shows');
+    assert.equal(page.keepsSending('known', 'known'), true, "a card's Allow on its way");
+    assert.equal(page.keepsSending('known', 'answer-refused'), false);
+    assert.equal(page.keepsSending('name-clash', 'new'), false, 'the new card after "This is a different agent"');
     assert.equal(page.keepsSending('local', 'allowed'), false);
     assert.equal(page.keepsSending(undefined, 'ask'), false, 'nothing was sent');
   });
@@ -617,22 +632,39 @@ describe('the grant page', () => {
     assert.equal(view.allow, undefined, 'nothing more to answer here');
   });
 
-  it('stays sending until the relay moves past the state it answered, then shows the next', () => {
-    const sent = onAllow(pageState(prompt({ host: 'tabrika.example.com' }))).model;
-    assert.equal(pageState(prompt({ host: 'tabrika.example.com' }), sent).shown, 'sending', 'the ask, read again');
-    const connecting = pageState(prompt({ state: 'connecting', host: 'tabrika.example.com' }), sent);
-    assert.equal(connecting.shown, 'connecting');
-    assert.equal(pageView(connecting).cancel, true);
-    const cancelled = onCancel(connecting);
-    assert.deepEqual(cancelled.send, { kind: 'pairCancel' });
-    const check = pageState(prompt({ state: 'check', check: '482 913' }), connecting);
-    assert.deepEqual(onAllow(check).send, { kind: 'pairConfirm', same: true });
-    assert.deepEqual(onRefuse(check).send, { kind: 'pairConfirm', same: false });
-    assert.equal(pageView(check).number, '482 913');
-    assert.equal(pageState(null, check).shown, 'restarted', 'the link lost while it still moves');
-    const allowed = pageState(prompt({ state: 'allowed' }), check);
+  it('stays sending until the relay moves past the state it answered, and after a Refuse until the link ended', () => {
+    const remote = { host: 'tabrika.example.com' };
+    const sent = onAllow(pageState(prompt(remote))).model;
+    assert.equal(pageState(prompt(remote), sent).shown, 'sending', 'the ask, read again');
+    assert.equal(pageState(prompt({ state: 'allowed' }), sent).shown, 'allowed');
+    const waiting = pageState(prompt({ ...remote, state: 'waiting-agent', card: { calls: 'my-agent' } }));
+    const refused = onRefuse(waiting);
+    assert.deepEqual(refused.send, { kind: 'pairAnswer', allow: false }, 'Refuse while it waits for the agent');
+    const known = prompt({ ...remote, state: 'known', card: { calls: 'my-agent', name: 'Helper', since: '' } });
+    assert.equal(pageState(known, refused.model).shown, 'sending', 'a card that moved on meanwhile never shows');
+    assert.equal(pageState(prompt({ state: 'refused' }), refused.model).shown, 'refused');
+    const down = pageState(prompt({ ...remote, state: 'meeting-point-down' }));
+    assert.equal(pageView(down).cancel, true);
+    assert.deepEqual(onCancel(down).send, { kind: 'pairCancel' });
+    assert.equal(onCancel(waiting).send, undefined, 'a card has Refuse, not Cancel');
+    assert.equal(pageState(null, waiting).shown, 'restarted', 'the link lost while it still moves');
+    const allowed = pageState(prompt({ state: 'allowed' }), waiting);
     assert.equal(pageState(null, allowed).shown, 'allowed', 'an ended page stays');
     assert.equal(pageState(null).shown, 'loading', 'nothing said yet');
+  });
+
+  it("draws no number check: a relay before 0.12.0 that sends one gets a link that can't be used", () => {
+    for (const state of ['connecting', 'check', 'mismatch'] as const) {
+      // an older relay's prompt, which this contract no longer types
+      const model = pageState({ ...prompt(), state, check: '482 913' } as unknown as PairPrompt);
+      assert.equal(model.shown, 'unknown', state);
+      const view = pageView(model);
+      assert.equal(view.why, 'This link was made by an older Tabrika. Ask the agent for a new link.');
+      assert.equal(view.allow, undefined);
+      assert.equal(onAllow(model).send, undefined);
+    }
+    const ask = pageView(pageState(prompt({ host: 'tabrika.example.com' })));
+    assert.ok(!/compare a number/.test(ask.detail), 'no line about a number after Allow');
   });
 
   it("keeps the person's picks while the page reads the same ask again, and starts over on another", () => {
@@ -711,6 +743,389 @@ describe('the grant page', () => {
   });
 });
 
+describe("a remote link's card (known keys)", () => {
+  const link = 'K'.repeat(22);
+  /** The pinned clock: 19 Dec 2026, 09:00 on this computer. */
+  const NOW = new Date(2026, 11, 19, 9, 0);
+  const t0 = NOW.getTime();
+  const SITES = [
+    { host: 'crm.example.com', write: true },
+    { host: 'mail.example.com', write: false },
+  ];
+  const GRANT = { sites: SITES, forMs: HOUR };
+  /** What the relay sends for the card of link `link`, which calls itself `calls`. */
+  const relay = (state: PairPrompt['state'], card: PairCard, more: Partial<PairPrompt> = {}): PairPrompt => ({
+    tabId: 7,
+    link,
+    state,
+    agent: card.calls,
+    browser: 'Google Chrome (someone@example.com)',
+    host: 'tabrika.example.com',
+    sites: SITES,
+    askedForMs: HOUR,
+    card,
+    ...more,
+  });
+  /** The prompt the page gets: the relay's, as the extension checked it against what it vouched for. */
+  const shown = (prompt: PairPrompt, vouched?: Vouched, taken: string[] = []): PagePrompt => ({
+    ...vouchedPrompt(prompt, vouched, prompt.card?.calls),
+    taken,
+  });
+  /** An agent's key, SPKI DER, base64url. */
+  const agentKey = (): string =>
+    generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      .publicKey.export({ type: 'spki', format: 'der' })
+      .toString('base64url');
+  /** A store in memory holding `Halo`, saved on 19 Dec 2026 with key K1. */
+  async function haloStore(): Promise<{ agents: AgentStore; k1: string }> {
+    let kept: unknown;
+    const agents: AgentStore = {
+      read: async () => structuredClone(kept),
+      write: async (list: KnownAgent[]) => {
+        kept = structuredClone(list);
+      },
+    };
+    const k1 = agentKey();
+    await save(agents, k1, 'Halo', NOW);
+    return { agents, k1 };
+  }
+
+  it('names a known key the saved way, with no code, and turns Allow on 1.5 s after the wait (AT4)', async () => {
+    const { agents, k1 } = await haloStore();
+    const { verdict } = await lookup(agents, k1, 'halo-L1ktugbp');
+    const waiting = pageState(shown(relay('waiting-agent', { calls: 'halo-L1ktugbp' })), PAGE_START_MODEL, t0);
+    const wait = pageView(waiting, NOW);
+    assert.equal(wait.title, 'Waiting for halo-L1ktugbp to connect…');
+    assert.equal(wait.allow, 'Allow', 'Allow shows, greyed');
+    assert.equal(wait.allowOff, true);
+    assert.equal(wait.hint, 'Allow turns on once halo-L1ktugbp has connected and shown who it is');
+    assert.equal(wait.choice?.sites.length, 2, 'the sites show while it waits');
+    const prompt = shown(relay('known', { calls: 'halo-L1ktugbp' }), { verdict });
+    const card = cardFor(prompt, NOW);
+    assert.equal(card?.shows, 'known');
+    assert.equal(card?.title, 'Halo, known since 19 Dec');
+    assert.equal(card?.calls, 'calls itself halo-L1ktugbp');
+    assert.equal(card?.code, undefined, 'no code field');
+    const t1 = t0 + 4_000;
+    const known = pageState(prompt, waiting, t1);
+    assert.equal(pageView(known, new Date(t1)).allowOff, true, 'not at once');
+    assert.equal(pageView(known, new Date(t1 + ARM_MS - 1)).allowOff, true);
+    assert.equal(pageView(known, new Date(t1 + ARM_MS - 1)).wakeAt, t1 + ARM_MS, 'the page draws again then');
+    const on = pageView(known, new Date(t1 + ARM_MS));
+    assert.equal(on.allowOff, false, 'then on');
+    assert.equal(on.grant, 'Halo asks to use your sign-ins on these sites', "today's grant sentence stays");
+    assert.equal(pageState(prompt, known, t1 + 900).armsAt, t1 + ARM_MS, 'read again: the wait does not start over');
+    assert.deepEqual(onAllow(known).send, { kind: 'pairAnswer', allow: true, grant: GRANT }, 'two clicks: no code');
+    const same = cardFor(shown(relay('known', { calls: 'Halo' }), { verdict }), NOW);
+    assert.equal(same?.calls, undefined, '"calls itself" only when the names differ');
+    assert.equal(sinceText(new Date(2025, 10, 3).toISOString(), NOW), '3 Nov 2025', 'another year says it');
+  });
+
+  it('warns of a new key, under the name before its first "-", capitalised, Allow off (AT4)', async () => {
+    const { agents } = await haloStore();
+    const k2 = agentKey();
+    const { verdict } = await lookup(agents, k2, 'printer-bot');
+    assert.deepEqual(verdict, { kind: 'unsaved' });
+    const prompt = shown(relay('new', { calls: 'printer-bot' }), { verdict }, ['Halo']);
+    const card = cardFor(prompt, NOW);
+    assert.equal(card?.shows, 'new');
+    assert.equal(card?.tone, 'warning');
+    assert.equal(card?.title, 'An agent this profile has never paired with');
+    assert.equal(card?.calls, 'calls itself printer-bot');
+    assert.equal(card?.lead, 'Allow only if you asked for this link and printer-bot showed you this code.');
+    const model = pageState(prompt, PAGE_START_MODEL, t0);
+    const view = pageView(model, new Date(t0 + 10_000));
+    assert.equal(view.name?.value, 'Printer');
+    assert.equal(view.name?.unchecked, true, 'the page checks the name it starts with');
+    assert.deepEqual(view.name?.taken, ['Halo']);
+    assert.equal(view.code?.label, 'The code printer-bot shows');
+    assert.equal(view.focus, 'code', 'the focus moves to the code field');
+    assert.equal(view.allowOff, true);
+    assert.equal(view.hint, 'Type the code to turn on Allow');
+    assert.equal(onAllow(model).send, undefined);
+    assert.equal(defaultName('my-agent'), 'My');
+    assert.equal(defaultName('helper'), 'Helper');
+  });
+
+  it("is red for a new key under a look-alike of a saved name, and a different agent's card refuses look-alikes (AT4)", async () => {
+    const { agents } = await haloStore();
+    const k2 = agentKey();
+    for (const calls of ['halo-L1ktugbp', 'HALO', 'halo_x', 'ha1o']) {
+      const { verdict } = await lookup(agents, k2, calls);
+      // whatever the relay sends, a look-alike name shows the red card
+      for (const sent of ['name-clash', 'new'] as const) {
+        const prompt = shown(relay(sent, { calls }), { verdict });
+        assert.equal(prompt.state, 'name-clash', `${calls}, sent as ${sent}`);
+        const card = cardFor(prompt, NOW);
+        assert.equal(card?.title, 'This is not the Halo you know.');
+        assert.equal(card?.tone, 'danger');
+        assert.equal(card?.allow, false, 'no Allow');
+        assert.equal(card?.refuse, true);
+        assert.equal(card?.different, 'This is a different agent');
+        assert.ok(
+          card?.lead?.includes('right-click the Tabrika icon, choose Forget Halo, then ask Halo for a new link'),
+        );
+      }
+    }
+    const { verdict } = await lookup(agents, k2, 'halo_x');
+    const clash = pageState(shown(relay('name-clash', { calls: 'halo_x' }), { verdict }), PAGE_START_MODEL, t0);
+    assert.equal(pageView(clash).allow, undefined);
+    assert.equal(onAllow(clash).send, undefined);
+    const picked = onDifferent(clash);
+    assert.deepEqual(picked.send, { kind: 'pairDifferent' });
+    // the relay sends the card again as a new key's: its name field starts empty and refuses a look-alike
+    const different = shown(relay('new', { calls: 'halo_x', clashWith: 'Halo' }), { verdict, different: true }, [
+      'Halo',
+    ]);
+    assert.equal(different.state, 'new');
+    let model = pageState(different, picked.model, t0 + 1_000);
+    assert.equal(model.shown, 'new');
+    assert.equal(pageView(model).name?.value, '', 'an empty name field');
+    for (const name of ['halo', 'Ha1o', 'Halo x']) {
+      const check = nameFree(name, [{ name: 'Halo' }]);
+      assert.deepEqual(check, { ok: false, why: 'You already have an agent called Halo. Pick another name.' });
+      model = choose(model, { kind: 'name', name, why: check.ok ? undefined : check.why });
+      assert.equal(pageView(model).name?.why, 'You already have an agent called Halo. Pick another name.');
+    }
+    const work = nameFree('Halo work', [{ name: 'Halo' }]);
+    assert.deepEqual(work, { ok: true, name: 'Halo work' });
+    model = choose(model, { kind: 'name', name: 'Halo work' });
+    assert.equal(pageView(model).name?.why, undefined, 'taken');
+    // with Claude saved, a new key's link named claude-2 is red too
+    await save(agents, agentKey(), 'Claude', NOW);
+    const claude = await lookup(agents, k2, 'claude-2');
+    assert.equal(shown(relay('new', { calls: 'claude-2' }), { verdict: claude.verdict }).state, 'name-clash');
+  });
+
+  it('never shows a saved name the extension did not vouch for (Never)', async () => {
+    const { agents, k1 } = await haloStore();
+    const k2 = agentKey();
+    const unsaved = (await lookup(agents, k2, 'printer-bot')).verdict;
+    for (const state of ['known', 'known-code'] as const) {
+      const lie = relay(state, { calls: 'printer-bot', name: 'Halo', since: NOW.toISOString() });
+      assert.equal(vouchedPrompt(lie, { verdict: unsaved }, 'printer-bot').state, 'signature-bad', state);
+      assert.equal(vouchedPrompt(lie, undefined, 'printer-bot').state, 'signature-bad', `${state}, nothing vouched`);
+      assert.equal(cardFor({ ...lie, card: { calls: 'printer-bot' } }, NOW)?.shows, 'signature-bad');
+    }
+    // the name and day shown are this profile's own, and the link's name is its address's
+    const saved = (await lookup(agents, k1, 'halo-L1ktugbp')).verdict;
+    const named = vouchedPrompt(
+      relay('known', { calls: 'x', name: 'Other', since: '' }),
+      { verdict: saved },
+      'halo-L1ktugbp',
+    );
+    assert.equal(named.state, 'known');
+    assert.equal(named.card?.calls, 'halo-L1ktugbp');
+    assert.equal(named.card?.name, 'Halo');
+    assert.equal(named.card?.since, NOW.toISOString());
+    const plain = vouchedPrompt(
+      relay('new', { calls: 'printer-bot', name: 'Halo' }),
+      { verdict: unsaved },
+      'printer-bot',
+    );
+    assert.equal(plain.card?.name, undefined, 'a new key carries no saved name');
+    assert.deepEqual(vouchedPrompt(relay('allowed', { calls: 'x' }), undefined), relay('allowed', { calls: 'x' }));
+  });
+
+  it('takes the typed code, spaces dropped, turns Allow on 1.5 s after it matched, and locks after three wrong (AT5)', async () => {
+    assert.equal(typedCode('123 456'), '123456');
+    assert.equal(typedCode(' 123456 '), '123456');
+    for (const text of ['12345', '1234567', '12a456', '123-456', '']) assert.equal(typedCode(text), undefined, text);
+    const { agents } = await haloStore();
+    const k2 = agentKey();
+    const { verdict } = await lookup(agents, k2, 'printer-bot');
+    const vouched = { verdict };
+    const asked = shown(relay('new', { calls: 'printer-bot' }), vouched, ['Halo']);
+    let model = pageState(asked, PAGE_START_MODEL, t0);
+    model = choose(model, { kind: 'name', name: 'Printer' });
+    const part = onCode(model, '123 4');
+    assert.equal(part.send, undefined, 'not six digits yet');
+    assert.equal(pageView(part.model).code?.value, '123 4');
+    const typed = onCode(part.model, '123 456');
+    assert.deepEqual(typed.send, { kind: 'pairCode', typed: '123456' });
+    assert.equal(pageView(typed.model).code?.note, 'Checking the code…');
+    assert.equal(pageView(typed.model).code?.locked, true);
+    assert.equal(onCode(typed.model, '123 457').send, undefined, 'one check at a time');
+    assert.equal(pageState(asked, typed.model, t0 + 500).checking, '123456', 'read again while it is checked');
+    // the relay took it
+    const t1 = t0 + 2_000;
+    const matched = pageState(
+      shown(relay('new', { calls: 'printer-bot', matched: true }), vouched, ['Halo']),
+      typed.model,
+      t1,
+    );
+    const view = pageView(matched, new Date(t1 + 10));
+    assert.equal(view.code?.note, '✓ The code matches');
+    assert.equal(view.code?.locked, true);
+    assert.equal(view.focus, undefined);
+    assert.equal(view.allowOff, true, 'not at once');
+    assert.equal(pageView(matched, new Date(t1 + ARM_MS)).allowOff, false, '1.5 s later');
+    assert.deepEqual(onAllow(matched).send, {
+      kind: 'pairAnswer',
+      allow: true,
+      grant: GRANT,
+      typed: '123456',
+      name: 'Printer',
+    });
+    const refusedName = choose(matched, { kind: 'name', name: 'Ha1o', why: 'You already have an agent called Halo.' });
+    assert.equal(onAllow(refusedName).send, undefined, 'a refused name sends nothing');
+    assert.equal(pageView(refusedName, new Date(t1 + ARM_MS)).hint, 'Pick another name to turn on Allow');
+    // a wrong code: the field empties, the tries left show, Allow stays off
+    let wrong = pageState(shown(relay('code-wrong', { calls: 'printer-bot', triesLeft: 2 }), vouched), typed.model, t1);
+    let wrongView = pageView(wrong, new Date(t1 + ARM_MS));
+    assert.equal(wrong.shown, 'code-wrong');
+    assert.equal(wrongView.title, 'An agent this profile has never paired with', 'the same card');
+    assert.equal(wrongView.code?.note, "That code doesn't match. Check the code in the agent's message. 2 tries left.");
+    assert.equal(wrongView.code?.value, '');
+    assert.equal(wrongView.name?.value, 'Printer', 'the name stays');
+    assert.equal(wrongView.allowOff, true);
+    assert.equal(wrongView.focus, 'code');
+    wrong = onCode(wrong, '654321').model;
+    wrong = pageState(shown(relay('code-wrong', { calls: 'printer-bot', triesLeft: 1 }), vouched), wrong, t1 + 5_000);
+    wrongView = pageView(wrong);
+    assert.equal(wrongView.code?.note, "That code doesn't match. Check the code in the agent's message. 1 try left.");
+    assert.equal(wrongView.code?.value, '', 'emptied again');
+    const locked = pageState(shown(relay('code-locked', { calls: 'printer-bot' }), vouched), wrong, t1 + 9_000);
+    const end = pageView(locked);
+    assert.equal(end.title, 'Three wrong codes.');
+    assert.equal(end.detail, 'Nothing was paired. Ask the agent for a new link.');
+    assert.equal(end.allow, undefined);
+    assert.equal(end.refuse, undefined);
+    assert.ok(PAGE_FINAL.includes('code-locked'));
+  });
+
+  it('asks a known agent its code once more when it does not trust this browser (AT6, the card)', async () => {
+    const { agents, k1 } = await haloStore();
+    const { verdict } = await lookup(agents, k1, 'halo-L1ktugbp');
+    const prompt = shown(relay('known-code', { calls: 'halo-L1ktugbp' }), { verdict });
+    const card = cardFor(prompt, NOW);
+    assert.equal(card?.title, 'Halo is known, but needs its code once more.');
+    assert.equal(card?.lead, 'Type the code it shows.');
+    assert.equal(card?.code?.label, 'The code Halo shows');
+    assert.equal(card?.name, undefined, 'its name is kept');
+    assert.equal(onAllow(pageState(prompt, PAGE_START_MODEL, t0)).send, undefined, 'not before the code matched');
+    const wrong = shown(relay('code-wrong', { calls: 'halo-L1ktugbp', name: 'Halo', triesLeft: 2 }), { verdict });
+    assert.equal(cardFor(wrong, NOW)?.shows, 'known-code', 'a wrong code keeps the card');
+  });
+
+  it('gives an agent that showed no key the older card, or the red card with Refuse only (AT9)', () => {
+    const older = shown(relay('older', { calls: 'printer-bot' }), { noKey: true });
+    const card = cardFor(older, NOW);
+    assert.equal(card?.title, 'printer-bot did not show who it is.');
+    assert.equal(card?.lead, 'It may be an older Tabrika: ask its owner to update it.');
+    assert.equal(card?.code?.label, 'The code printer-bot shows');
+    assert.equal(card?.name, undefined, 'no name field: nothing is saved');
+    let model = pageState(older, PAGE_START_MODEL, t0);
+    model = onCode(model, '123456').model;
+    model = pageState(
+      shown(relay('older', { calls: 'printer-bot', matched: true }), { noKey: true }),
+      model,
+      t0 + 1_000,
+    );
+    assert.deepEqual(onAllow(model).send, { kind: 'pairAnswer', allow: true, grant: GRANT, typed: '123456' });
+    // a look-alike name with no key: red, Refuse only, whatever the relay sends
+    const looks = lookAlike([{ name: 'Halo' }], 'halo-x');
+    assert.equal(looks, 'Halo');
+    for (const sent of ['older', 'name-clash'] as const) {
+      const clash = shown(relay(sent, { calls: 'halo-x' }), { noKey: true, looksLike: looks });
+      assert.equal(clash.state, 'name-clash', sent);
+      const red = cardFor(clash, NOW);
+      assert.equal(red?.title, 'This is not the Halo you know: it did not show its key.');
+      assert.equal(red?.lead, 'If Halo is on an older Tabrika, update it, then ask for a new link.');
+      assert.equal(red?.different, undefined, 'Refuse only');
+      assert.equal(red?.allow, false);
+      assert.equal(offersDifferent(clash), false);
+      assert.equal(onDifferent(pageState(clash)).send, undefined);
+      assert.deepEqual(onRefuse(pageState(clash)).send, { kind: 'pairAnswer', allow: false });
+    }
+  });
+
+  it('ends with no Allow when a check fails or the agent never connects', () => {
+    const failed = pageView(pageState(shown(relay('signature-bad', { calls: 'printer-bot' }))));
+    assert.equal(failed.title, "This link's agent failed its check.");
+    assert.equal(failed.detail, 'Nothing was paired. Ask the agent for a new link.');
+    const stopped = pageView(pageState(shown(relay('stopped', { calls: 'printer-bot' }))));
+    assert.equal(stopped.title, 'printer-bot never connected.');
+    assert.equal(stopped.detail, 'Nothing was paired. Ask the agent for a new link.');
+    const many = pageView(pageState(shown(relay('stopped', { calls: 'printer-bot' }, { why: TOO_MANY }))));
+    assert.equal(many.title, 'Too many links at once.');
+    assert.equal(many.detail, 'Close one, then ask the agent for a new link.');
+    for (const view of [failed, stopped, many]) assert.equal(view.allow ?? view.refuse, undefined);
+    const allowed = pageView(
+      pageState({
+        ...relay('allowed', { calls: 'printer-bot', name: 'Printer' }),
+        until: new Date(2026, 11, 19, 10, 45).toISOString(),
+      }),
+      NOW,
+    );
+    assert.equal(allowed.title, 'Printer can use crm.example.com (write) and mail.example.com (read) until 10:45.');
+  });
+
+  it("forwards a card's Allow only when the card offers it, within the ask, with the code typed (the background's check, AT17)", async () => {
+    const { agents, k1 } = await haloStore();
+    const saved = (await lookup(agents, k1, 'halo-L1ktugbp')).verdict;
+    const unsaved = (await lookup(agents, agentKey(), 'printer-bot')).verdict;
+    const sent = { grant: GRANT, typed: '123456' };
+    const refusedIn = [
+      shown(relay('waiting-agent', { calls: 'printer-bot' })),
+      shown(relay('name-clash', { calls: 'halo-x' }), { verdict: { kind: 'clash', name: 'Halo' } }),
+      shown(relay('new', { calls: 'printer-bot' }), { verdict: unsaved }),
+      shown(relay('known-code', { calls: 'halo-L1ktugbp' }), { verdict: saved }),
+      shown(relay('older', { calls: 'printer-bot' }), { noKey: true }),
+      shown(relay('code-wrong', { calls: 'printer-bot', triesLeft: 2 }), { verdict: unsaved }),
+      shown(relay('code-locked', { calls: 'printer-bot' })),
+      shown(relay('signature-bad', { calls: 'printer-bot' })),
+      shown(relay('stopped', { calls: 'printer-bot' })),
+    ];
+    for (const prompt of refusedIn) assert.equal(cardAllowed(prompt, sent), undefined, prompt.state);
+    const known = shown(relay('known', { calls: 'halo-L1ktugbp' }), { verdict: saved });
+    assert.deepEqual(cardAllowed(known, sent), { grant: GRANT, named: false });
+    assert.equal(
+      cardAllowed(known, { grant: { sites: [{ host: 'evil.example.com', write: true }], forMs: HOUR } }),
+      undefined,
+    );
+    const matched = shown(relay('new', { calls: 'printer-bot', matched: true }), { verdict: unsaved });
+    assert.deepEqual(cardAllowed(matched, sent), { grant: GRANT, typed: '123456', named: true });
+    assert.equal(cardAllowed(matched, { grant: GRANT }), undefined, 'no code typed');
+    assert.equal(cardAllowed(matched, { grant: GRANT, typed: '12345' }), undefined);
+    assert.equal(takesCode(shown(relay('new', { calls: 'printer-bot' }), { verdict: unsaved })), true);
+    assert.equal(takesCode(matched), false, 'matched already');
+    assert.equal(takesCode(known), false);
+  });
+
+  it('lists each known agent with its Forget, beside the local agents, and reads a click on one (J2, AT8)', () => {
+    const now = new Date(2026, 11, 19, 9, 0);
+    const halo = { fingerprint: 'H'.repeat(43), name: 'Halo' };
+    const printer = { fingerprint: 'P'.repeat(43), name: 'Printer' };
+    const items = menuItems([], { 'claude-1': { all: false } }, now, { known: [printer, halo] });
+    assert.deepEqual(
+      items.map(({ title }) => title),
+      [
+        'No agent is paired',
+        'Forget claude-1: it asks again before it uses this browser',
+        'Forget Halo (ends its access now)',
+        'Forget Printer (ends its access now)',
+      ],
+    );
+    assert.equal(forgotKey(items[2]?.id ?? ''), halo.fingerprint);
+    assert.equal(forgotBy(items[2]?.id ?? ''), undefined, 'not a local agent');
+    assert.equal(forgotKey(items[1]?.id ?? ''), undefined);
+    assert.equal(endedBy(items[2]?.id ?? ''), undefined);
+    const many = menuItems(
+      Array.from({ length: 3 }, (_, at) => ({ id: String(at).repeat(22), agent: `a${at}`, until: '' })),
+      { 'claude-1': { all: false } },
+      now,
+      { known: [halo, printer, { fingerprint: 'Q'.repeat(43), name: 'Quill' }] },
+    );
+    assert.ok(many.filter((item) => item.parentId === undefined).length <= 6);
+    assert.ok(
+      many.some(({ title }) => title === 'Forget an agent'),
+      'one parent for local and known agents',
+    );
+    assert.equal(many.filter((item) => forgotKey(item.id) !== undefined).length, 3);
+  });
+});
+
 describe("the page's hold on pairing.ts", () => {
   it('finds there each name the page runs, of the kind it runs it as, and each state the page draws', () => {
     // The names of the page's `Logic` (extension/page/logic.d.ts), each with its kind: the type check holds this list
@@ -724,11 +1139,19 @@ describe("the page's hold on pairing.ts", () => {
       onAllow: 'function',
       onRefuse: 'function',
       onCancel: 'function',
+      onCode: 'function',
+      onDifferent: 'function',
     } as const satisfies Record<keyof Logic, 'function' | 'object'>;
     const exported: Record<string, unknown> = { ...pageCode };
     for (const [name, kind] of Object.entries(kinds)) assert.equal(typeof exported[name], kind, name);
     const page: Logic = pageCode;
     assert.equal(page.pageState, pageState);
+    // The name rule the page loads from known-agents.js.
+    const keyKinds = { nameFree: 'function' } as const satisfies Record<keyof Keys, 'function'>;
+    const keyExports: Record<string, unknown> = { ...keysCode };
+    for (const [name, kind] of Object.entries(keyKinds)) assert.equal(typeof keyExports[name], kind, name);
+    const keys: Keys = keysCode;
+    assert.equal(keys.nameFree, nameFree);
     // The states the page draws (`Shown`), the same as pairing.ts's (`PageShown`), and the final ones among them.
     const shown = [
       'loading',
@@ -740,9 +1163,6 @@ describe("the page's hold on pairing.ts", () => {
       'used',
       'expired',
       'unknown',
-      'connecting',
-      'check',
-      'mismatch',
       'meeting-point-down',
       'stopped',
       'restarted',
@@ -751,6 +1171,15 @@ describe("the page's hold on pairing.ts", () => {
       'answer-refused',
       'no-sites',
       'no-access',
+      'waiting-agent',
+      'known',
+      'known-code',
+      'new',
+      'older',
+      'name-clash',
+      'code-wrong',
+      'code-locked',
+      'signature-bad',
     ] as const satisfies readonly Shown[];
     type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
     const listed: Same<(typeof shown)[number], Shown> = true;

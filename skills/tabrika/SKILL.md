@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@latest guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.12.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@latest install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.12.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -60,21 +60,30 @@ person for the sites you need in one browser profile, by a link.
    get 1 hour, and the most is 7 days. A command with no site exits 2 (`tabrika: name the sites <agent> needs`): there is
    no ask for every site. Then ask for the link:
    - on the person's own computer: `tabrika pair <agent> --read <site,…> --write <site,…> --token-file <path> [--for 2h] [--expect <browser>]`;
-   - on another computer: `tabrika pair <agent> --remote <their meeting point> --read <site,…> --write <site,…> --token-file <path> [--for 2h]`. The
+   - on another computer: `tabrika pair <agent> --remote <their meeting point> --read <site,…> --write <site,…> --token-file <path> [--for 2h] --require-keys`. The
      meeting point is the address the person gave you (or `--remote` with `TABRIKA_MEETING_POINT` set to it). If they
      have none, point them to the README's "A meeting point of your own". `--expect` is for the person's own computer
-     only. Both computers need Tabrika 0.11.0 or later (`tabrika update`).
+     only. Both computers need Tabrika 0.11.0 or later, and should have 0.12.0 (`tabrika update`). Your key is
+     `agent.key` in Tabrika's folder, made on first use; `--key <file>` or `--key-signer <socket>` name another.
+     Never add `--skip-known-code` unless the person asked you to: without it, they type the code at every pairing.
+     Pass `--require-keys` by default: it refuses a browser whose Tabrika is older than 0.12.0, which cannot prove its key
+     and would pair with the weaker number check. Drop it only when the person says their browser cannot update yet,
+     and then tell them the pairing is not bound to a key.
 2. Send the link to the person in a private message, never a channel, with what you need the browser for. It works
    once, for 10 minutes. They open it in the profile you may use, see your sites with Read or Write each, may keep fewer,
    lower Write to Read or change the length, and click Allow there. Say in your message why you need each site. Never
    open the link yourself and never click Allow for them, by any means.
 3. On another computer only: start `tabrika pair --remote … --token-file <path>` in the background (it runs up to 22
-   minutes), post the link it prints, then, in the same turn, wait for the file `<path>.check`: it appears after their
-   Allow and holds the 6-digit number, `NNN NNN`. Post that number in the same thread and ask them to click Same number
-   only if their page shows the same one; never answer for them. Then wait for the command to print that you are
-   paired (exit 0), and start only after the person says in that thread that they saw your number: a link someone else
-   read first would pair you with them. Exit 3 with `tabrika: the person refused` means no: do not ask again unasked.
-   To give up, stop the command (SIGTERM or Ctrl+C): it ends the link, and removes the token file and `<path>.check`.
+   minutes), post the link it prints, then, in the same turn, wait for the file `<path>.check`: it appears once they
+   open the link and holds the 6-digit code, `NNN NNN`. Post that code in the same thread and ask them to type it in the
+   browser's card; never answer for them. A browser that knows you and trusts your key asks no code and no file
+   appears. Then wait for the command to print that you are paired (exit 0). If it also prints `tabrika: a browser this
+   agent has not paired with: use it only once the person says they typed <code>, then run tabrika keys trust
+   <fingerprint>`, ask the person in the thread whether they typed that code, use the pairing only after they say yes,
+   and run `tabrika keys trust <fingerprint>` only on that word: a link someone else read first would pair you with
+   them, and trusting that browser would let it skip the code later. Exit 3 with `tabrika: the person refused` means
+   no: do not ask again unasked. To give up, stop the command (SIGTERM or Ctrl+C): it ends the link, and removes the
+   token file and `<path>.check`.
 4. Read what `tabrika pair` prints when you are paired: `Allowed until 2026-12-18 10:45 +04:00: crm.example.com (read),
    mail.example.com (write)`. That is what the person kept, which may be less than you asked (a site left out, a Write
    lowered to Read, a shorter time); `tabrika status` with the token file says it again. Work with that list only, and
@@ -91,16 +100,22 @@ person for the sites you need in one browser profile, by a link.
 
 What a refused command says (each ends with what to do):
 
-| You read                                                                                                       | Do                                                                                                                                                     |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tabrika: <agent> may not open <host>: its sites are <list>; ask the person for a new pairing that names it`   | Stay on the list; if the task needs that site, ask the person for a new pairing that names it                                                          |
-| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                           | That method is not available to a paired agent (cookies, storage, files, downloads, requests): use the page instead, or ask the person to do that step |
-| `tabrika: <agent> may not open local or private network addresses`                                             | Never reach the person's network; say what you needed                                                                                                  |
-| `tabrika: the browser is not holding the pairing's sites yet: ask the person to right-click the Tabrika icon…` | Tell the person; the icon's menu says what is missing (often Site access On all sites); then try again                                                 |
-| `tabrika: <agent>'s pairing ended (<why>): ask the person again`                                               | Its time ran out, the person ended it or a tab left its sites: ask for a new pairing, with what you still need                                         |
-| `tabrika: <agent> already has a pairing: ask the person to end it…`                                            | Use the pairing you hold, or ask the person to end it                                                                                                  |
-| `tabrika: this computer's Tabrika is older than 0.11.0 …` or `… could not open this link as sent …`            | `tabrika update` on that computer, then send the link again as printed                                                                                 |
-| `net::ERR_BLOCKED_BY_CLIENT` or Chrome's blocked page in a tab of yours                                        | The site is not one of yours, or a Read site refused a form or a save: ask for Write on that site only if the task needs it                            |
+| You read                                                                                                                                                      | Do                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tabrika: <agent> may not open <host>: its sites are <list>; ask the person for a new pairing that names it`                                                  | Stay on the list; if the task needs that site, ask the person for a new pairing that names it                                                                   |
+| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                                                                          | That method is not available to a paired agent (cookies, storage, files, downloads, requests): use the page instead, or ask the person to do that step          |
+| `tabrika: <agent> may not open local or private network addresses`                                                                                            | Never reach the person's network; say what you needed                                                                                                           |
+| `tabrika: the browser is not holding the pairing's sites yet: ask the person to right-click the Tabrika icon…`                                                | Tell the person; the icon's menu says what is missing (often Site access On all sites); then try again                                                          |
+| `tabrika: <agent>'s pairing ended (<why>): ask the person again`                                                                                              | Its time ran out, the person ended it or a tab left its sites: ask for a new pairing, with what you still need                                                  |
+| `tabrika: <agent> already has a pairing: ask the person to end it…`                                                                                           | Use the pairing you hold, or ask the person to end it                                                                                                           |
+| `tabrika: this computer's Tabrika is older than 0.11.0 …` or `… could not open this link as sent …`                                                           | `tabrika update` on that computer, then send the link again as printed                                                                                          |
+| `net::ERR_BLOCKED_BY_CLIENT` or Chrome's blocked page in a tab of yours                                                                                       | The site is not one of yours, or a Read site refused a form or a save: ask for Write on that site only if the task needs it                                     |
+| `tabrika: a browser this agent has not paired with: use it only once the person says they typed <code>, then run tabrika keys trust <fingerprint>`            | Ask the person in the thread whether they typed that code; use the pairing, and run the command, only on their yes                                              |
+| `tabrika: this pairing is not bound to a key`                                                                                                                 | The person's Tabrika is older than 0.12.0, so this pairing has no key: it works, but ask the person to run `tabrika update` and to send a new link when you can |
+| `tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; …`                                                                             | Only with `--require-keys`: nothing is paired. Ask the person to run `tabrika update` and send a new link; drop the option only if they cannot update           |
+| `tabrika: <file> can be read by others: chmod 600 it` or `tabrika: <socket> can be reached by others`                                                         | Fix the mode of your key file, or the signer's socket and its folder (mode 600 in a folder of mode 700); never loosen it                                        |
+| `tabrika: this pairing is bound to the key it was made with, and this connection did not prove it` or `… the key signer gave another key than this pairing's` | You are using the token file without the key that made it: use the same `--key` or signer as the pairing, or ask the person for a new pairing                   |
+| `tabrika: the person refused, or the pairing ended before they allowed it (a wrong code …)`                                                                   | The person said no, or typed a wrong code three times, or did not answer: do not ask again unasked; a new link starts over                                      |
 
 The token file is a secret: never print, copy or commit it. `tabrika pairings`, `tabrika unpair <agent>` and
 `tabrika meeting-point` are the person's: they need their own computer's token.

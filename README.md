@@ -80,12 +80,13 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@latest guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.12.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@latest guide` installs nothing: it prints the agent's steps for this computer, with its own folders
-(the npm page says the same). The install waits up to 10 minutes for your clicks, so the agent starts it in the
+`npx --yes tabrika@0.12.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
+purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
 
 With `npx`, the first install takes the release keys from the npm package and runs nothing it downloaded until that
@@ -179,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@latest guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.12.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -300,9 +301,24 @@ It works like adding a device to a VPN by a link:
    Nothing happens until you click **Allow**; **Refuse**, or closing the tab, gives it nothing. A link Tabrika cannot
    take says why (`tabrika: my-agent already has a pairing`, tabs of that name still open, the link's meeting point is
    not yours, a link that names no sites).
-3. From another computer only: your page and the agent each show a 6-digit number. Click **Same number** only if the
-   agent shows the same one. Different numbers mean something sits between you, and nothing is shared. Until then
-   **Cancel** ends it, and an agent that stops connecting for a minute ends it too ("my-agent stopped").
+3. From another computer only: before you can click Allow, Tabrika checks who the agent is, by a key each side keeps
+   (see Known agents, below). The page says "Waiting for my-agent to connect…" until it has, and shows one of these:
+   - **A new agent** ("An agent this profile has never paired with", in the warning colour): the agent prints a
+     6-digit code. Type it, give the agent a name of yours (Tabrika offers one from the link), and click Allow, only if
+     you asked for this link and the agent showed you that code. Tabrika then remembers the agent's key under your name.
+   - **A known agent** ("my-agent, known since 19 Dec"): no code, two clicks. The agent has to ask for that: unless it
+     runs with `--skip-known-code` (and trusts this browser), the card says "my-agent is known, but needs its code once
+     more" and you type the code once more.
+   - **A look-alike** (a new key whose name looks like an agent you know, such as `my-agent-2` or `my_agent` for
+     `my-agent`): a red card, "This is not the my-agent you know", with Refuse only, or "This is a different agent" if
+     it truly is one. If it is your `my-agent` set up again or moved to a new computer, press Refuse, choose **Forget
+     my-agent** in the Tabrika icon's menu, and ask it for a new link.
+   - **An older Tabrika** ("my-agent did not show who it is. It may be an older Tabrika"): type the code it shows;
+     nothing is remembered. If its name looks like an agent you know, the card is red instead and says to update it.
+
+   Cancel or Refuse ends it. A wrong code three times, a signature that fails ("This link's agent failed its check"),
+   or an agent that does not connect in a minute ("my-agent never connected") ends it with nothing paired, and the
+   agent asks for a new link. Allow turns on a moment after it can be used, never at once.
 4. The agent works in that profile, in its own background tabs, until the time runs out or you end it.
 
 What a pairing gives the agent:
@@ -396,7 +412,10 @@ TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://mail.example.com
 
 Both computers need Tabrika 0.11.0 or later: a remote link names its sites, and an older Tabrika there reads none, so
 it pairs nothing (`tabrika: the browser could not open this link as sent (changed, or a Tabrika older than 0.11.0
-there)`; `tabrika update` brings it level). The two ends meet through a **meeting point**, a small service on the
+there)`; `tabrika update` brings it level). Both should have 0.12.0, which adds known agents (below): with one side
+older, the pairing still works, but the browser shows the "older" card or the agent prints
+`tabrika: this pairing is not bound to a key` (that older check is weaker; `--require-keys` refuses it, below). A 0.12 relay also refuses a remote link opened in an extension older than 0.12.0; on
+one computer they update together, so this lasts only until the extension reloads itself. The two ends meet through a **meeting point**, a small service on the
 internet that passes encrypted bytes between them and cannot read them. Tabrika has no meeting point of its own: you
 deploy yours once (below), and tell the agent its address. On the agent's computer:
 
@@ -405,15 +424,56 @@ tabrika pair my-agent --remote tabrika.example.com --read example.com --write ma
 TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://mail.example.com
 ```
 
+`--require-keys` makes the agent refuse a browser whose Tabrika is older than 0.12.0, which cannot prove its key
+(`tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; ask the person to update it, or pair
+without --require-keys`). Without it, a 0.12 agent still pairs with an older browser, with no key proof and with the
+weaker number check of 0.11.0, which a party in the middle that holds the link could match (see SECURITY.md).
 `TABRIKA_MEETING_POINT=tabrika.example.com` gives `--remote` its address when none follows it. Send the link in a
-private message, never a shared channel: someone who reads it first could answer it in your place, and the number check
-is what catches that. The link carries the sites, and an edited list never pairs. On the agent's computer, `tabrika tunnel` runs by itself while the agent works and needs nothing
+private message, never a shared channel: someone who reads it first could answer it in your place. The code you type at
+first contact is what catches that, and the agent trusts a browser only when you say you typed it (below). The link carries the sites, and an edited list never pairs. On the agent's computer, `tabrika tunnel` runs by itself while the agent works and needs nothing
 but the token file.
 
 `tabrika pair --remote` waits up to 22 minutes in all. An agent that cannot read a command's output while it runs
-starts it in the background, sends the link, then reads the number from `<token file>.check` (mode 600, removed when
-the command ends) and tells it to you. A Refuse reaches it at once (`tabrika: the person refused`, exit 3); stopped by
+starts it in the background, sends the link, then reads the code from `<token file>.check` (mode 600, removed when
+the command ends; written only when a code is asked, so never for a known agent) and tells it to you. A Refuse reaches it at once (`tabrika: the person refused`, exit 3); stopped by
 SIGTERM, SIGINT or SIGHUP, it ends the link at the meeting point before it exits.
+
+#### Known agents
+
+Each agent and each browser profile makes a key of its own, on its own computer, with no account or organisation
+behind it. The agent's is `agent.key` in Tabrika's folder, made on first use (mode 600; on Windows an access list for you
+alone), or the file `--key <file>` names, or a program that holds it and signs for it, `--key-signer <socket>` (macOS
+and Linux; on Windows use `--key`). The browser's lives in the extension, in a form no page, agent or script can read out.
+`tabrika key` prints the agent's key fingerprint, never the key.
+
+- **First contact.** The agent proves its key, the browser proves its own, and both show the same 6-digit code, made so
+  that neither side can pick it. You type it in the browser. Allow then saves the agent's key under the name you gave,
+  and the agent keeps the browser's key in `known-browsers.json` beside its key, as not yet trusted.
+- **Later pairings.** The card says the saved name and since when. The browser asks for no code only when the agent
+  trusts this browser too, and the agent says so only when it runs with `--skip-known-code`; without it, the code is
+  typed every time. The agent trusts a browser only on your word: once you tell it you typed the code, it runs
+  `tabrika keys trust <fingerprint>` (the command that pairs prints the line). Pass `--skip-known-code` only for an
+  agent you set up to skip the code.
+- **A pairing is bound to the key that made it.** The token file records which key (`keyRef`), and every connection must
+  prove it, so a copy of the token file on another computer connects nothing; you are notified once ("Someone tried to
+  use my-agent's access from another computer. It was refused.") the first time that happens.
+- **Forget.** Right click the Tabrika icon and choose **Forget my-agent (ends its access now)**: its pairing ends, its
+  tabs close, and a card still open for it can pair nothing. It can pair again only as a new agent, with a code.
+
+What the agent prints, new with 0.12.0:
+
+| It says                                                                                                    | It means                                                                                               |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `tabrika: a browser this agent has not paired with: use it only once the person says …`                    | A browser key it has not met: after you say you typed the code, run `tabrika keys trust <fingerprint>` |
+| `tabrika: the browser knows my-agent's key and my-agent trusts it: the person clicks Allow, with no code.` | A known pair with `--skip-known-code`: two clicks                                                      |
+| `tabrika: this pairing is not bound to a key`                                                              | The browser's Tabrika is older than 0.12.0: the older, weaker number check, no key                     |
+| `tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; …`                          | Only with `--require-keys`: nothing is paired; update the browser, or pair without the option          |
+| `tabrika: <file> can be read by others: chmod 600 it`                                                      | The key file is open to others: fix its mode (on Windows, its access list)                             |
+| `tabrika: <socket> can be reached by others`                                                               | The signer's socket must be mode 600 in a folder of mode 700 that you own                              |
+| `tabrika: the key signer's signature does not verify`                                                      | The signer signed something else than asked: nothing is paired                                         |
+| `tabrika: the key signer gave another key than this pairing's`                                             | A later connection met another key than the pairing's: refused                                         |
+| `tabrika: this pairing is bound to the key it was made with, and this connection did not prove it`         | The token file is used without its key: refused                                                        |
+| `tabrika: this agent trusts that browser now`                                                              | `tabrika keys trust` took                                                                              |
 
 #### A meeting point of your own
 
@@ -488,8 +548,9 @@ asker's claim and the token, in `~/.tabrika/pairings.json`.
 
 **A remote pairing** also goes through the meeting point, which sees when and from where each end connects and how many
 bytes pass, never what: the two ends talk TLS with a key made from the link's code, then with their own key K. The
-6-digit number is what stops a meeting point in the middle; the relay serves nothing until you confirm it. The relay
-keeps K and its seat's secret in `~/.tabrika/pairings.json` (mode 600), as the agent keeps its side in its token file.
+6-digit code, made by commit and reveal, is what stops a meeting point in the middle: you type it at an agent's first
+contact, and the relay serves nothing until you click Allow. A known agent proves the same key as at first contact; that
+does not say who holds it (SECURITY.md). The relay keeps K and its seat's secret in `~/.tabrika/pairings.json` (mode 600), as the agent keeps its side in its token file.
 
 **Updates** are signed releases only (Install, above). **Report a security problem** privately, as
 [SECURITY.md](SECURITY.md) says.
