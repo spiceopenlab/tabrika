@@ -3,7 +3,7 @@
 // so the tests run it in Node; background.ts applies the rules as session rules of chrome.declarativeNetRequest, one
 // change at a time. Each rule carries the pairing's tab ids, so the person's own tabs, other profiles and the
 // extension's own connections get none of them.
-import type { PairEndWhy, PairingItem, Site } from './protocol.ts';
+import type { ExtensionMessage, PairEndWhy, PairingItem, PairPrompt, Site } from './protocol.ts';
 
 /** The first rule id of the lowest block; each pairing takes the block of `BLOCK` ids from its `firstId`. */
 export const FIRST_ID = 1000;
@@ -106,7 +106,9 @@ export interface Rule {
 
 /** A pairing whose sites this profile's rules hold, as the extension keeps it in its storage: its id, agent, sites
  * (sorted by host) and end (ISO 8601, the relay's clock, which is this computer's), its block of rule ids, and the
- * tabs its rules carry now, which mean nothing after the browser restarts or the extension reloads. */
+ * tabs its rules carry now, which mean nothing after the browser restarts or the extension reloads. From 0.13.0 a
+ * Write site keeps the Read rules until the person allowed its first change (`writeAllowed`, sorted), and `writeAsks`
+ * holds the asks of its Write sites (`firstWritePlan`). */
 export interface HeldGrant {
   id: string;
   agent: string;
@@ -114,6 +116,17 @@ export interface HeldGrant {
   until: string;
   firstId: number;
   tabIds: number[];
+  writeAllowed: string[];
+  writeAsks: WriteAsk[];
+}
+
+/** The ask before the first change on a Write site (0.13.0): when the person was last asked (ms since the epoch), and
+ * how it ended, if it did: `refused` keeps the site Read for the rest of the pairing; `no answer` asks again at the next
+ * blocked change, at most once in `ASK_AGAIN_MS`. No answer yet: it is open. */
+export interface WriteAsk {
+  site: string;
+  at: number;
+  answer?: 'refused' | 'no answer';
 }
 
 /** The rule ids of the block from `firstId`. */
@@ -137,16 +150,18 @@ const sortedHosts = (sites: readonly Site[]): string[] => sites.map(({ host }) =
  * `set-cookie`; `+3` and `+4` (with a Read site): anything but GET, HEAD and OPTIONS to and from a Read site; `+5` and
  * `+6`: sockets to and from a Read site, which a method does not hold; `+7`: anything to a local or private address;
  * `+8`: a page or frame a site sends as a file to save, since Chrome may refuse the relay's download ban to an
- * extension's debugger. */
+ * extension's debugger. A Write site the person has not allowed its first change on (`writeAllowed`, 0.13.0; none
+ * when not given) gets the Read rules, `+3` to `+6`: a missed signal leaves a site Read, never Write. */
 export function rulesFor(
   grant: { sites: readonly Site[] },
-  at: { firstId: number; tabIds: readonly number[] },
+  at: { firstId: number; tabIds: readonly number[]; writeAllowed?: readonly string[] | undefined },
 ): Rule[] {
   const tabIds = [...new Set(at.tabIds)].sort((a, b) => a - b);
   if (tabIds.length === 0) return [];
   const { firstId } = at;
   const sites = sortedHosts(grant.sites);
-  const read = sortedHosts(grant.sites.filter(({ write }) => !write));
+  const allowed = new Set(at.writeAllowed ?? []);
+  const read = sortedHosts(grant.sites.filter(({ host, write }) => !write || !allowed.has(host)));
   const block = (id: number, condition: Omit<RuleCondition, 'tabIds'>): Rule => ({
     id,
     priority: BLOCK_PRIORITY,
@@ -214,14 +229,14 @@ function says(want: unknown, got: unknown, key = ''): boolean {
   return want === got;
 }
 
-/** Whether the rules read back hold the pairing on each of its open tabs: each rule it needs is there as built. A
- * pairing with no open tab needs none. */
+/** Whether the rules read back hold the pairing on each of its open tabs: each rule it needs is there as built, with
+ * its Write sites allowed so far. A pairing with no open tab needs none. */
 export function rulesHold(
-  grant: { sites: readonly Site[]; firstId: number },
+  grant: { sites: readonly Site[]; firstId: number; writeAllowed?: readonly string[] | undefined },
   readBack: readonly ReadRule[],
   tabIds: readonly number[],
 ): boolean {
-  return rulesFor(grant, { firstId: grant.firstId, tabIds }).every((want) => {
+  return rulesFor(grant, { firstId: grant.firstId, tabIds, writeAllowed: grant.writeAllowed }).every((want) => {
     const got = readBack.find(({ id }) => id === want.id);
     return got !== undefined && says(want, got);
   });
@@ -310,6 +325,9 @@ export function pairingsPlan(grants: readonly HeldGrant[], list: readonly Pairin
       until,
       firstId: nextFirstId(taken),
       tabIds: [],
+      // every Write site starts Read: only the person's Allow in this profile lifts it (firstWritePlan)
+      writeAllowed: [],
+      writeAsks: [],
     };
     kept.push(grant);
     taken.push(grant);
@@ -350,11 +368,21 @@ export function connectPlan(
   return steps;
 }
 
+/** What the relay hears when this profile says a pairing held (`grantHeld`): with its Write sites allowed so far
+ * (0.13.0), so that an Allow whose own message was lost while the link was down still reaches the relay, which tells
+ * the agent once per site. Each connection says it again for every live pairing. */
+export function heldEvent(grant: {
+  id: string;
+  writeAllowed: readonly string[];
+}): Extract<ExtensionMessage, { event: 'grantHeld' }> {
+  return { event: 'grantHeld', id: grant.id, writeAllowed: [...grant.writeAllowed] };
+}
+
 /** A pairing checked after its rules were set (the `grantHeld` step), from a fresh read back: held (a `grantHeld` the
  * relay is told at once), with site access and its rules on each of its open tabs; else its tabs close and the relay
  * hears it lost. Nothing the connection already heard (`said`) is said again. */
 export function heldPlan(
-  grant: { id: string; sites: readonly Site[]; firstId: number },
+  grant: { id: string; sites: readonly Site[]; firstId: number; writeAllowed?: readonly string[] | undefined },
   readBack: readonly ReadRule[],
   tabIds: readonly number[],
   hasHostAccess: boolean,
@@ -602,18 +630,20 @@ export function restorePlan(
 }
 
 /** The held pairings kept in storage, each field checked; anything else is dropped (and its pairing is then held by
- * none, so the relay runs none of its commands). */
+ * none, so the relay runs none of its commands). A Write site allowed or asked about counts only when the pairing
+ * names it Write; a pairing kept before 0.13.0 has none, so its Write sites start Read. */
 export function heldGrantsIn(stored: unknown): HeldGrant[] {
   if (!Array.isArray(stored)) return [];
   const held: HeldGrant[] = [];
   for (const each of stored as unknown[]) {
     if (typeof each !== 'object' || each === null) continue;
-    const { id, agent, sites, until, firstId, tabIds } = each as Record<string, unknown>;
+    const { id, agent, sites, until, firstId, tabIds, writeAllowed, writeAsks } = each as Record<string, unknown>;
     if (typeof id !== 'string' || typeof agent !== 'string' || typeof until !== 'string') continue;
     if (!holdable(sites) || typeof firstId !== 'number' || !Number.isInteger(firstId)) continue;
     if (firstId < FIRST_ID || (firstId - FIRST_ID) % BLOCK !== 0) continue;
     if (held.some((grant) => grant.id === id || grant.firstId === firstId)) continue;
     const tabs = Array.isArray(tabIds) ? tabIds.filter((tab): tab is number => Number.isInteger(tab) && tab > 0) : [];
+    const writes = new Set(sites.filter(({ write }) => write).map(({ host }) => host));
     held.push({
       id,
       agent,
@@ -621,7 +651,238 @@ export function heldGrantsIn(stored: unknown): HeldGrant[] {
       until,
       firstId,
       tabIds: tabs,
+      writeAllowed: Array.isArray(writeAllowed)
+        ? [
+            ...new Set(writeAllowed.filter((host): host is string => typeof host === 'string' && writes.has(host))),
+          ].sort()
+        : [],
+      writeAsks: writeAsksIn(writeAsks, writes),
     });
   }
   return held;
+}
+
+/** The first-write asks kept with a pairing, each checked: one per Write site of the pairing. */
+function writeAsksIn(stored: unknown, writes: ReadonlySet<string>): WriteAsk[] {
+  if (!Array.isArray(stored)) return [];
+  const asks: WriteAsk[] = [];
+  for (const each of stored as unknown[]) {
+    if (typeof each !== 'object' || each === null) continue;
+    const { site, at, answer } = each as Record<string, unknown>;
+    if (typeof site !== 'string' || !writes.has(site) || typeof at !== 'number' || !Number.isFinite(at)) continue;
+    if (answer !== undefined && answer !== 'refused' && answer !== 'no answer') continue;
+    if (asks.some((ask) => ask.site === site)) continue;
+    asks.push({ site, at, ...(answer === undefined ? {} : { answer }) });
+  }
+  return asks;
+}
+
+// ---- the first change on each Write site (0.13.0) ------------------------------------------------------------------
+// A Write site starts with the Read rules. The first change an agent's tab starts on it, from the site's own page, that
+// those rules block asks the person with a system notification; its click opens the card in a new tab, never by itself
+// and never in one of the person's own tabs. Allow lifts the Read rules on that site for the rest of the pairing; Refuse
+// keeps them; no answer in 5 minutes keeps them and asks again at the next such change, at most once in 10 minutes. The
+// agent hears each answer, through the relay; the blocked request is not replayed: the agent does it again.
+
+/** How long an ask waits for the person before it counts as no answer. */
+export const ASK_MS = 5 * 60_000;
+/** The least time between two asks about one site. */
+export const ASK_AGAIN_MS = 10 * 60_000;
+
+/** The error Chrome gives a request a rule (or another extension) blocked. */
+export const BLOCKED = 'net::ERR_BLOCKED_BY_CLIENT';
+
+/** What `webRequest.onErrorOccurred` says of a request that failed: its tab (-1 for none), method, address, the origin
+ * of the page that started it (`initiator`, absent for the address bar), and the error. */
+export interface BlockedRequest {
+  tabId: number;
+  method: string;
+  url: string;
+  initiator?: string | undefined;
+  error: string;
+}
+
+/** The person's answer on the first-write card of `site`, or the end of its 5 minutes. */
+export interface WriteAnswer {
+  site: string;
+  answer: 'allow' | 'refuse' | 'no answer';
+}
+
+/** What the agent hears of an ask, through the relay (`firstWriteAnswer`). */
+export type WriteNotice =
+  | { event: 'Tabrika.firstWriteAllowed'; site: string }
+  | { event: 'Tabrika.firstWriteRefused'; site: string; reason: 'refused' | 'no answer' };
+
+/** What the extension does for a first-write event, in order. `hold`: keep the pairing as changed; `setRules`: its rules
+ * on these tabs again (the Read rules lifted from an allowed site); `ask`: show the notification `text`, whose click
+ * opens the card, wait `ASK_MS`, and tell the relay `firstWriteAsk`; `notify`: tell the relay the answer
+ * (`firstWriteAnswer`), which tells the agent, and close the notification and its wait; `wait`: the wait of an open ask
+ * again, ending at `when` (ms since the epoch), as the worker starts (`writeAsksStartPlan`). */
+export type FirstWriteStep =
+  | { hold: HeldGrant }
+  | { setRules: { id: string; tabIds: number[] } }
+  | { ask: { site: string; text: string } }
+  | { notify: WriteNotice }
+  | { wait: { site: string; when: number } };
+
+/** The words of the notification, and of the card, before an agent's first change on a site. */
+export function firstWriteText(agent: string, site: string): string {
+  return `${agent} wants to change things on ${site} (save, edit, delete). Until now it could only look.`;
+}
+
+/** The methods a Read site takes, which its rules never block: no ask for them. */
+const READ_METHOD = /^(get|head|options)$/i;
+
+/** The pairing's sites that cover the host of `url`, or none for an address that is not `http:` or `https:`. */
+function sitesOver(grant: HeldGrant, url: string): Site[] {
+  const host = webHost(url);
+  return host === undefined ? [] : grant.sites.filter((site) => covers(site.host, host));
+}
+
+/** The most specific of these Write sites the person has not allowed yet. */
+function firstNotAllowed(grant: HeldGrant, sites: readonly Site[]): string | undefined {
+  const waiting = sites.filter((site) => !grant.writeAllowed.includes(site.host));
+  return waiting.sort((a, b) => b.host.length - a.host.length)[0]?.host;
+}
+
+/** The Write site a blocked change asks about. Only a page of one of the pairing's Write sites, allowed or not yet,
+ * asks: a page under a Read site (whose rules block what it starts whatever the person allows), one outside the sites,
+ * and none (absent, `null`, not `http:` or `https:`) ask nothing. It asks about the Write site of the address the change
+ * went to, the most specific one not allowed yet, none when a Read site covers that address too; once the address takes
+ * changes, it asks about the page's own Write site not allowed yet, whose Read rules (`+4`) still block what it starts. */
+function askedSite(grant: HeldGrant, url: string, initiator: string | undefined): string | undefined {
+  const page = initiator === undefined ? [] : sitesOver(grant, initiator);
+  if (page.length === 0 || page.some((site) => !site.write)) return undefined;
+  const target = sitesOver(grant, url);
+  if (target.length === 0 || target.some((site) => !site.write)) return undefined;
+  return firstNotAllowed(grant, target) ?? firstNotAllowed(grant, page);
+}
+
+/** A first-write event of a pairing at `now`: a blocked request from one of its tabs (`webRequest.onErrorOccurred`), or
+ * the person's answer, or the end of the ask's 5 minutes. A request asks only when it is not GET, HEAD or OPTIONS, came
+ * from a tab of this pairing, was blocked (`BLOCKED`), and was started by a page of one of its Write sites, about the
+ * Write site `askedSite` names; and only when no ask of that site is open, it was not refused, and the last ask was at
+ * least `ASK_AGAIN_MS` ago. An open ask past its 5 minutes counts as no answer first (its wait may have been lost). An
+ * answer counts only while its ask is open; a pairing past its end asks nothing. */
+export function firstWritePlan(grant: HeldGrant, event: BlockedRequest | WriteAnswer, now: number): FirstWriteStep[] {
+  if (!(endOf(grant) > now)) return [];
+  if ('answer' in event) return answerPlan(grant, event, now);
+  if (event.error !== BLOCKED || READ_METHOD.test(event.method) || !grant.tabIds.includes(event.tabId)) return [];
+  const site = askedSite(grant, event.url, event.initiator);
+  if (site === undefined) return [];
+  const before = grant.writeAsks.find((ask) => ask.site === site);
+  if (before?.answer === 'refused') return [];
+  let asks = grant.writeAsks;
+  const lost: FirstWriteStep[] = [];
+  if (before !== undefined && before.answer === undefined) {
+    if (now < before.at + ASK_MS) return [];
+    // its wait was lost: it ends as no answer now, and the agent hears so
+    asks = asks.map((ask) => (ask.site === site ? { ...ask, answer: 'no answer' as const } : ask));
+    lost.push({ notify: { event: 'Tabrika.firstWriteRefused', site, reason: 'no answer' } });
+  }
+  if (before !== undefined && now < before.at + ASK_AGAIN_MS) {
+    return lost.length === 0 ? [] : [{ hold: { ...grant, writeAsks: asks } }, ...lost];
+  }
+  const writeAsks = [...asks.filter((ask) => ask.site !== site), { site, at: now }];
+  return [{ hold: { ...grant, writeAsks } }, ...lost, { ask: { site, text: firstWriteText(grant.agent, site) } }];
+}
+
+/** The answer to an open ask: Allow lifts the Read rules on its site, Refuse keeps them for the pairing, and no answer
+ * (only once `ASK_MS` passed) keeps them until the next ask; the agent hears which. */
+function answerPlan(grant: HeldGrant, { site, answer }: WriteAnswer, now: number): FirstWriteStep[] {
+  const open = grant.writeAsks.find((ask) => ask.site === site && ask.answer === undefined);
+  if (open === undefined || grant.writeAllowed.includes(site)) return [];
+  if (answer === 'allow') {
+    const held: HeldGrant = {
+      ...grant,
+      writeAllowed: [...grant.writeAllowed, site].sort(),
+      writeAsks: grant.writeAsks.filter((ask) => ask.site !== site),
+    };
+    return [
+      { hold: held },
+      { setRules: { id: grant.id, tabIds: [...grant.tabIds] } },
+      { notify: { event: 'Tabrika.firstWriteAllowed', site } },
+    ];
+  }
+  if (answer === 'no answer' && now < open.at + ASK_MS) return [];
+  const reason = answer === 'refuse' ? 'refused' : 'no answer';
+  const writeAsks = grant.writeAsks.map((ask): WriteAsk => (ask.site === site ? { ...ask, answer: reason } : ask));
+  return [{ hold: { ...grant, writeAsks } }, { notify: { event: 'Tabrika.firstWriteRefused', site, reason } }];
+}
+
+/** The open asks of a live pairing when the worker starts, since Chrome clears every alarm when the extension updates:
+ * one whose 5 minutes passed ends as no answer now (the agent hears so, and its cards say it ended); the others wait
+ * again for the time they have left. A pairing past its end asks nothing: its end closes it (`startPlan`). */
+export function writeAsksStartPlan(grant: HeldGrant, now: number): FirstWriteStep[] {
+  if (!(endOf(grant) > now)) return [];
+  const open = grant.writeAsks.filter((ask) => ask.answer === undefined);
+  const ended = new Set(open.filter((ask) => now >= ask.at + ASK_MS).map(({ site }) => site));
+  const steps: FirstWriteStep[] = [];
+  if (ended.size > 0) {
+    const writeAsks = grant.writeAsks.map(
+      (ask): WriteAsk => (ask.answer === undefined && ended.has(ask.site) ? { ...ask, answer: 'no answer' } : ask),
+    );
+    steps.push({ hold: { ...grant, writeAsks } });
+    for (const site of ended) steps.push({ notify: { event: 'Tabrika.firstWriteRefused', site, reason: 'no answer' } });
+  }
+  for (const { site, at } of open) if (!ended.has(site)) steps.push({ wait: { site, when: at + ASK_MS } });
+  return steps;
+}
+
+/** The id of a first-write notification, which names its pairing and site, so that its click finds them after the
+ * worker slept; and the alarm at the end of its 5 minutes, the same way. */
+export const WRITE_NOTICE = 'tabrika-first-write:';
+
+/** The notification (or alarm) id of the ask about `site` in pairing `id`. */
+export const writeNoticeId = (id: string, site: string): string => `${WRITE_NOTICE}${id} ${site}`;
+
+/** A pairing id and a site, as a notification's id or a card's address names them; undefined for anything else. */
+const askNamed = (id: string | undefined, site: string | undefined): { id: string; site: string } | undefined =>
+  id !== undefined && site !== undefined && /^[A-Za-z0-9_-]{22}$/.test(id) && /^[a-z0-9.-]+$/.test(site)
+    ? { id, site }
+    : undefined;
+
+/** The pairing and site a first-write notification's (or alarm's) id names, or undefined for any other id. */
+export function writeNoticeOf(noticeId: string): { id: string; site: string } | undefined {
+  if (!noticeId.startsWith(WRITE_NOTICE)) return undefined;
+  const [id, site, ...rest] = noticeId.slice(WRITE_NOTICE.length).split(' ');
+  return rest.length > 0 ? undefined : askNamed(id, site);
+}
+
+/** What a first-write card's address carries after the extension's page, before the pairing id and the site. */
+const WRITE_CARD = '#write/';
+
+/** The address of the first-write card of the ask about `site` in pairing `id`, on the extension's page `page`. It names
+ * them (neither is a secret), so that a card left open while the worker restarted, the extension updated or the browser
+ * restarted reads how its ask stands, not a lost link. */
+export const writeCardAddress = (page: string, id: string, site: string): string => `${page}${WRITE_CARD}${id}/${site}`;
+
+/** The pairing and site the address of a first-write card on `page` names, or undefined for any other address. */
+export function writeCardOf(url: string | undefined, page: string): { id: string; site: string } | undefined {
+  if (url === undefined || !url.startsWith(`${page}${WRITE_CARD}`)) return undefined;
+  const [id, site, ...rest] = url.slice(page.length + WRITE_CARD.length).split('/');
+  return rest.length > 0 ? undefined : askNamed(id, site);
+}
+
+/** What a first-write card shows. */
+export type WriteCardState = Extract<
+  PairPrompt['state'],
+  'first-write' | 'allowed' | 'refused' | 'expired' | 'unknown'
+>;
+
+/** What a first-write card about `site` says of its ask at `now`: `first-write` while it is open (it may be answered),
+ * else how it ended: `allowed`, `refused`, `expired` (no answer in 5 minutes, or no ask kept), or `unknown` once the
+ * pairing ended, is not held here, or does not name `site` Write. */
+export function writeCardState(grant: HeldGrant | undefined, site: string, now: number): WriteCardState {
+  if (grant === undefined || !(endOf(grant) > now)) return 'unknown';
+  if (!grant.sites.some((each) => each.host === site && each.write)) return 'unknown';
+  if (grant.writeAllowed.includes(site)) return 'allowed';
+  const ask = grant.writeAsks.find((each) => each.site === site);
+  if (ask === undefined) return 'expired';
+  return ask.answer === undefined ? 'first-write' : ask.answer === 'refused' ? 'refused' : 'expired';
+}
+
+/** Whether a pairing's ask about `site` is open: its card may be answered. */
+export function writeAskOpen(grant: { writeAsks: readonly WriteAsk[] } | undefined, site: string): boolean {
+  return grant?.writeAsks.some((ask) => ask.site === site && ask.answer === undefined) === true;
 }

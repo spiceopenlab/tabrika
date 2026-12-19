@@ -309,6 +309,9 @@ chrome.runtime.onMessage.addListener((message: unknown) => {
   if (kind === 'pairPrompt' && next !== undefined) apply(next);
 });
 
+// A remote link swapped to this page before its meeting point's page could load (0.13.0) came with the link in this
+// page's address, which the background has read: it leaves the address bar and this history entry, read by nothing here.
+if (location.search !== '') history.replaceState(null, '', location.pathname);
 render();
 title.focus();
 void read();

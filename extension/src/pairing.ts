@@ -1,6 +1,7 @@
-// Pairing links, the consent page's states, words and choices (a remote link's card, 0.12.0, among them), the local
-// agents the person allowed, and the End and Forget items of the icon's menu. No browser call here, so the tests run it
-// in Node, and the consent page loads the built file as it is (page/pair-page.ts).
+// Pairing links and the swap that keeps a meeting point's page from loading (0.13.0), the consent page's states, words
+// and choices (a remote link's card, 0.12.0, and the card before an agent's first change on a site, 0.13.0, among them),
+// the local agents the person allowed, and the End and Forget items of the icon's menu. No browser call here, so the
+// tests run it in Node, and the consent page loads the built file as it is (page/pair-page.ts).
 import type { KeyVerdict, PairGrant, PairingItem, PairPrompt, Site } from './protocol.ts';
 
 /** A pairing link of a relay on this computer: `http://127.0.0.1:<port>/pair/<id>#<code>`. */
@@ -79,6 +80,74 @@ export function pairingLinkIn({ url, port, agentTab, attached, meetingPoint }: L
     code: parts.code,
     remote: { agent, forMs, host: meetingPoint, ...(sites === undefined ? {} : { sites }) },
   };
+}
+
+/** The consent page's address in the extension's folder; the background passes its full address
+ * (`chrome.runtime.getURL`). */
+export const CONSENT_PAGE = '/page/pair.html';
+
+/** A navigation, as `webNavigation.onBeforeNavigate` says it: its tab, its frame (0 for the tab's own page), the
+ * address it goes to, its fragment included, and `prerender` for a page the browser loads ahead, unseen, in place of the
+ * tab the person is on. */
+export interface Navigation {
+  tabId: number;
+  frameId: number;
+  url: string;
+  documentLifecycle?: string | undefined;
+}
+
+/** Where a remote link's tab goes instead of its meeting point (0.13.0): the consent page (`page`), carrying the meeting
+ * point, the link's path and its fragment as parameters, and the meeting point's address it stood for (`address`). */
+export interface Swap {
+  tabId: number;
+  url: string;
+  address: string;
+}
+
+/** A navigation of a tab's own page to `https://<the meeting point the person saved>/pair/…` (0.13.0), seen before it
+ * starts (`webNavigation.onBeforeNavigate`): the tab goes to the consent page instead, so the meeting point's page never
+ * commits and its script never runs; its server may still see the request. Nothing for a frame, a page loaded ahead
+ * (its tab is the one the person is on), another path or host, an address with a port, a user, a query, or no
+ * fragment: the swap after the page loaded stays the way for those, as before 0.13.0. The consent page is not
+ * web-accessible, so no web page sends a tab there with parameters of its own; `swappedLink` reads them back and
+ * `pairingLinkIn` checks them as it checks a link the tab loaded. */
+export function meetingPointSwap(
+  details: Navigation,
+  meetingPoint: string | undefined,
+  page: string = CONSENT_PAGE,
+): Swap | undefined {
+  if (details.frameId !== 0 || details.documentLifecycle === 'prerender') return undefined;
+  if (meetingPoint === undefined || meetingPoint === '') return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(details.url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname !== meetingPoint.toLowerCase()) return undefined;
+  if (parsed.port !== '' || parsed.username !== '' || parsed.password !== '') return undefined;
+  if (!parsed.pathname.startsWith('/pair/') || parsed.search !== '' || parsed.hash.length < 2) return undefined;
+  const params = new URLSearchParams({
+    meetingPoint: parsed.hostname,
+    path: parsed.pathname,
+    fragment: parsed.hash.slice(1),
+  });
+  return { tabId: details.tabId, url: `${page}?${params}`, address: `https://${parsed.hostname}${parsed.pathname}` };
+}
+
+/** The remote link a consent page's address carries after the swap (`meetingPointSwap`), as the meeting point's address
+ * it stood for; undefined for any other address, the consent page's own with no parameters included. */
+export function swappedLink(url: string, page: string = CONSENT_PAGE): string | undefined {
+  if (!url.startsWith(`${page}?`) || url.includes('#')) return undefined;
+  const params = new URLSearchParams(url.slice(page.length + 1));
+  const host = params.get('meetingPoint');
+  const path = params.get('path');
+  const fragment = params.get('fragment');
+  if (host === null || path === null || fragment === null) return undefined;
+  if (!/^[A-Za-z0-9.-]+$/.test(host) || !/^\/pair\/[^?#\s]*$/.test(path) || !/^[^#\s]+$/.test(fragment)) {
+    return undefined;
+  }
+  return `https://${host}${path}#${fragment}`;
 }
 
 /** The menu id of a pairing's End item. */
@@ -513,7 +582,7 @@ export const PAGE_FINAL: readonly PageShown[] = [
   'signature-bad',
 ];
 /** The states with Refuse. */
-const ASKING: readonly string[] = ['ask', 'local', 'local-all', ...CARD_OPEN];
+const ASKING: readonly string[] = ['ask', 'local', 'local-all', 'first-write', ...CARD_OPEN];
 /** The states with Cancel: a remote link that waits for its meeting point. */
 const CANCELLING: readonly PageShown[] = ['meeting-point-down'];
 
@@ -530,10 +599,11 @@ const sameAsk = (before: PairPrompt | undefined, now: PairPrompt): boolean =>
   before.askedForMs === now.askedForMs &&
   JSON.stringify(before.sites ?? []) === JSON.stringify(now.sites ?? []);
 
-/** What offers Allow in a prompt: a local agent's ask, a known agent's card, or a code's card once the relay took the
- * typed code; undefined while nothing does. */
+/** What offers Allow in a prompt: a local agent's ask, a known agent's card, the card before an agent's first change on
+ * a site (0.13.0), or a code's card once the relay took the typed code; undefined while nothing does. */
 function offerOf(prompt: PairPrompt, state: PageShown): string | undefined {
   if (state === 'local' || state === 'local-all' || state === 'known') return state;
+  if (state === 'first-write') return `${state}:${prompt.site ?? ''}`;
   return CODE_STATES.includes(state) && prompt.card?.matched === true ? `${state}:matched` : undefined;
 }
 
@@ -678,7 +748,9 @@ function cardAllow(
  * the state does not offer it, no site is ticked, or a new agent's name is refused. */
 export function onAllow(model: PageModel): PageStep {
   const { shown, prompt, choice } = model;
-  if (shown === 'local' || shown === 'local-all') return sending(model, { kind: 'pairAnswer', allow: true });
+  if (shown === 'local' || shown === 'local-all' || shown === 'first-write') {
+    return sending(model, { kind: 'pairAnswer', allow: true });
+  }
   if (shown === 'ask') {
     if (!namesSites(prompt)) return sending(model, { kind: 'pairAnswer', allow: true });
     const grant = choice === undefined ? undefined : narrow(askOf(prompt), choice);
@@ -1085,6 +1157,12 @@ export function pageView(model: PageModel, now = new Date()): PageView {
   const asking = (view: PageView): PageView => ({ ...view, allow: 'Allow', refuse: 'Refuse' });
   const armed = (view: PageView): PageView =>
     arming && model.armsAt !== undefined ? { ...view, allowOff: true, refuseOff: true, wakeAt: model.armsAt } : view;
+  // The card before an agent's first change on a site (0.13.0), and how it ended.
+  const site = prompt?.site;
+  if (site !== undefined) {
+    const written = firstWriteView(model.shown, agent, site, until, arming ? model.armsAt : undefined);
+    if (written !== undefined) return written;
+  }
   switch (model.shown) {
     case 'loading':
       return said('Checking this link…', '');
@@ -1114,6 +1192,12 @@ export function pageView(model: PageModel, now = new Date()): PageView {
     case 'signature-bad':
     case 'stopped':
       return cardPage(model, model.shown, now);
+    case 'first-write':
+      // a card with no site names none: it is drawn, and answered, as any first-write card
+      return (
+        firstWriteView('first-write', agent, 'this site', until, arming ? model.armsAt : undefined) ??
+        said('Checking this link…', '')
+      );
     case 'restarted':
       return local
         ? said(
@@ -1275,6 +1359,49 @@ function cardPage(model: PageModel, state: CardShown | 'code-wrong', now: Date):
     ...(card.code !== undefined && !card.code.matched ? { focus: 'code' as const } : {}),
     locked: false,
   };
+}
+
+/** The card before an agent's first change on a site (0.13.0), from a click on its notification, and how it ended:
+ * Allow turns on `ARM_MS` after the card shows (`armsAt` while it waits). Undefined for a state it does not draw. */
+function firstWriteView(
+  shown: PageShown,
+  agent: string,
+  site: string,
+  until: string,
+  armsAt: number | undefined,
+): PageView | undefined {
+  const card = (title: string, detail: string): PageView => ({ ...said(title, detail), tone: 'card' });
+  switch (shown) {
+    case 'first-write':
+      return {
+        ...card(
+          `${agent} wants to change things on ${site} (save, edit, delete).`,
+          `Allow lets it change things there until its access ends at ${until}. Refuse keeps it to looking. With no ` +
+            'answer in 5 minutes it stays as it is and asks again later.',
+        ),
+        lead: 'Until now it could only look.',
+        allow: 'Allow',
+        refuse: 'Refuse',
+        allowOff: armsAt !== undefined,
+        ...(armsAt === undefined ? {} : { wakeAt: armsAt }),
+      };
+    case 'allowed':
+      return card(
+        `${agent} can now change things on ${site}.`,
+        `Until its access ends at ${until}. You can close this tab.`,
+      );
+    case 'refused':
+      return card(`${agent} can still only look at ${site}.`, 'It was told. You can close this tab.');
+    case 'expired':
+      return card(
+        `No answer, so ${agent} can still only look at ${site}.`,
+        'It was told, and asks again the next time it tries to change something there. You can close this tab.',
+      );
+    case 'unknown':
+      return card(`${agent}'s access has ended.`, 'Nothing changed. You can close this tab.');
+    default:
+      return undefined;
+  }
 }
 
 /** The line under an ask that names no sites (an older agent's, while the relay still takes one). */

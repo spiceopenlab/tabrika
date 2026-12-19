@@ -148,7 +148,10 @@ export interface OsCheck {
  * agent that showed no key: the typed code, nothing saved), `name-clash` (an unsaved key, or no key, under a name that
  * looks like a saved agent's), `code-wrong` (a wrong code, with the tries left), and the ends `code-locked` (three wrong
  * codes) and `signature-bad` (a signature or the code's commitment did not check); `stopped` then also ends a link whose
- * agent never connected. The card replaces the number check: `connecting`, `check`, `mismatch` and the number go. */
+ * agent never connected. The card replaces the number check: `connecting`, `check`, `mismatch` and the number go.
+ * The extension adds `first-write` (0.13.0), with `site` set: its card before an agent's first change on a Write site,
+ * opened by a click on its notification, with no `link`; once answered it says `allowed`, `refused`, `expired` (no
+ * answer in 5 minutes) or `unknown` (the pairing ended), `site` still set. */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -175,7 +178,8 @@ export interface PairPrompt {
     | 'name-clash'
     | 'code-wrong'
     | 'code-locked'
-    | 'signature-bad';
+    | 'signature-bad'
+    | 'first-write';
   agent?: string;
   until?: string;
   browser?: string;
@@ -185,6 +189,7 @@ export interface PairPrompt {
   sites?: Site[];
   askedForMs?: number;
   card?: PairCard;
+  site?: string;
 }
 
 /** A live pairing of this browser profile, for its End item; `sites` (0.11.0): the sites it holds, none for a pairing
@@ -286,16 +291,23 @@ export type Event =
   | { event: 'forgetAgent'; fingerprint: string }
   /** This profile's rules hold pairing `id` on each of its open tabs (0.11.0), read back from the browser: sent at each
    * connection to the relay and when site access comes back. The relay runs none of the pairing's commands until it
-   * hears it after the browser connected, nor after `grantLost`. */
-  | { event: 'grantHeld'; id: string }
+   * hears it after the browser connected, nor after `grantLost`. `writeAllowed` (0.13.0): the pairing's Write sites
+   * whose first change the person allowed in this profile, sorted, so that an Allow whose own `firstWriteAnswer` was
+   * lost while the link was down still reaches the relay: it keeps each with the pairing and tells the agent's
+   * connections `Tabrika.firstWriteAllowed {site}` once per site and pairing. */
+  | { event: 'grantHeld'; id: string; writeAllowed?: string[] }
   /** The rules can no longer hold pairing `id` (0.11.0): the extension lost its site access, and closed its tabs. */
   | { event: 'grantLost'; id: string }
   /** A tab of pairing `pairing` started a change on its Write site `site` that the Read rules blocked, and the extension
    * asked the person with a notification (0.13.0): the first change on each Write site waits for one Allow. */
   | { event: 'firstWriteAsk'; pairing: string; site: string }
-  /** The person's answer to that ask, on its card (0.13.0): Allow lifts the Read rules on `site` for the rest of the
-   * pairing; Refuse keeps it Read. */
-  | { event: 'firstWriteAnswer'; pairing: string; site: string; allow: boolean }
+  /** How that ask ended (0.13.0), once the extension holds it: Allow, on its card, lifted the Read rules on `site` for
+   * the rest of the pairing; with `allow: false`, `reason` says whether the person refused (it stays Read for the
+   * pairing; `refused`, the default) or did not answer in 5 minutes (`no answer`: asked again at the next change, at
+   * most once in 10 minutes). The relay keeps an allowed site with the pairing and tells the agent's connections
+   * `Tabrika.firstWriteAllowed {site}` (once per site: `grantHeld` may have carried it first) or
+   * `Tabrika.firstWriteRefused {site, reason}`. One sent while the link was down goes with the next connection. */
+  | { event: 'firstWriteAnswer'; pairing: string; site: string; allow: boolean; reason?: 'refused' | 'no answer' }
   /** The person ticked or unticked "Ask Touch ID or Windows Hello at Allow" in the icon's menu (0.13.1): before the
    * relay turns the check off it asks the computer, while the computer can ask, then sends `pairings` with `osCheck`. */
   | { event: 'osCheck'; on: boolean };

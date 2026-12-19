@@ -1417,6 +1417,82 @@ describe('pairing by a link', () => {
     assert.equal((await call('/pairings', { headers: bearer(token) })).status, 403);
   });
 
+  it('tells a paired agent its first change on a Write site was allowed, and keeps it with the pairing (AT11)', async () => {
+    const link = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(link.token));
+    agents.push(mine);
+    const heard = (method: string) => mine.events.filter((event) => event.method === method);
+    const grantOf = async () =>
+      ((await call('/status?agent=my-agent', { headers: bearer(link.token) })).body as unknown as RelayStatus).grant;
+    assert.equal((await grantOf())?.writeAllowed, undefined, 'every Write site starts Read');
+    // dropped: another browser profile's word, a site that is not one of the pairing's, an unknown pairing
+    edge.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'example.com', allow: false });
+    brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'other.example.org', allow: true });
+    brave.send({ event: 'firstWriteAnswer', pairing: 'Z'.repeat(22), site: 'example.com', allow: true });
+    brave.send({ event: 'firstWriteAsk', pairing: link.id, site: 'example.com' });
+    brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'example.com', allow: true });
+    await until(() => heard('Tabrika.firstWriteAllowed')[0], 'the Allow told');
+    assert.deepEqual(
+      heard('Tabrika.firstWriteAllowed').map(({ params }) => params),
+      [{ site: 'example.com' }],
+    );
+    assert.deepEqual(heard('Tabrika.firstWriteRefused'), [], "another profile's word tells nothing");
+    assert.deepEqual((await grantOf())?.writeAllowed, ['example.com']);
+    const kept = JSON.parse(readFileSync(join(relay.config.home, 'pairings.json'), 'utf8')) as {
+      pairings: { id: string; writeAllowed?: string[] }[];
+    };
+    assert.deepEqual(kept.pairings.find(({ id }) => id === link.id)?.writeAllowed, ['example.com']);
+  });
+
+  it('tells a paired agent an Allow its browser lost while the link was down, once, from the next grantHeld (AT11)', async () => {
+    const link = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(link.token));
+    agents.push(mine);
+    const heard = (method: string) => mine.events.filter((event) => event.method === method);
+    // the browser's firstWriteAnswer never came; dropped: another profile's word, a site not one of its Write sites
+    edge.send({ event: 'grantHeld', id: link.id, writeAllowed: ['example.com'] });
+    brave.send({ event: 'grantHeld', id: link.id, writeAllowed: ['other.example.org'] });
+    brave.send({ event: 'grantHeld', id: link.id, writeAllowed: ['example.com'] });
+    await until(() => heard('Tabrika.firstWriteAllowed')[0], 'the Allow told');
+    // each later grantHeld says it again, and the answer may still come: neither tells it again
+    brave.send({ event: 'grantHeld', id: link.id, writeAllowed: ['example.com'] });
+    brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'example.com', allow: true });
+    brave.send({ event: 'grantHeld', id: link.id });
+    brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'example.com', allow: false });
+    await until(() => heard('Tabrika.firstWriteRefused')[0], 'the events before it handled');
+    assert.deepEqual(
+      heard('Tabrika.firstWriteAllowed').map(({ params }) => params),
+      [{ site: 'example.com' }],
+      'told once',
+    );
+    const status = (await call('/status?agent=my-agent', { headers: bearer(link.token) }))
+      .body as unknown as RelayStatus;
+    assert.deepEqual(status.grant?.writeAllowed, ['example.com']);
+    const kept = JSON.parse(readFileSync(join(relay.config.home, 'pairings.json'), 'utf8')) as {
+      pairings: { id: string; writeAllowed?: string[] }[];
+    };
+    assert.deepEqual(kept.pairings.find(({ id }) => id === link.id)?.writeAllowed, ['example.com']);
+  });
+
+  it('tells a paired agent a Refuse or no answer, and keeps nothing (AT11)', async () => {
+    const link = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(link.token));
+    agents.push(mine);
+    brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'example.com', allow: false, reason: 'no answer' });
+    brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'example.com', allow: false });
+    await until(() => mine.events.filter(({ method }) => method === 'Tabrika.firstWriteRefused')[1], 'both told');
+    assert.deepEqual(
+      mine.events.filter(({ method }) => method === 'Tabrika.firstWriteRefused').map(({ params }) => params),
+      [
+        { site: 'example.com', reason: 'no answer' },
+        { site: 'example.com', reason: 'refused' },
+      ],
+    );
+    const status = (await call('/status?agent=my-agent', { headers: bearer(link.token) }))
+      .body as unknown as RelayStatus;
+    assert.equal(status.grant?.writeAllowed, undefined);
+  });
+
   it('keeps one pairing per name, apart from the relay token, and at most 5 waiting', async () => {
     await agent('busy');
     assert.equal((await post('/pair', { agent: 'busy', sites: SITES })).status, 409);

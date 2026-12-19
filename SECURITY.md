@@ -122,9 +122,9 @@ Tabrika icon's menu or with `tabrika unpair`.
 (never as the agent to your browser, which needs the agent's own secret): the agent would then talk to them. Your page
 then never shows a code, so nothing of your browser is shared. The agent saves such a browser's key as not trusted, and
 uses a remote pairing only once you say you typed its code (`tabrika keys trust`, below). They can also end the pairing
-before it is answered, never serve or allow it. Send links in a private message. The meeting point sees when and from where each end connects and how many bytes pass; its page at the
-link's address shows for a moment before Tabrika's own replaces it, and a meeting point that served script there could
-read the link's code: it would still make two handshakes, and the code on your page would not be the one your agent prints.
+before it is answered, never serve or allow it. Send links in a private message. The meeting point sees when and from where each end connects and how many bytes pass. From 0.13.0 its page at the
+link's address never loads (see below), so its script cannot read the link's code; its server may still see the request
+for the link.
 
 **What a known key proves, and what it does not.** From 0.12.0 each agent and each browser profile holds a key of its
 own (ECDSA P-256), made on its own computer, with no account, organisation or server behind it. Before Allow, each end
@@ -172,6 +172,43 @@ extension can use its key, never read it (it is not extractable).
   lasts only until the extension reloads itself.
 - **Forget** ends the agent's pairings at once, closes their tabs and any card open for that key, and the relay checks
   again when it records an Allow, so a key forgotten while its card was open pairs nothing.
+
+**The first change on a Write site (0.13.0).** A Write site starts with the Read rules and is lifted only after you
+allow the agent's first change there: a blocked save, edit or delete raises a notification, whose click opens the ask in
+a new tab (never by itself, never in one of your own tabs). Allow lifts the Read rules on that site for the rest of the
+pairing; Refuse, or no answer in 5 minutes, keeps them, and the agent is told which. What it guards: a Write grant is not
+used until you have seen the first change the agent tries on that site, so a pairing you allowed for another reason does
+not write on a site you did not look at. What it cannot do:
+
+- _It watches requests the rules block._ A change a site makes on a GET is not blocked, so it is never seen and never
+  asks, as under Read above.
+- _It sees the first blocked change, not what follows._ After Allow the site is Write for the rest of the pairing, as
+  you kept it. Sends, posts and deletes still wait for a yes in the agent's own thread, which is the agent's rule, not
+  the browser's.
+- _It asks from the agent's own tabs only,_ for a change started by a page of one of the pairing's Write sites, and names
+  the site the change goes to: a save from `app.example.com` to `api.example.com`, both Write, asks about
+  `api.example.com`. A request a Read site's page or another site's page starts, or one from your tabs, asks nothing.
+- _It does not tell you what the change is:_ the notification names the agent and the site, not the form or the data.
+
+**The meeting point's page never loads (0.13.0).** The extension sends a tab that is about to open a link of your
+meeting point (`/pair/…`) to its own page before the meeting point's page comes, carrying the link in the address, so no
+script of the meeting point runs there. What stays: the meeting point's server may still see the request for the link
+(its address and when), as it does the agent's own connection. So the meeting point stays among what you trust for
+availability (it can refuse to pass bytes, or be slow), never for the code: it cannot read what passes, and its page can
+no longer run on your browser at the moment of the link. If the swap does not come in time (a tab opened before an
+update lands, or Chrome reports no fragment), the link is read after the page loads, as in 0.12.0. Between the consent
+page's load and its `history.replaceState`, the link's code sits in the page's address (`?fragment=`), so the browser's
+history may keep it, as it kept the meeting point's `#code` address before 0.13.0; a used or ended link's code opens
+nothing.
+
+**What the permissions read.** Tabrika asks for what it uses, and 0.13.0 adds two:
+
+- `notifications` shows the system notification of the first change on a Write site, and hears its click. It reads
+  nothing from your computer.
+- `webRequest` hears that a request failed, with its tab, its method, its address, the page that started it and the
+  error, only to see a blocked change from an agent's own tab. It sees no body, no headers and no cookie, and keeps
+  nothing of a request that is not from a paired agent's tab and blocked by the Read rules. It blocks and changes no
+  request itself; the blocking is the browser's rules.
 
 **A command-line agent reaches what you reach.** Through the `tabrika` command an agent may open local `file:` pages
 (the extension's "Allow access to file URLs") and upload any file you can read: an agent with a shell on your computer can

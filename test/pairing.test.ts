@@ -13,6 +13,7 @@ import {
   ACCESS_ITEM,
   ARM_MS,
   askText,
+  CONSENT_PAGE,
   cardAllowed,
   cardFor,
   changeText,
@@ -31,6 +32,7 @@ import {
   lengthMenu,
   localAgentsIn,
   localAllowed,
+  meetingPointSwap,
   menuItems,
   narrow,
   newInstallId,
@@ -50,6 +52,7 @@ import {
   remoteFragment,
   remoteLinkText,
   sinceText,
+  swappedLink,
   TOO_MANY,
   takesCode,
   typedCode,
@@ -1180,6 +1183,7 @@ describe("the page's hold on pairing.ts", () => {
       'code-wrong',
       'code-locked',
       'signature-bad',
+      'first-write',
     ] as const satisfies readonly Shown[];
     type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
     const listed: Same<(typeof shown)[number], Shown> = true;
@@ -1191,6 +1195,142 @@ describe("the page's hold on pairing.ts", () => {
       const view = pageView({ shown: state });
       assert.ok(typeof view.title === 'string' && typeof view.detail === 'string', `pairing.ts draws ${state}`);
     }
+  });
+});
+
+describe('the swap before a meeting point loads (AT14)', () => {
+  const host = 'tabrika.example.com';
+  const page = 'chrome-extension://abc/page/pair.html';
+  const top = { tabId: 7, frameId: 0, url: `https://${host}/pair/abc#code` };
+
+  it("gives a top-level navigation to the meeting point's /pair/ the consent page, carrying the link", () => {
+    const swap = meetingPointSwap(top, host, page);
+    assert.ok(swap);
+    assert.equal(swap.tabId, 7);
+    assert.equal(swap.address, `https://${host}/pair/abc`);
+    const [address, query] = swap.url.split('?');
+    assert.equal(address, page);
+    const params = Object.fromEntries(new URLSearchParams(query));
+    assert.deepEqual(params, { meetingPoint: host, path: '/pair/abc', fragment: 'code' });
+    assert.equal(swappedLink(swap.url, page), top.url, 'the consent page reads the link back');
+    assert.equal(meetingPointSwap(top, host)?.url.startsWith(`${CONSENT_PAGE}?`), true);
+  });
+
+  it('gives nothing for frame 1, the path /other, another host, or no meeting point saved', () => {
+    assert.equal(meetingPointSwap({ ...top, frameId: 1 }, host, page), undefined, 'frame 1');
+    assert.equal(meetingPointSwap({ ...top, url: `https://${host}/other#code` }, host, page), undefined, '/other');
+    assert.equal(meetingPointSwap({ ...top, url: 'https://other.example.com/pair/abc#code' }, host, page), undefined);
+    assert.equal(meetingPointSwap({ ...top, url: `https://evil.${host}/pair/abc#code` }, host, page), undefined);
+    assert.equal(meetingPointSwap(top, undefined, page), undefined, 'no meeting point saved');
+    assert.equal(meetingPointSwap(top, '', page), undefined);
+    for (const url of [
+      `http://${host}/pair/abc#code`,
+      `https://${host}:8443/pair/abc#code`,
+      `https://me@${host}/pair/abc#code`,
+      `https://${host}/pair/abc?x=1#code`,
+      `https://${host}/pair/abc`,
+      `https://${host}/pair/abc#`,
+      'not a url',
+    ]) {
+      assert.equal(meetingPointSwap({ ...top, url }, host, page), undefined, url);
+    }
+    assert.equal(meetingPointSwap({ ...top, documentLifecycle: 'prerender' }, host, page), undefined, 'a page ahead');
+    assert.ok(meetingPointSwap({ ...top, documentLifecycle: 'active' }, host, page));
+    assert.ok(meetingPointSwap({ ...top, url: `https://TABRIKA.example.com/pair/abc#code` }, host, page));
+  });
+
+  it('reads back only a link the swap carries, which the link check then checks as it checks a loaded one', () => {
+    const swap = meetingPointSwap(top, host, page);
+    assert.equal(swappedLink(page, page), undefined, 'the consent page alone');
+    assert.equal(swappedLink(`${page}#x`, page), undefined);
+    assert.equal(swappedLink(`${swap?.url}#x`, page), undefined, 'a fragment on top');
+    assert.equal(
+      swappedLink('https://evil.example.com/page/pair.html?meetingPoint=a&path=/pair/b&fragment=c', page),
+      undefined,
+    );
+    for (const query of [
+      'meetingPoint=a.example&path=/pair/b',
+      'meetingPoint=a.example&fragment=c',
+      'path=/pair/b&fragment=c',
+      'meetingPoint=a.example%2Fx&path=/pair/b&fragment=c',
+      'meetingPoint=a.example&path=/other&fragment=c',
+      'meetingPoint=a.example&path=/pair/b%3Fq&fragment=c',
+      'meetingPoint=a.example&path=/pair/b&fragment=c%23d',
+      'meetingPoint=a.example&path=/pair/b&fragment=',
+    ]) {
+      assert.equal(swappedLink(`${page}?${query}`, page), undefined, query);
+    }
+    const link = 'K'.repeat(22);
+    const code = 'c'.repeat(43);
+    const remote = remoteLinkText({ id: link, code, agent: 'my-agent', forMs: HOUR, sites: 'w:crm.example.com' }, host);
+    const carried = swappedLink(meetingPointSwap({ ...top, url: remote }, host, page)?.url ?? '', page);
+    assert.equal(carried, remote);
+    const check = { url: carried ?? '', port: 9340, agentTab: false, attached: false, meetingPoint: host };
+    assert.equal(pairingLinkIn(check)?.id, link);
+    assert.equal(pairingLinkIn({ ...check, agentTab: true }), undefined, "an agent's tab pairs nothing");
+  });
+});
+
+describe('the card before the first change on a site (AT11)', () => {
+  const NOW = new Date(2026, 11, 18, 9, 0);
+  const t0 = NOW.getTime();
+  const until = new Date(2026, 11, 18, 10, 45).toISOString();
+  const card = (state: PairPrompt['state'], more: Partial<PairPrompt> = {}): PagePrompt => ({
+    tabId: 12,
+    link: '',
+    state,
+    agent: 'my-agent',
+    until,
+    site: 'crm.example.com',
+    ...more,
+  });
+
+  it('asks with the J3 words, and turns Allow on 1.5 s after it shows', () => {
+    const model = pageState(card('first-write'), PAGE_START_MODEL, t0);
+    assert.equal(model.shown, 'first-write');
+    const early = pageView(model, NOW);
+    assert.equal(early.title, 'my-agent wants to change things on crm.example.com (save, edit, delete).');
+    assert.equal(early.lead, 'Until now it could only look.');
+    assert.equal(
+      early.detail,
+      'Allow lets it change things there until its access ends at 10:45. Refuse keeps it to looking. With no answer ' +
+        'in 5 minutes it stays as it is and asks again later.',
+    );
+    assert.equal(early.allow, 'Allow');
+    assert.equal(early.refuse, 'Refuse');
+    assert.equal(early.allowOff, true);
+    assert.equal(early.wakeAt, t0 + ARM_MS);
+    const later = pageView(model, new Date(t0 + ARM_MS));
+    assert.equal(later.allowOff, false);
+    assert.equal(pageState(card('first-write'), model, t0 + 500).armsAt, t0 + ARM_MS, 'read again, it keeps its wait');
+  });
+
+  it('sends Allow or Refuse once, and says how the ask ended', () => {
+    const model = pageState(card('first-write'), PAGE_START_MODEL, t0);
+    const allow = onAllow(model);
+    assert.deepEqual(allow.send, { kind: 'pairAnswer', allow: true });
+    assert.equal(onAllow(allow.model).send, undefined, 'a second click sends nothing');
+    assert.equal(pageView(allow.model, NOW).status, 'Sending your answer…');
+    assert.deepEqual(onRefuse(model).send, { kind: 'pairAnswer', allow: false });
+    const words = (state: PairPrompt['state']): [string, string] => {
+      const view = pageView(pageState(card(state), allow.model, t0 + 2_000), NOW);
+      assert.equal(view.allow, undefined, `${state} offers nothing`);
+      return [view.title, view.detail];
+    };
+    assert.deepEqual(words('allowed'), [
+      'my-agent can now change things on crm.example.com.',
+      'Until its access ends at 10:45. You can close this tab.',
+    ]);
+    assert.deepEqual(words('refused'), [
+      'my-agent can still only look at crm.example.com.',
+      'It was told. You can close this tab.',
+    ]);
+    assert.deepEqual(words('expired'), [
+      'No answer, so my-agent can still only look at crm.example.com.',
+      'It was told, and asks again the next time it tries to change something there. You can close this tab.',
+    ]);
+    assert.deepEqual(words('unknown'), ["my-agent's access has ended.", 'Nothing changed. You can close this tab.']);
+    assert.equal(pageState(card('first-write'), allow.model, t0 + 2_000).shown, 'sending', 'until the answer lands');
   });
 });
 

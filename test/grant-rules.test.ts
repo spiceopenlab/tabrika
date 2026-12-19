@@ -2,15 +2,23 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   ALL_TYPES,
+  ASK_AGAIN_MS,
+  ASK_MS,
   accessLostPlan,
   alarmPlan,
+  BLOCKED,
+  type BlockedRequest,
   blockIds,
   closePlan,
   connectPlan,
+  type FirstWriteStep,
   failedPlan,
+  firstWritePlan,
+  firstWriteText,
   type GrantStep,
   grantsAtStart,
   type HeldGrant,
+  heldEvent,
   heldGrantsIn,
   heldPlan,
   inSites,
@@ -30,6 +38,13 @@ import {
   type TabGrant,
   tabPlan,
   whenClosedPlan,
+  writeAskOpen,
+  writeAsksStartPlan,
+  writeCardAddress,
+  writeCardOf,
+  writeCardState,
+  writeNoticeId,
+  writeNoticeOf,
 } from '../extension/src/grant-rules.ts';
 
 const CRM = { host: 'crm.example.com', write: true };
@@ -50,6 +65,8 @@ const grant = (over: Partial<HeldGrant> = {}): HeldGrant => ({
   until: AT_1045,
   firstId: 1000,
   tabIds: [7, 9],
+  writeAllowed: [],
+  writeAsks: [],
   ...over,
 });
 
@@ -60,7 +77,8 @@ const byId = (rules: readonly Rule[], id: number): Rule => {
 };
 
 describe("the rules of a pairing's tabs (AT9)", () => {
-  const rules = rulesFor(grant(), { firstId: 1000, tabIds: [7, 9] });
+  // crm.example.com's first change allowed (0.13.0): it takes Write's rules
+  const rules = rulesFor(grant(), { firstId: 1000, tabIds: [7, 9], writeAllowed: ['crm.example.com'] });
   const sites = ['crm.example.com', 'mail.example.com'];
 
   it('builds 1000 to 1007 as the Scope lists them, then 1008, each on the open tabs alone', () => {
@@ -216,7 +234,7 @@ describe("the rules of a pairing's tabs (AT9)", () => {
   });
 
   it('has no 1003 to 1006 with no Read site, and no rule with no open tab', () => {
-    const writeOnly = rulesFor(grant({ sites: [CRM] }), { firstId: 1000, tabIds: [7] });
+    const writeOnly = rulesFor(grant({ sites: [CRM] }), { firstId: 1000, tabIds: [7], writeAllowed: [CRM.host] });
     assert.deepEqual(
       writeOnly.map(({ id }) => id),
       [1000, 1001, 1002, 1007, 1008],
@@ -365,8 +383,8 @@ describe('several pairings in one profile (AT13)', () => {
   const theirs = grant({ id: OTHER, agent: 'other-agent', sites: [NEWS], tabIds: [8], firstId: 1016 });
 
   it('gives each its own block of ids on its own tabs', () => {
-    const my = rulesFor(mine, { firstId: mine.firstId, tabIds: mine.tabIds });
-    const other = rulesFor(theirs, { firstId: theirs.firstId, tabIds: theirs.tabIds });
+    const my = rulesFor(mine, { firstId: mine.firstId, tabIds: mine.tabIds, writeAllowed: mine.writeAllowed });
+    const other = rulesFor(theirs, { firstId: theirs.firstId, tabIds: theirs.tabIds, writeAllowed: [] });
     assert.deepEqual(
       my.map(({ id }) => id),
       [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
@@ -541,7 +559,18 @@ describe('the pairings the extension keeps', () => {
     assert.deepEqual(pairingsPlan([held], list, NOW), [{ closeTabs: ID }, { dropIfClosed: ID }]);
     const fresh = pairingsPlan([], [{ id: ID, agent: 'my-agent', until: AT_1045, sites: [MAIL, CRM] }], NOW);
     assert.deepEqual(fresh, [
-      { hold: { id: ID, agent: 'my-agent', sites: [CRM, MAIL], until: AT_1045, firstId: 1000, tabIds: [] } },
+      {
+        hold: {
+          id: ID,
+          agent: 'my-agent',
+          sites: [CRM, MAIL],
+          until: AT_1045,
+          firstId: 1000,
+          tabIds: [],
+          writeAllowed: [],
+          writeAsks: [],
+        },
+      },
       { alarm: { id: ID, when: Date.parse(AT_1045) } },
     ]);
   });
@@ -670,5 +699,298 @@ describe("the agents' tabs after a reload or a restart (S2, S6)", () => {
     assert.equal(isScoped('old-agent', list, []), false);
     assert.equal(isScoped('late-agent', [], [{ agent: 'late-agent' }]), true);
     assert.equal(isScoped('claude-1', list, [{ agent: 'late-agent' }]), false);
+  });
+});
+
+describe('the first change on each Write site (AT11)', () => {
+  /** crm.example.com Write, its first change not allowed yet, on tab 7. */
+  const held = grant({ sites: [CRM, MAIL], tabIds: [7], firstId: 1000 });
+  const post: BlockedRequest = {
+    tabId: 7,
+    method: 'POST',
+    url: 'https://crm.example.com/x',
+    initiator: 'https://crm.example.com',
+    error: BLOCKED,
+  };
+  const TEXT = 'my-agent wants to change things on crm.example.com (save, edit, delete). Until now it could only look.';
+  /** The pairing as the plan's `hold` step keeps it. */
+  const heldBy = (steps: readonly FirstWriteStep[]): HeldGrant => {
+    const step = steps.find((each): each is { hold: HeldGrant } => 'hold' in each);
+    assert.ok(step, 'a hold step');
+    return step.hold;
+  };
+  const asked = heldBy(firstWritePlan(held, post, NOW));
+
+  it("starts a Write site with the Read rules: 1003, 1004 and the Read sites' socket rules list it", () => {
+    const rules = rulesFor(held, { firstId: 1000, tabIds: [7], writeAllowed: held.writeAllowed });
+    const both = ['crm.example.com', 'mail.example.com'];
+    assert.deepEqual(byId(rules, 1003).condition.requestDomains, both);
+    assert.deepEqual(byId(rules, 1004).condition.initiatorDomains, both);
+    assert.deepEqual(byId(rules, 1005).condition.requestDomains, both);
+    assert.deepEqual(byId(rules, 1006).condition.initiatorDomains, both);
+    assert.deepEqual(rulesFor(held, { firstId: 1000, tabIds: [7] }), rules, 'none allowed when none is given');
+    const writeOnly = rulesFor(grant({ sites: [CRM] }), { firstId: 1000, tabIds: [7] });
+    assert.deepEqual(
+      writeOnly.map(({ id }) => id),
+      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
+      "the pairing's block, as in 0.11.0",
+    );
+  });
+
+  it("asks once, with a notification naming the agent, when the Read rules block a change from the site's own page", () => {
+    const steps = firstWritePlan(held, post, NOW);
+    assert.deepEqual(steps, [
+      { hold: { ...held, writeAsks: [{ site: 'crm.example.com', at: NOW }] } },
+      { ask: { site: 'crm.example.com', text: TEXT } },
+    ]);
+    assert.equal(firstWriteText('my-agent', 'crm.example.com'), TEXT);
+    assert.equal(writeAskOpen(asked, 'crm.example.com'), true);
+    assert.deepEqual(firstWritePlan(asked, post, NOW + 1_000), [], 'a second blocked request while asked asks nothing');
+    assert.deepEqual(firstWritePlan(asked, { ...post, method: 'PUT', url: 'https://app.crm.example.com/y' }, NOW), []);
+    // a subdomain of the site, from a page of the site, asks for the site
+    const sub = firstWritePlan(held, { ...post, url: 'https://api.crm.example.com/z' }, NOW);
+    assert.deepEqual(sub.at(-1), { ask: { site: 'crm.example.com', text: TEXT } });
+  });
+
+  it('lifts the Read rules on the site for the rest of the pairing on Allow, tells the agent, and asks no more', () => {
+    const steps = firstWritePlan(asked, { site: 'crm.example.com', answer: 'allow' }, NOW + 60_000);
+    const allowed = heldBy(steps);
+    assert.deepEqual(allowed.writeAllowed, ['crm.example.com']);
+    assert.deepEqual(allowed.writeAsks, []);
+    assert.deepEqual(steps.slice(1), [
+      { setRules: { id: ID, tabIds: [7] } },
+      { notify: { event: 'Tabrika.firstWriteAllowed', site: 'crm.example.com' } },
+    ]);
+    const rules = rulesFor(allowed, { firstId: 1000, tabIds: [7], writeAllowed: allowed.writeAllowed });
+    for (const id of [1003, 1004, 1005, 1006]) {
+      const condition = byId(rules, id).condition;
+      const named = [...(condition.requestDomains ?? []), ...(condition.initiatorDomains ?? [])];
+      assert.deepEqual(named, ['mail.example.com'], `rule ${id} no longer lists crm.example.com`);
+    }
+    assert.ok(rulesHold(allowed, rules, [7]));
+    assert.equal(rulesHold(asked, rules, [7]), false, 'the rules read back follow writeAllowed');
+    assert.deepEqual(firstWritePlan(allowed, post, NOW + 120_000), [], 'a second blocked request asks nothing');
+    assert.deepEqual(firstWritePlan(allowed, { site: 'crm.example.com', answer: 'allow' }, NOW), []);
+  });
+
+  it('keeps the Read rules on Refuse, tells the agent, and never asks again in the pairing', () => {
+    const steps = firstWritePlan(asked, { site: 'crm.example.com', answer: 'refuse' }, NOW + 60_000);
+    const refused = heldBy(steps);
+    assert.deepEqual(refused.writeAllowed, []);
+    assert.ok(!steps.some((step) => 'setRules' in step), 'the rules stay');
+    assert.deepEqual(steps.at(-1), {
+      notify: { event: 'Tabrika.firstWriteRefused', site: 'crm.example.com', reason: 'refused' },
+    });
+    assert.deepEqual(firstWritePlan(refused, post, NOW + 60 * 60_000), []);
+    assert.deepEqual(firstWritePlan(refused, { site: 'crm.example.com', answer: 'allow' }, NOW + 70_000), []);
+  });
+
+  it('tells the agent after 5 minutes with no answer, and asks again at a blocked request 10 minutes later', () => {
+    assert.deepEqual(firstWritePlan(asked, { site: 'crm.example.com', answer: 'no answer' }, NOW + ASK_MS - 1), []);
+    const steps = firstWritePlan(asked, { site: 'crm.example.com', answer: 'no answer' }, NOW + ASK_MS);
+    const silent = heldBy(steps);
+    assert.deepEqual(steps.at(-1), {
+      notify: { event: 'Tabrika.firstWriteRefused', site: 'crm.example.com', reason: 'no answer' },
+    });
+    assert.equal(writeAskOpen(silent, 'crm.example.com'), false);
+    assert.deepEqual(firstWritePlan(silent, { site: 'crm.example.com', answer: 'allow' }, NOW + ASK_MS + 1), []);
+    assert.deepEqual(firstWritePlan(silent, post, NOW + ASK_MS + 60_000), [], 'at most once in 10 minutes');
+    const again = firstWritePlan(silent, post, NOW + ASK_MS + 10 * 60_000);
+    assert.deepEqual(again.at(-1), { ask: { site: 'crm.example.com', text: TEXT } });
+    assert.deepEqual(heldBy(again).writeAsks, [{ site: 'crm.example.com', at: NOW + ASK_MS + 10 * 60_000 }]);
+    assert.equal(ASK_AGAIN_MS, 10 * 60_000);
+  });
+
+  it('ends an ask whose wait was lost as no answer at the next blocked request, and asks again once 10 minutes passed', () => {
+    assert.deepEqual(firstWritePlan(asked, post, NOW + ASK_MS + 1_000), [
+      { hold: { ...asked, writeAsks: [{ site: 'crm.example.com', at: NOW, answer: 'no answer' }] } },
+      { notify: { event: 'Tabrika.firstWriteRefused', site: 'crm.example.com', reason: 'no answer' } },
+    ]);
+    assert.deepEqual(firstWritePlan(asked, post, NOW + ASK_AGAIN_MS), [
+      { hold: { ...asked, writeAsks: [{ site: 'crm.example.com', at: NOW + ASK_AGAIN_MS }] } },
+      { notify: { event: 'Tabrika.firstWriteRefused', site: 'crm.example.com', reason: 'no answer' } },
+      { ask: { site: 'crm.example.com', text: TEXT } },
+    ]);
+  });
+
+  it("asks nothing for a GET, a change a Read site's or another site's page started, a tab of the person's, or a Read site", () => {
+    for (const [request, why] of [
+      [{ ...post, method: 'GET' }, 'a GET'],
+      [{ ...post, method: 'head' }, 'a HEAD'],
+      [{ ...post, method: 'OPTIONS' }, 'an OPTIONS, which Read takes'],
+      [{ ...post, initiator: 'https://news.example.org' }, 'the page of a site outside the pairing'],
+      [{ ...post, initiator: 'https://mail.example.com' }, "a Read site's page, whose rules block it anyway"],
+      [{ ...post, initiator: 'https://app.mail.example.com' }, 'a page under a Read site'],
+      [{ ...post, initiator: undefined }, 'no page started it'],
+      [{ ...post, initiator: 'null' }, 'an opaque origin'],
+      [{ ...post, initiator: 'chrome-extension://abcdefghijklmnop' }, 'not an http or https page'],
+      [{ ...post, initiator: 'file:///Users/someone/page.html' }, 'a file page'],
+      [{ ...post, tabId: 3 }, "a tab of the person's"],
+      [{ ...post, tabId: -1 }, 'no tab'],
+      [{ ...post, error: 'net::ERR_CONNECTION_REFUSED' }, 'not blocked'],
+      [{ ...post, url: 'https://mail.example.com/send', initiator: 'https://mail.example.com' }, 'a Read site'],
+      [{ ...post, url: 'https://news.example.org/x' }, 'off the sites'],
+    ] as const) {
+      assert.deepEqual(firstWritePlan(held, request, NOW), [], why);
+    }
+    // a Write site under a Read site: the Read site's rules block it whatever is allowed, so no Allow is offered
+    const nested = grant({ sites: [{ host: 'app.mail.example.com', write: true }, MAIL], tabIds: [7] });
+    const under = { ...post, url: 'https://app.mail.example.com/x', initiator: 'https://app.mail.example.com' };
+    assert.deepEqual(firstWritePlan(nested, under, NOW), []);
+    // a pairing past its end
+    assert.deepEqual(firstWritePlan(grant({ until: AT_0800, tabIds: [7] }), post, NOW), []);
+  });
+
+  it('asks for the most specific Write site first, then for the one over it that still blocks', () => {
+    const outer = { host: 'example.com', write: true };
+    const both = grant({ sites: [CRM, outer], tabIds: [7] });
+    assert.deepEqual(firstWritePlan(both, post, NOW).at(-1), {
+      ask: { site: 'crm.example.com', text: TEXT },
+    });
+    const crmAllowed = { ...both, writeAllowed: ['crm.example.com'] };
+    assert.deepEqual(firstWritePlan(crmAllowed, post, NOW).at(-1), {
+      ask: { site: 'example.com', text: firstWriteText('my-agent', 'example.com') },
+    });
+  });
+
+  it("asks about a Write site written from another Write site's page of the pairing, naming the site written", () => {
+    const APP = { host: 'app.example.com', write: true };
+    const API = { host: 'api.example.com', write: true };
+    const two = grant({ sites: [API, APP], tabIds: [7] });
+    const save = { ...post, url: 'https://api.example.com/v1/items', initiator: 'https://app.example.com' };
+    const apiText = firstWriteText('my-agent', 'api.example.com');
+    const steps = firstWritePlan(two, save, NOW);
+    assert.deepEqual(steps, [
+      { hold: { ...two, writeAsks: [{ site: 'api.example.com', at: NOW }] } },
+      { ask: { site: 'api.example.com', text: apiText } },
+    ]);
+    // the page's own site allowed already: the same save asks about the API alone
+    assert.deepEqual(firstWritePlan({ ...two, writeAllowed: ['app.example.com'] }, save, NOW).at(-1), {
+      ask: { site: 'api.example.com', text: apiText },
+    });
+    // the API allowed: the page's own site, still Read (its rules block what its pages start), is asked about next
+    const apiAllowed = heldBy(firstWritePlan(heldBy(steps), { site: 'api.example.com', answer: 'allow' }, NOW + 1_000));
+    assert.deepEqual(firstWritePlan(apiAllowed, save, NOW + 2_000).at(-1), {
+      ask: { site: 'app.example.com', text: firstWriteText('my-agent', 'app.example.com') },
+    });
+    const both = { ...two, writeAllowed: ['api.example.com', 'app.example.com'] };
+    assert.deepEqual(firstWritePlan(both, save, NOW), [], 'nothing left to allow');
+    // a Read site of the pairing writing to a Write site, or a save to a site outside the pairing, asks nothing
+    const withRead = grant({ sites: [API, APP, MAIL], tabIds: [7] });
+    assert.deepEqual(firstWritePlan(withRead, { ...save, initiator: 'https://mail.example.com' }, NOW), []);
+    assert.deepEqual(firstWritePlan(two, { ...save, url: 'https://news.example.org/x' }, NOW), []);
+    assert.deepEqual(firstWritePlan(withRead, { ...save, url: 'https://mail.example.com/send' }, NOW), []);
+  });
+
+  it('says the Write sites allowed with each grantHeld, so an Allow lost while the link was down reaches the relay', () => {
+    const allowed = heldBy(firstWritePlan(asked, { site: 'crm.example.com', answer: 'allow' }, NOW + 60_000));
+    assert.deepEqual(heldEvent(allowed), { event: 'grantHeld', id: ID, writeAllowed: ['crm.example.com'] });
+    assert.deepEqual(heldEvent(held), { event: 'grantHeld', id: ID, writeAllowed: [] });
+    // a new connection has heard nothing: grantHeld goes again, with them, for each live pairing
+    const rules = rulesFor(allowed, { firstId: 1000, tabIds: [7], writeAllowed: allowed.writeAllowed });
+    const again = connectPlan([allowed], rules, { [ID]: [7] }, true, { now: NOW + 120_000, said: {} });
+    assert.deepEqual(again, [{ grantHeld: ID }]);
+    const minute = connectPlan([allowed], rules, { [ID]: [7] }, true, { now: NOW + 180_000, said: { [ID]: 'held' } });
+    assert.deepEqual(minute, [], 'the minute check says nothing the connection heard');
+  });
+
+  it('ends an open ask past its 5 minutes as no answer when the worker starts, else waits again for the time left', () => {
+    assert.deepEqual(writeAsksStartPlan(asked, NOW + 60_000), [
+      { wait: { site: 'crm.example.com', when: NOW + ASK_MS } },
+    ]);
+    const steps = writeAsksStartPlan(asked, NOW + ASK_MS);
+    assert.deepEqual(steps, [
+      { hold: { ...asked, writeAsks: [{ site: 'crm.example.com', at: NOW, answer: 'no answer' }] } },
+      { notify: { event: 'Tabrika.firstWriteRefused', site: 'crm.example.com', reason: 'no answer' } },
+    ]);
+    assert.equal(writeAskOpen(heldBy(steps), 'crm.example.com'), false);
+    // an ended ask, no ask, or a pairing past its end: nothing
+    assert.deepEqual(writeAsksStartPlan(heldBy(steps), NOW + ASK_MS + 1), []);
+    assert.deepEqual(writeAsksStartPlan(held, NOW), []);
+    assert.deepEqual(writeAsksStartPlan({ ...asked, until: AT_0800 }, NOW + ASK_MS), []);
+    // two open asks: the one past its 5 minutes ends, the other waits
+    const outer = { host: 'example.com', write: true };
+    const two = grant({
+      sites: [CRM, outer],
+      tabIds: [7],
+      writeAsks: [
+        { site: 'crm.example.com', at: NOW },
+        { site: 'example.com', at: NOW + 4 * 60_000 },
+      ],
+    });
+    assert.deepEqual(writeAsksStartPlan(two, NOW + ASK_MS), [
+      {
+        hold: {
+          ...two,
+          writeAsks: [
+            { site: 'crm.example.com', at: NOW, answer: 'no answer' },
+            { site: 'example.com', at: NOW + 4 * 60_000 },
+          ],
+        },
+      },
+      { notify: { event: 'Tabrika.firstWriteRefused', site: 'crm.example.com', reason: 'no answer' } },
+      { wait: { site: 'example.com', when: NOW + 9 * 60_000 } },
+    ]);
+  });
+
+  it('reads a card left open across a restart from its address: an open ask, or how it ended, never a lost link', () => {
+    const page = 'chrome-extension://abcdefghijklmnop/page/pair.html';
+    const address = writeCardAddress(page, ID, 'crm.example.com');
+    assert.deepEqual(writeCardOf(address, page), { id: ID, site: 'crm.example.com' });
+    for (const other of [
+      page,
+      `${page}?fragment=x`,
+      `${address}/more`,
+      `${page}#write/short/crm.example.com`,
+      undefined,
+    ]) {
+      assert.equal(writeCardOf(other, page), undefined, String(other));
+    }
+    assert.equal(
+      writeCardOf(writeCardAddress('chrome-extension://other/page/pair.html', ID, 'crm.example.com'), page),
+      undefined,
+    );
+    assert.equal(
+      writeCardState(asked, 'crm.example.com', NOW + 60_000),
+      'first-write',
+      'still open: it may be answered',
+    );
+    const ended = heldBy(writeAsksStartPlan(asked, NOW + ASK_MS));
+    assert.equal(writeCardState(ended, 'crm.example.com', NOW + ASK_MS), 'expired', 'ended at start as no answer');
+    const refused = heldBy(firstWritePlan(asked, { site: 'crm.example.com', answer: 'refuse' }, NOW + 1_000));
+    assert.equal(writeCardState(refused, 'crm.example.com', NOW + 2_000), 'refused');
+    const allowed = heldBy(firstWritePlan(asked, { site: 'crm.example.com', answer: 'allow' }, NOW + 1_000));
+    assert.equal(writeCardState(allowed, 'crm.example.com', NOW + 2_000), 'allowed');
+    assert.equal(writeCardState(undefined, 'crm.example.com', NOW), 'unknown', 'the pairing is gone');
+    assert.equal(writeCardState({ ...asked, until: AT_0800 }, 'crm.example.com', NOW), 'unknown', 'past its end');
+    assert.equal(writeCardState(asked, 'mail.example.com', NOW), 'unknown', 'not one of its Write sites');
+  });
+
+  it('names its notification and its wait by pairing and site, and keeps its state with the pairing', () => {
+    const noticeId = writeNoticeId(ID, 'crm.example.com');
+    assert.deepEqual(writeNoticeOf(noticeId), { id: ID, site: 'crm.example.com' });
+    for (const other of ['grant-end:x', `${noticeId} more`, 'tabrika-first-write:short crm.example.com', '']) {
+      assert.equal(writeNoticeOf(other), undefined, other);
+    }
+    assert.deepEqual(heldGrantsIn([asked]), [asked]);
+    const kept = heldGrantsIn([
+      {
+        ...asked,
+        writeAllowed: ['mail.example.com', 'crm.example.com', 7, 'crm.example.com'],
+        writeAsks: [
+          { site: 'crm.example.com', at: NOW, answer: 'refused' },
+          { site: 'crm.example.com', at: NOW },
+          { site: 'mail.example.com', at: NOW },
+          { site: 'crm.example.com', at: 'soon' },
+          null,
+        ],
+      },
+    ]);
+    assert.deepEqual(kept[0]?.writeAllowed, ['crm.example.com'], 'only Write sites, once');
+    assert.deepEqual(kept[0]?.writeAsks, [{ site: 'crm.example.com', at: NOW, answer: 'refused' }]);
+    const before = { ...grant() } as Partial<HeldGrant>;
+    delete before.writeAllowed;
+    delete before.writeAsks;
+    assert.deepEqual(heldGrantsIn([before])[0]?.writeAllowed, [], 'a pairing kept before 0.13.0 starts Read');
   });
 });

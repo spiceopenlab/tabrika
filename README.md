@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.12.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.13.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.12.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.13.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -180,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.12.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.13.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -339,6 +339,10 @@ What a pairing gives the agent:
 
 The link works once, for 10 minutes, and only in a tab of yours (never in an agent's).
 
+From 0.13.0 a pairing link of your meeting point opens Tabrika's own page before the meeting point's page loads: the
+tab's address is swapped before the page comes, so the meeting point's script never runs. Its server may still see the
+request for the link.
+
 #### Site limits
 
 From 0.11.0 a pairing names its sites, and the browser holds the agent to them.
@@ -366,7 +370,8 @@ use a tab:
   agent's that goes to another site shows Chrome's blocked page.
 - A Read site gets only GET, HEAD and OPTIONS requests from the agent's tabs, and no live socket: forms and saves are
   blocked. This is a rule on the browser's requests, not a promise that nothing changes on the site: a site that
-  changes something on a GET still does. A Write site also gets forms and saves.
+  changes something on a GET still does. A Write site also gets forms and saves, but not at first: see The first
+  change on a Write site, below.
 - The agent never sees a sign-in through the browser's debugging channel: it cannot read cookies or site data, the
   cookie and `Authorization` headers are taken out of the network events it hears, and it cannot read a response from
   a site that is not one of its sites. It cannot download, upload, paste from your clipboard or intercept requests.
@@ -377,6 +382,22 @@ use a tab:
 - Tabrika needs Chrome's **Site access: On all sites** (Chrome's extension settings, Tabrika). While it lacks it, the
   agent is answered `tabrika: the browser is not holding the pairing's sites yet` and the Tabrika icon's menu says what
   is missing.
+
+**The first change on a Write site.** From 0.13.0 a Write site starts at Read, so an agent cannot save, edit or delete
+there until you have seen its first try:
+
+- The first time the agent tries to change something on that site (a form, a save, a delete), the change is blocked and
+  your computer shows a notification: "my-agent wants to change things on crm.example.com (save, edit, delete). Until
+  now it could only look." Click it to open the ask in a new tab. Tabrika never opens it by itself, and never in one of
+  your own tabs.
+- **Allow** lets that site write for the rest of the pairing, and the agent is told, so it can do the change again (the
+  blocked try is not repeated for it).
+- **Refuse**, or **no answer in 5 minutes**, keeps the site at Read, and the agent is told which. After no answer, a
+  later try may ask you again, but never sooner than 10 minutes after the ask; after Refuse, the site stays at Read for
+  the rest of the pairing.
+- Each Write site asks for itself. A site kept as Read never asks. Sends, posts and deletes still wait for a yes in the
+  agent's own thread, which is the agent's rule, not the browser's.
+- It watches the requests the Read rules block, so a change a site makes on a GET is not caught (Read, above).
 
 **How it ends.** At the end of its time; when you click **End** in the Tabrika icon's menu (right click), which names
 each pairing with its sites, its end and the tabs it closes; with `tabrika unpair <name>`; or when a tab it opened

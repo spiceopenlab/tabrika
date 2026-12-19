@@ -57,6 +57,9 @@ export interface Pairing {
   /** Its sites (0.11.0), sorted by host: the ones the agent asked while it waits, the ones the person kept once allowed
    * (with `forMs` the length the person picked). None for a pairing that names no sites, as before 0.11.0. */
   sites?: Site[];
+  /** Its Write sites whose first change the person allowed in its browser (0.13.0), sorted: the browser keeps the Read
+   * rules on the others. The browser's rules hold it; this record is what the agent and the log are told. */
+  writeAllowed?: string[];
 }
 
 /** What the relay keeps of a remote pairing: the meeting point, the browser seat's secret now, and K once the agent
@@ -450,6 +453,19 @@ export class Pairings {
     return pairing?.state === 'allowed' ? pairing : undefined;
   }
 
+  /** The person allowed the first change on `site` of a live pairing in its browser (0.13.0): kept with it, here and on
+   * disk. Whether it was kept now: false, and nothing kept, unless `site` is one of the pairing's Write sites, and false
+   * for a site kept already, which stays. The relay tells the agent only when it is kept now, so once per site. */
+  allowWrite(id: string, site: string): boolean {
+    const pairing = this.live(id);
+    if (pairing?.sites?.some((each) => each.host === site && each.write) !== true) return false;
+    const allowed = pairing.writeAllowed ?? [];
+    if (allowed.includes(site)) return false;
+    pairing.writeAllowed = [...allowed, site].sort();
+    this.save();
+    return true;
+  }
+
   /** The proof for a live pairing, keyed by its token's hash; undefined when there is none. */
   proof(id: string, nonce: string): string | undefined {
     const pairing = this.live(id);
@@ -561,6 +577,15 @@ export class Pairings {
         const room = pairing.remote === undefined ? undefined : { ...pairing.remote };
         this.finish(pairing, 'ended', UNSCOPED, false);
         this.endedAtLoad.push({ pairing, ...(room === undefined ? {} : { room }) });
+      }
+      // The Write sites allowed (0.13.0) count only as Write sites of the pairing.
+      if (pairing.writeAllowed !== undefined) {
+        const writes = new Set((pairing.sites ?? []).filter(({ write }) => write).map(({ host }) => host));
+        const kept = Array.isArray(pairing.writeAllowed)
+          ? [...new Set(pairing.writeAllowed.filter((host) => typeof host === 'string' && writes.has(host)))].sort()
+          : [];
+        if (kept.length > 0) pairing.writeAllowed = kept;
+        else delete pairing.writeAllowed;
       }
       this.all.set(pairing.id, pairing);
     }

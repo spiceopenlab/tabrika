@@ -29,7 +29,8 @@ export type Shown =
   | 'name-clash'
   | 'code-wrong'
   | 'code-locked'
-  | 'signature-bad';
+  | 'signature-bad'
+  | 'first-write';
 
 /** What the background says for this tab (protocol.ts, `PairPrompt`); the page reads none of it itself, and a state it
  * does not draw (one an older relay sends) pairing.ts shows as a link that can't be used. */

@@ -3,15 +3,20 @@
 import { BUILD } from './build.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
 import {
+  ASK_MS,
   accessLostPlan,
   alarmPlan,
+  BLOCKED,
   blockIds,
   closePlan,
   connectPlan,
+  type FirstWriteStep,
   failedPlan,
+  firstWritePlan,
   type GrantStep,
   grantsAtStart,
   type HeldGrant,
+  heldEvent,
   heldPlan,
   isScoped,
   mayReload,
@@ -25,7 +30,15 @@ import {
   type TabEvent,
   type TabStep,
   tabPlan,
+  type WriteAnswer,
   whenClosedPlan,
+  writeAskOpen,
+  writeAsksStartPlan,
+  writeCardAddress,
+  writeCardOf,
+  writeCardState,
+  writeNoticeId,
+  writeNoticeOf,
 } from './grant-rules.js';
 import { AGENTS_KEY, indexedDbKeys, storedAgents } from './key-store.js';
 import {
@@ -60,12 +73,15 @@ import {
   type LocalAgents,
   localAgentsIn,
   localAllowed,
+  meetingPointSwap,
   menuItems,
+  type Navigation,
   newInstallId,
   type OpenedLink,
   offersDifferent,
   type PagePrompt,
   pairingLinkIn,
+  swappedLink,
   takesCode,
   typedCode,
   type Vouched,
@@ -177,9 +193,31 @@ async function profileName(): Promise<string> {
   }
 }
 
-/** Posts to the relay; a message sent while the port is down is lost (a Forget keeps what it owes: settleForgets). */
+/** Posts to the relay; a message sent while the port is down is lost (a Forget keeps what it owes: settleForgets; a
+ * first-write ask or answer waits for the next connection: sendWriteEvent). */
 function send(message: ExtensionMessage): void {
   port?.postMessage(message);
+}
+
+/** A first-write ask or answer (0.13.0). */
+type WriteEvent = Extract<ExtensionMessage, { event: 'firstWriteAsk' | 'firstWriteAnswer' }>;
+
+/** The first-write asks and answers the relay has not heard: sent while the link was down, or before this connection's
+ * first relay list (as the worker starts, before it connects), they go with that list, once, in order. An Allow also
+ * goes with each `grantHeld` (heldEvent), and the relay tells the agent once per site. Kept while this worker lives. */
+let owedWriteEvents: WriteEvent[] = [];
+
+/** Sends a first-write ask or answer to the relay, or keeps it for the next connection's first list. */
+function sendWriteEvent(message: WriteEvent): void {
+  if (port === undefined || !listedOnce) owedWriteEvents.push(message);
+  else send(message);
+}
+
+/** This connection's first relay list came: the first-write asks and answers it owes go now. */
+function sendOwedWriteEvents(): void {
+  const owed = owedWriteEvents;
+  owedWriteEvents = [];
+  for (const message of owed) send(message);
 }
 
 async function handle(request: Request): Promise<void> {
@@ -222,6 +260,7 @@ async function perform(request: Request): Promise<unknown> {
         console.warn('tabrika: the Forgets owed to the relay were not settled:', error),
       );
       listedOnce = true;
+      sendOwedWriteEvents();
       await showPairings(request.list);
       // Each connection starts with this list: the rules of the pairings it names are checked, then said held.
       holdPairings(request.list).catch(grantsFailed);
@@ -880,6 +919,9 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
     const id = name.slice(GRANT_ALARM.length);
     inGrantsTurn(() => applyGrantSteps(alarmPlan(id))).catch(grantsFailed);
   }
+  // a first-write ask's 5 minutes passed with no answer: the site stays Read, and the agent hears so
+  const asked = writeNoticeOf(name);
+  if (asked !== undefined) inGrantsTurn(() => answerWrite(asked.id, asked.site, 'no answer')).catch(grantsFailed);
 });
 
 // ---- pairing links ---------------------------------------------------------------------------------------------------
@@ -934,18 +976,60 @@ const ENDED_STATES: readonly PairPrompt['state'][] = [
   'signature-bad',
 ];
 
+/** The tabs the swap sent to the consent page (0.13.0), each with the meeting point's address its link stood for, until
+ * the consent page's address shows: the swap after the load skips that address, so a link opens once. */
+const swapped = new Map<number, string>();
+
+// A remote link of the person's meeting point about to load in a tab's own page goes to the consent page first, so the
+// meeting point's page never commits (pairing.ts, `meetingPointSwap`). The swap after the load (tabs.onUpdated) stays
+// for what this misses: should the update land after the page committed, or the event bring no fragment.
+chrome.webNavigation.onBeforeNavigate.addListener(
+  (details) =>
+    void swapToConsent(details).catch((error: unknown) => console.warn('tabrika: a link was not swapped:', error)),
+  { url: [{ schemes: ['https'], pathPrefix: '/pair/' }] },
+);
+
+/** Sends a tab about to load a remote link of the meeting point to the consent page, which carries the link; never a
+ * tab an agent owns, had or debugs, where the link stays as it is and pairs nothing. When the update fails, the link is
+ * read as the swap after the load reads it. */
+async function swapToConsent(details: Navigation): Promise<void> {
+  if (relayPort === undefined) return;
+  const swap = meetingPointSwap(details, meetingPoint, PAIR_PAGE);
+  if (swap === undefined) return;
+  swapped.set(swap.tabId, swap.address);
+  if (!(await mayAnswerIn(swap.tabId))) {
+    swapped.delete(swap.tabId);
+    return;
+  }
+  try {
+    await chrome.tabs.update(swap.tabId, { url: swap.url });
+  } catch (error) {
+    swapped.delete(swap.tabId);
+    console.warn('tabrika: a link was not swapped before it loaded:', error);
+    await pairLinkOpened(swap.tabId, details.url);
+  }
+}
+
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url === undefined) return;
-  if (change.url.split('#')[0] === PAIR_PAGE) return;
-  pairTabs.delete(tabId);
+  const address = change.url.split('#')[0];
+  if (address === PAIR_PAGE) return;
+  writeTabs.delete(tabId);
+  // the meeting point's page of a link the swap is sending to the consent page: it opens from there, once
+  if (swapped.get(tabId) === address) return;
+  const carried = swappedLink(change.url, PAIR_PAGE);
+  if (carried === undefined) pairTabs.delete(tabId);
+  else swapped.delete(tabId);
   localTabs.get(tabId)?.answer(false); // the person went elsewhere: no answer is an Allow
-  void pairLinkOpened(tabId, change.url).catch((error: unknown) =>
+  void pairLinkOpened(tabId, carried ?? change.url, carried !== undefined).catch((error: unknown) =>
     console.warn('tabrika: pairing link not read:', error),
   );
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   pairTabs.delete(tabId);
+  swapped.delete(tabId);
+  writeTabs.delete(tabId);
   localTabs.get(tabId)?.answer(false); // closing the tab gives nothing
 });
 
@@ -1006,8 +1090,11 @@ async function consentAllowedIn(tabId: number): Promise<boolean> {
   return tab !== undefined && mayShowConsent(tabId, tab.openerTabId, await markedTabs());
 }
 
-/** A tab went to an address: if it is a pairing link of the relay, in the person's own tab, the consent page takes it. */
-async function pairLinkOpened(tabId: number, url: string): Promise<void> {
+/** A tab went to an address: if it is a pairing link of the relay, in the person's own tab, the consent page takes it.
+ * `onConsentPage`: the swap sent the tab to the consent page already, and `url` is the link it carried (0.13.0): a link
+ * opened in that tab already is not opened again, and one that is not a link of this relay or meeting point says so
+ * there, with nothing to answer. */
+async function pairLinkOpened(tabId: number, url: string, onConsentPage = false): Promise<void> {
   if (relayPort === undefined || !/\/pair\//.test(url)) return;
   const link = pairingLinkIn({
     url,
@@ -1016,9 +1103,16 @@ async function pairLinkOpened(tabId: number, url: string): Promise<void> {
     agentTab: (await isAgentsOwn(tabId)) || !(await consentAllowedIn(tabId)),
     attached: await isDebugged(tabId),
   });
-  if (link === undefined) return;
+  if (link === undefined) {
+    if (!onConsentPage) return;
+    const prompt: PairPrompt = { tabId, link: '', state: 'unknown' };
+    pairTabs.set(tabId, { id: '', code: '', prompt });
+    await tellPage(prompt);
+    return;
+  }
+  if (onConsentPage && pairTabs.get(tabId)?.id === link.id) return;
   pairTabs.set(tabId, link);
-  await chrome.tabs.update(tabId, { url: PAIR_PAGE });
+  if (!onConsentPage) await chrome.tabs.update(tabId, { url: PAIR_PAGE });
   send({ event: 'pairOpened', tabId, ...link });
 }
 
@@ -1087,14 +1181,23 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
     typed?: unknown;
     name?: unknown;
   };
+  // a first-write card's address names its ask: the worker reads it again when it lost the tab (restoreWriteCard)
+  const writeCard = writeTabs.has(tabId) || writeCardOf(sender.url, PAIR_PAGE) !== undefined;
   if (kind === 'pairPrompt') {
-    reply(pairTabs.get(tabId)?.prompt ?? localTabs.get(tabId)?.prompt ?? null);
-    return false;
+    const shown = pairTabs.get(tabId)?.prompt ?? localTabs.get(tabId)?.prompt ?? writeTabs.get(tabId)?.prompt;
+    if (shown !== undefined || !writeCard) {
+      reply(shown ?? null);
+      return false;
+    }
+    void restoreWriteCard(tabId, sender.url).then(reply, () => reply(null));
+    return true;
   }
   if (kind === 'pairAnswer' && typeof allow === 'boolean') {
     const answered = localTabs.has(tabId)
       ? localAnswer(tabId, allow)
-      : pairAnswer(tabId, allow, { grant, typed, name });
+      : writeCard
+        ? restoreWriteCard(tabId, sender.url).then(() => writeAnswer(tabId, allow))
+        : pairAnswer(tabId, allow, { grant, typed, name });
     void answered.then(reply, () => reply(false));
     return true;
   }
@@ -1386,16 +1489,12 @@ async function forgetStep(step: Exclude<ForgetStep, { remove: string }>): Promis
   }
 }
 
-/** Tells the person something, as a system notification once the extension may show one; until then, in its log. */
+/** Tells the person something, as a system notification (the manifest's `notifications`, 0.13.0); one the browser does
+ * not show goes to the extension's log. */
 function notify(text: string): void {
-  const notifications = (chrome as { notifications?: typeof chrome.notifications }).notifications;
-  if (notifications === undefined) {
-    console.warn(`tabrika: ${text}`);
-    return;
-  }
-  notifications
+  chrome.notifications
     .create({ type: 'basic', iconUrl: chrome.runtime.getURL('icons/128.png'), title: 'Tabrika', message: text })
-    .catch((error: unknown) => console.warn('tabrika: a notification did not show:', error));
+    .catch((error: unknown) => console.warn(`tabrika: a notification did not show (${text}):`, error));
 }
 
 // ---- local agents: one click before a new name ---------------------------------------------------------------------
@@ -1617,15 +1716,19 @@ function liveGrants(): HeldGrant[] {
   return grants.filter(({ until }) => Date.parse(until) > now);
 }
 
-/** Tells the relay whether this browser holds a pairing's rules, and keeps what it heard on this connection. */
+/** Tells the relay whether this browser holds a pairing's rules, and keeps what it heard on this connection. A held
+ * pairing goes with its Write sites allowed so far (heldEvent): an Allow lost while the link was down reaches it so. */
 function tell(event: 'grantHeld' | 'grantLost', id: string): void {
-  send({ event, id });
+  const grant = event === 'grantHeld' ? grants.find((each) => each.id === id) : undefined;
+  send(grant === undefined ? { event, id } : heldEvent(grant));
   if (port !== undefined) said[id] = event === 'grantHeld' ? 'held' : 'lost';
 }
 
 /** When the worker starts, before it connects: the pairings held, their tab ids forgotten after a browser restart or
  * an extension reload (grantsAtStart), each live one's alarm set and the expired ones closed, then dropped
- * (startPlan); then the agents' tabs go under their pairings' rules again at once, without waiting for the relay. */
+ * (startPlan); each live one's open first-write asks end as no answer once their 5 minutes passed, else wait again,
+ * since an update clears the alarms (writeAsksStartPlan; the relay hears the ends once connected); then the agents'
+ * tabs go under their pairings' rules again at once, without waiting for the relay. */
 function startGrants(): Promise<void> {
   return inGrantsTurn(async () => {
     const stored: Record<string, unknown> = await chrome.storage.local.get(GRANTS_KEY).catch(() => ({}));
@@ -1637,6 +1740,8 @@ function startGrants(): Promise<void> {
       await chrome.storage.session.set({ [GRANTS_SESSION_KEY]: true }).catch(() => {});
     }
     await applyGrantSteps(startPlan(grants, Date.now()));
+    const now = Date.now();
+    for (const grant of [...grants]) await applyWriteSteps(grant.id, writeAsksStartPlan(grant, now));
     await readHostAccess();
     await restoreTabs();
   });
@@ -1694,11 +1799,12 @@ chrome.permissions.onRemoved.addListener(() => {
   }).catch(grantsFailed);
 });
 
-/** Sets a pairing's rules on these tabs, in one change that removes its block and adds it back; then keeps the tabs. */
+/** Sets a pairing's rules on these tabs, in one change that removes its block and adds it back, its Write sites not
+ * allowed yet with the Read rules; then keeps the tabs. */
 async function setGrantRules(grant: HeldGrant, tabIds: readonly number[]): Promise<void> {
   await chrome.declarativeNetRequest.updateSessionRules({
     removeRuleIds: blockIds(grant.firstId),
-    addRules: rulesFor(grant, { firstId: grant.firstId, tabIds }),
+    addRules: rulesFor(grant, { firstId: grant.firstId, tabIds, writeAllowed: grant.writeAllowed }),
   });
   grant.tabIds = [...tabIds];
   await saveGrants();
@@ -1761,6 +1867,7 @@ async function applyGrantStep(
     delete said[grant.id];
     await saveGrants();
     await chrome.alarms.clear(`${GRANT_ALARM}${grant.id}`);
+    await endWriteAsks(grant);
   } else if ('grantHeld' in step) {
     const grant = grants.find(({ id }) => id === step.grantHeld);
     if (grant === undefined) return;
@@ -1897,6 +2004,166 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) =>
   tabEvent({ kind: 'replaced', addedTabId, removedTabId }),
 );
+
+// ---- the first change on each Write site (0.13.0) ------------------------------------------------------------------
+// A Write site keeps the Read rules until the person allows its first change (grant-rules.ts, `firstWritePlan`): a
+// change an agent's tab starts there, from the site's own page, that those rules block raises a notification; its click
+// opens the card in a new tab, never by itself and never in one of the person's own tabs. The relay hears the ask and
+// its answer, and tells the agent. A request the browser does not report blocked asks nothing: the site stays Read.
+
+/** The tabs showing a first-write card: its pairing, its site, and what the page shows. */
+const writeTabs = new Map<number, { id: string; site: string; prompt: PairPrompt }>();
+
+chrome.webRequest.onErrorOccurred.addListener(
+  ({ tabId, method, url, initiator, error }) => {
+    // most failed requests are none of a pairing's: they cost nothing more than this
+    if (error !== BLOCKED || tabId < 0 || /^(get|head|options)$/i.test(method)) return;
+    inGrantsTurn(async () => {
+      const now = Date.now();
+      const grant = grants.find((each) => each.tabIds.includes(tabId) && Date.parse(each.until) > now);
+      if (grant === undefined) return;
+      await applyWriteSteps(grant.id, firstWritePlan(grant, { tabId, method, url, initiator, error }, now));
+    }).catch(grantsFailed);
+  },
+  { urls: ['<all_urls>'] },
+);
+
+chrome.notifications.onClicked.addListener((noticeId) => {
+  const asked = writeNoticeOf(noticeId);
+  if (asked === undefined) return;
+  void chrome.notifications.clear(noticeId).catch(() => false);
+  inGrantsTurn(() => openWriteCard(asked.id, asked.site)).catch(grantsFailed);
+});
+
+/** The first-write card of an open ask, in a new tab of its own in the last window the person used, from a click on its
+ * notification; the card already open comes to the front instead. Nothing once the ask ended. */
+async function openWriteCard(id: string, site: string): Promise<void> {
+  const grant = grants.find((each) => each.id === id);
+  if (grant === undefined || !writeAskOpen(grant, site) || !(Date.parse(grant.until) > Date.now())) return;
+  for (const [tabId, card] of writeTabs) {
+    if (card.id !== id || card.site !== site || card.prompt.state !== 'first-write') continue;
+    await chrome.tabs.update(tabId, { active: true });
+    return;
+  }
+  const focused = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
+  const where = focused?.id === undefined ? {} : { windowId: focused.id };
+  // its address names its ask, so that the card reads how it stands after a restart (restoreWriteCard)
+  const tab = await chrome.tabs.create({ url: writeCardAddress(PAIR_PAGE, id, site), active: true, ...where });
+  const tabId = idOf(tab);
+  // Chrome may put it in the agents' group, which hides it: it is the person's (as a local agent's ask)
+  await keepPersonsTab(await chrome.tabs.get(tabId).catch(() => tab)).catch(() => false);
+  const prompt: PairPrompt = { tabId, link: '', state: 'first-write', agent: grant.agent, until: grant.until, site };
+  writeTabs.set(tabId, { id, site, prompt });
+  await tellPage(prompt);
+}
+
+/** The person clicked Allow or Refuse on a first-write card (checked again: no agent owns, had or debugs its tab): the
+ * answer goes through the plan once, and the card says how the ask ended, also when it ended before the click. */
+async function writeAnswer(tabId: number, allow: boolean): Promise<boolean> {
+  const card = writeTabs.get(tabId);
+  if (card === undefined || card.prompt.state !== 'first-write' || !(await mayAnswerIn(tabId))) return false;
+  await inGrantsTurn(async () => {
+    if (await answerWrite(card.id, card.site, allow ? 'allow' : 'refuse')) return;
+    const grant = grants.find((each) => each.id === card.id);
+    await showWriteCards(card.id, card.site, writeCardState(grant, card.site, Date.now()));
+  });
+  return true;
+}
+
+/** A first-write card whose tab the worker no longer knows (the worker restarted, or the extension or the browser
+ * did), read again from the ask its address names (in the rules' turn, after the pairings were read at start): an open
+ * ask may still be answered there; else the card says how it ended, never a lost link. A card the worker knows stays. */
+function restoreWriteCard(tabId: number, url: string | undefined): Promise<PairPrompt | null> {
+  return inGrantsTurn(async () => {
+    const known = writeTabs.get(tabId);
+    if (known !== undefined) return known.prompt;
+    const named = writeCardOf(url, PAIR_PAGE);
+    if (named === undefined) return null;
+    const grant = grants.find((each) => each.id === named.id);
+    const prompt: PairPrompt = {
+      tabId,
+      link: '',
+      state: writeCardState(grant, named.site, Date.now()),
+      site: named.site,
+      ...(grant === undefined ? {} : { agent: grant.agent, until: grant.until }),
+    };
+    writeTabs.set(tabId, { id: named.id, site: named.site, prompt });
+    return prompt;
+  });
+}
+
+/** An answer to the ask about `site` in pairing `id`, or the end of its 5 minutes (in the rules' turn): whether it
+ * counted. */
+async function answerWrite(id: string, site: string, answer: WriteAnswer['answer']): Promise<boolean> {
+  const grant = grants.find((each) => each.id === id);
+  if (grant === undefined) return false;
+  const steps = firstWritePlan(grant, { site, answer }, Date.now());
+  await applyWriteSteps(id, steps);
+  return steps.length > 0;
+}
+
+/** Applies a first-write plan's steps in order (in the rules' turn); one that fails does not stop the next. */
+async function applyWriteSteps(id: string, steps: readonly FirstWriteStep[]): Promise<void> {
+  for (const step of steps) {
+    await applyWriteStep(id, step).catch((error: unknown) =>
+      console.warn('tabrika: a step of a first-write ask failed:', error),
+    );
+  }
+}
+
+async function applyWriteStep(id: string, step: FirstWriteStep): Promise<void> {
+  if ('hold' in step) {
+    grants = [...grants.filter((each) => each.id !== step.hold.id), step.hold];
+    await saveGrants();
+  } else if ('setRules' in step) {
+    const grant = grants.find((each) => each.id === step.setRules.id);
+    if (grant !== undefined) await setGrantRules(grant, step.setRules.tabIds);
+  } else if ('wait' in step) {
+    await chrome.alarms.create(writeNoticeId(id, step.wait.site), { when: step.wait.when });
+  } else if ('ask' in step) {
+    const noticeId = writeNoticeId(id, step.ask.site);
+    await chrome.alarms.create(noticeId, { when: Date.now() + ASK_MS });
+    sendWriteEvent({ event: 'firstWriteAsk', pairing: id, site: step.ask.site });
+    await chrome.notifications.create(noticeId, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/128.png'),
+      title: 'Tabrika',
+      message: step.ask.text,
+      requireInteraction: true,
+    });
+  } else {
+    const { site } = step.notify;
+    const allowed = step.notify.event === 'Tabrika.firstWriteAllowed';
+    const reason = step.notify.event === 'Tabrika.firstWriteRefused' ? step.notify.reason : undefined;
+    const noticeId = writeNoticeId(id, site);
+    await chrome.alarms.clear(noticeId).catch(() => false);
+    await chrome.notifications.clear(noticeId).catch(() => false);
+    const why = reason === undefined ? {} : { reason };
+    sendWriteEvent({ event: 'firstWriteAnswer', pairing: id, site, allow: allowed, ...why });
+    await showWriteCards(id, site, allowed ? 'allowed' : reason === 'refused' ? 'refused' : 'expired');
+  }
+}
+
+/** The first-write cards of the ask about `site` in pairing `id` (all of a pairing's with no site) say how it ended. */
+async function showWriteCards(id: string, site: string | undefined, state: PairPrompt['state']): Promise<void> {
+  for (const card of writeTabs.values()) {
+    if (card.id !== id || (site !== undefined && card.site !== site) || card.prompt.state !== 'first-write') continue;
+    card.prompt = { ...card.prompt, state };
+    await tellPage(card.prompt);
+  }
+}
+
+/** A pairing's record goes: its open asks end with it, their notifications and waits too, and its cards say its access
+ * ended. The agent's connections end with the pairing: it is told nothing more. */
+async function endWriteAsks(grant: HeldGrant): Promise<void> {
+  for (const ask of grant.writeAsks) {
+    if (ask.answer !== undefined) continue;
+    const noticeId = writeNoticeId(grant.id, ask.site);
+    await chrome.alarms.clear(noticeId).catch(() => false);
+    await chrome.notifications.clear(noticeId).catch(() => false);
+  }
+  await showWriteCards(grant.id, undefined, 'unknown');
+}
 
 // ---- start --------------------------------------------------------------------------------------------------------
 

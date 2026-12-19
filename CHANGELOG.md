@@ -5,6 +5,22 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.13.0 (2026-12-20)
+
+- **A Write site starts at Read until you allow the agent's first change there.** The first time an agent tries to
+  save, edit or delete on a Write site of its pairing, your computer shows a notification ("my-agent wants to change
+  things on crm.example.com (save, edit, delete). Until now it could only look."). Click it to open the ask in a new
+  tab; Tabrika never opens it by itself and never in one of your own tabs. **Allow** lets that site write for the rest
+  of the pairing; **Refuse**, or no answer in 5 minutes, keeps it at Read. Each Write site asks for itself.
+- **The agent is told.** It hears `Tabrika.firstWriteAllowed {site}` and redoes the change (the blocked try is not
+  repeated for it), or `Tabrika.firstWriteRefused {site, reason}` with `refused` or `no answer`. After no answer it may
+  ask again, but never sooner than 10 minutes after the ask. The skill says what to do on each.
+- **A pairing link no longer loads the meeting point's page.** A link of your meeting point opens Tabrika's own page
+  before the meeting point's page loads, so none of its script runs. Its server may still see the request for the link.
+- **Two new permissions.** `notifications` (the first-change notification and its click) and `webRequest` (to see that
+  an agent's change was blocked: its tab, method, address and error, never a body, a header or a cookie).
+  SECURITY.md says what each reads.
+
 ## 0.12.0 (2026-12-20)
 
 - **Breaking: the number check is gone.** A remote pairing no longer asks you to compare a number. At an agent's first

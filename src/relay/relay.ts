@@ -101,8 +101,9 @@ export interface RelayStatus {
   /** Asked for one agent: the browser it would work in now, or null while that browser is not connected (it may be
    * reconnecting after a restart: the agent waits for it). */
   agent?: { browser: string | null; since?: string; several?: string[]; notices?: string[] };
-  /** Asked by a paired agent whose pairing names its sites (0.11.0): the sites the person kept, and until when. */
-  grant?: { sites: Site[]; until: string };
+  /** Asked by a paired agent whose pairing names its sites (0.11.0): the sites the person kept, and until when; and the
+   * Write sites whose first change the person allowed (0.13.0): the others take reads only until the person allows. */
+  grant?: { sites: Site[]; until: string; writeAllowed?: string[] };
 }
 
 /** A request from one of this user's programs. `proof` and the pairing routes need no token; `pairState` and
@@ -421,12 +422,19 @@ export class Relay {
         ? []
         : [{ name: browser.name, version: browser.version, since: browser.since, build: browser.build }];
     const status: RelayStatus = { relay: VERSION, started: this.started, browsers, agents: this.wss.clients.size };
+    const writeAllowed = pairing.writeAllowed ?? [];
     return {
       ...status,
       agent: browser === undefined ? { browser: null } : { browser: browser.name, since: browser.since },
       ...(pairing.sites === undefined || pairing.until === undefined
         ? {}
-        : { grant: { sites: pairing.sites, until: pairing.until } }),
+        : {
+            grant: {
+              sites: pairing.sites,
+              until: pairing.until,
+              ...(writeAllowed.length === 0 ? {} : { writeAllowed: [...writeAllowed] }),
+            },
+          }),
     };
   }
 
@@ -573,11 +581,14 @@ export class Relay {
     }
     const browser = new Browser(link, this.memory, this.pacer, this.options.ownCommandMs);
     browser.onPairing = (event) => this.pairingEvent(browser, event);
-    // The key proof's events (0.12.0) come to the relay before the browser's own handling, which knows none of them.
+    // The key proof's events (0.12.0) and the first-write asks' (0.13.0) come to the relay before the browser's own
+    // handling, which knows none of them.
     const passOn = link.onEvent;
     link.onEvent = (event) => {
       if (event.event === 'pairCode' || event.event === 'pairDifferent' || event.event === 'forgetAgent')
         this.keyEvent(browser, event);
+      else if (event.event === 'firstWriteAsk' || event.event === 'firstWriteAnswer')
+        this.firstWriteEvent(browser, event);
       else passOn(event);
     };
     browser.onForgetLocal = (agent) => this.forgotLocal(browser, agent);
@@ -1014,6 +1025,13 @@ export class Relay {
       if (event.event === 'grantHeld') held?.add(pairing.id);
       else held?.delete(pairing.id);
       log(`${pairing.agent}: ${browser.name} ${event.event === 'grantHeld' ? 'holds' : 'no longer holds'} its sites`);
+      // the Write sites allowed in that profile (0.13.0): an Allow whose own answer was lost while the link was down
+      const allowed = event.event === 'grantHeld' ? event.writeAllowed : undefined;
+      if (Array.isArray(allowed)) {
+        for (const { host, write } of pairing.sites ?? []) {
+          if (write && allowed.includes(host)) this.keepWriteAllowed(browser, pairing, host);
+        }
+      }
       return;
     }
     // The number check of an extension older than 0.12.0: it is gone, and no remote link of such an extension pairs.
@@ -1530,6 +1548,49 @@ export class Relay {
       log(`${pairing.agent}: three wrong codes; the remote link ends`);
       void this.endPairing(pairing, CODE_LOCKED);
     } else if (result !== undefined) this.showCard(pairing);
+  }
+
+  /** A first-write ask of a pairing's Write site from the browser profile that holds the pairing (0.13.0), or how it
+   * ended: an Allow is kept with the pairing (pairings.json), and the pairing's connections hear
+   * `Tabrika.firstWriteAllowed {site}` once per site (`keepWriteAllowed`), or
+   * `Tabrika.firstWriteRefused {site, reason}` after a Refuse (`refused`) or 5 minutes with no answer (`no answer`). The
+   * browser's rules hold the site Read or lift it, whatever the relay hears: an event of another profile, of a pairing
+   * that is not live, or of a site that is not one of its Write sites, is dropped. */
+  private firstWriteEvent(
+    browser: Browser,
+    event: Extract<Event, { event: 'firstWriteAsk' | 'firstWriteAnswer' }>,
+  ): void {
+    const { pairing: id, site } = event;
+    if (browser.install === '' || typeof id !== 'string' || typeof site !== 'string') return;
+    const pairing = this.pairings.live(id);
+    if (pairing === undefined || pairing.install !== browser.install) return;
+    if (pairing.sites?.some((each) => each.host === site && each.write) !== true) return;
+    if (event.event === 'firstWriteAsk') {
+      log(`${pairing.agent}: ${browser.name} asks the person before its first change on ${site}`);
+      return;
+    }
+    if (typeof event.allow !== 'boolean') return;
+    if (event.allow) {
+      this.keepWriteAllowed(browser, pairing, site);
+      return;
+    }
+    const reason = event.reason === 'no answer' ? 'no answer' : 'refused';
+    log(`${pairing.agent}: its first change on ${site} was not allowed in ${browser.name} (${reason})`);
+    this.tellPaired(pairing, 'Tabrika.firstWriteRefused', { site, reason });
+  }
+
+  /** The person allowed the first change on a Write site of a live pairing of this browser profile (0.13.0), as its
+   * `firstWriteAnswer` or a `grantHeld` says: kept with the pairing, and its connections hear
+   * `Tabrika.firstWriteAllowed {site}` only when it is kept now, so once per site and pairing, whichever came first. */
+  private keepWriteAllowed(browser: Browser, pairing: Pairing, site: string): void {
+    if (!this.pairings.allowWrite(pairing.id, site)) return;
+    log(`${pairing.agent}: the person allowed its first change on ${site} in ${browser.name}`);
+    this.tellPaired(pairing, 'Tabrika.firstWriteAllowed', { site });
+  }
+
+  /** Sends an event of Tabrika's own to each connection of a live pairing, as the agent's CDP client hears events. */
+  private tellPaired(pairing: Pairing, method: string, params: Record<string, unknown>): void {
+    for (const agent of this.pairedAgents.get(pairing.id) ?? []) agent.send({ method, params });
   }
 
   /** The person forgot a known agent in a browser: that key's live pairings there end now, and a card still open for it
