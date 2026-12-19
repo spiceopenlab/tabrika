@@ -1,84 +1,57 @@
 // The consent page of a pairing link, and of a program on this computer that asks to use the browser under a new name.
 // It takes nothing from its own address: what it shows comes from the extension's background for this tab, which holds
-// the link's code, and what it sends back is only the person's click.
+// the link's code, and what it sends back is only the person's click, with the sites and length the person kept. Its
+// states, words and choices are the extension's own pure functions (src/pairing.ts, built beside this file as
+// pairing.js and tested in Node); this file draws them and passes the person's clicks on.
 
-import { keepsSending } from './pairing.js';
+import type { Change, Logic, Model, Prompt, Shown, Step, View } from './logic.d.ts';
 
-type State =
-  | 'ask'
-  | 'allowed'
-  | 'refused'
-  | 'used'
-  | 'expired'
-  | 'unknown'
-  | 'connecting'
-  | 'check'
-  | 'mismatch'
-  | 'meeting-point-down'
-  | 'stopped'
-  | 'restarted'
-  | 'local'
-  | 'local-all';
-type Shown = State | 'loading' | 'sending' | 'relay-down';
-
-interface Prompt {
-  tabId: number;
-  link: string;
-  state: State;
-  agent?: string;
-  until?: string;
-  browser?: string;
-  /** The meeting point of a remote link (an agent on another computer). */
-  host?: string;
-  /** The number to compare with the agent's, in `check`. */
-  check?: string;
-  /** Why a remote link cannot be used, in `unknown`. */
-  why?: string;
-  /** A program on this computer asks (`local`, `local-all`), not a link. */
-  local?: boolean;
-  /** What Allow gives, in `ask`: the extension writes it. */
-  grant?: string;
-}
+const logic = (await import(new URL('./pairing.js', import.meta.url).href)) as Logic;
 
 /** How long the page waits for the relay before it says it does not answer (nothing is paired then). */
 const RELAY_WAIT_MS = 5000;
 const READ_EVERY_MS = 1000;
 /** How long the number, or a local agent's ask, shows before its buttons answer. */
 const ARM_MS = 1500;
-const FINAL: readonly Shown[] = [
-  'allowed',
-  'refused',
-  'used',
-  'expired',
-  'unknown',
-  'mismatch',
-  'stopped',
-  'restarted',
-];
-/** The states with the two buttons: Allow or Refuse, then for a remote link Same number or Different. */
-const ASKING: readonly Shown[] = ['ask', 'check', 'local', 'local-all'];
-/** The states with Cancel: a remote link allowed, waiting for its agent or for the number check. */
-const CANCELLING: readonly Shown[] = ['connecting', 'check', 'meeting-point-down'];
 /** The states whose buttons answer only `ARM_MS` after they show: the number takes the place of Allow, and a second
  * click meant for Allow must not land on Same number; a local agent's ask opens when a program chooses, and a click
  * meant for something else must not land on Allow. */
 const ARMING: readonly Shown[] = ['check', 'local', 'local-all'];
 
 const title = byId('title');
-const grant = byId('grant');
+const lead = byId('lead');
 const why = byId('why');
-const detail = byId('detail');
 const number = byId('number');
+const choice = byId('choice') as HTMLFieldSetElement;
+const sites = byId('sites');
+const length = byId('length') as HTMLSelectElement;
+const summary = byId('summary');
+const detail = byId('detail');
+const hint = byId('hint');
+const status = byId('status');
 const buttons = byId('buttons');
 const allow = byId('allow') as HTMLButtonElement;
 const refuse = byId('refuse') as HTMLButtonElement;
 const cancel = byId('cancel') as HTMLButtonElement;
 
-let current: Prompt | undefined;
-let shown: Shown = 'loading';
+let model: Model = logic.PAGE_START;
+let drawn: Shown = 'loading';
 let waitingSince = Date.now();
-/** The state the page showed when the person's click was sent: while it says `sending`, only that state is ignored. */
-let sentFrom: State | undefined;
+/** Until when the buttons of a state in `ARMING` stay off. */
+let armedAt = 0;
+/** A site's row: its item, its box, its access menu (a site asked Write) and its words. */
+interface Row {
+  item: HTMLLIElement;
+  box: HTMLInputElement;
+  access?: HTMLSelectElement;
+  words: HTMLElement;
+}
+
+/** The ask whose rows are drawn, and each row's parts by host. */
+let drawnAsk = '';
+const rows = new Map<string, Row>();
+let reading = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
 function byId(id: string): HTMLElement {
   const found = document.getElementById(id);
@@ -86,193 +59,174 @@ function byId(id: string): HTMLElement {
   return found;
 }
 
-/** "18:30" today, "Fri 18:30" on another day, in this computer's clock. */
-function whenText(iso: string | undefined): string {
-  if (iso === undefined) return 'its end';
-  const when = new Date(iso);
-  if (Number.isNaN(when.getTime())) return iso;
-  const time = when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  return when.toDateString() === new Date().toDateString()
-    ? time
-    : `${when.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+/** Sets a part's text; untouched when it says the same, so nothing is announced again. */
+function say(element: HTMLElement, text: string): void {
+  if (element.textContent !== text) element.textContent = text;
 }
 
-/** The browser and its profile, as the window shows them: a profile with no account is said so. */
-function profileText(browser: string | undefined): string {
-  if (browser === undefined) return 'this browser';
-  return browser.replace(/\(profile [0-9a-f]{4}\)$/, '(a profile with no account)');
+/** Sets a part's text, and shows the part only when there is one. */
+function put(element: HTMLElement, text: string | undefined): void {
+  element.hidden = text === undefined || text === '';
+  say(element, text ?? '');
 }
 
-function show(next: Shown): void {
-  const previous = shown;
-  shown = next;
-  const agent = current?.agent ?? 'The agent';
-  const browser = profileText(current?.browser);
-  const until = whenText(current?.until);
-  const host = current?.host;
-  const local = current?.local === true;
-  const texts: Record<Shown, [string, string]> = {
-    loading: ['Checking this link…', ''],
-    ask: [
-      `Let ${agent} use ${browser}?`,
-      host === undefined
-        ? 'Nothing happens until you click Allow. Refuse, or closing this tab, gives it nothing.'
-        : `${agent} works from another computer, through ${host}. After Allow you compare a number with the one ` +
-          `${agent} shows, and nothing is shared until they match. Refuse, or closing this tab, gives it nothing.`,
-    ],
-    connecting: [
-      `Waiting for ${agent}`,
-      `It connects from its computer through ${host ?? 'the meeting point'}. Keep this tab open: next you compare a ` +
-        'number with the one it shows. Nothing is shared yet. Cancel ends it.',
-    ],
-    check: [
-      `Does ${agent} show this number?`,
-      `Ask ${agent} for its number, where you got the link, and compare every digit. Click Same number only if they ` +
-        'all match. Nothing is shared until you do.',
-    ],
-    mismatch: [
-      'Not paired',
-      'The numbers differed, so something may sit between you and the agent. Nothing was shared.',
-    ],
-    'meeting-point-down': [
-      'The meeting point does not answer',
-      `Tabrika cannot reach ${host ?? 'the meeting point'} and keeps trying. Nothing is shared. If it lasts, ask ` +
-        'the agent for a new link later.',
-    ],
-    stopped: [
-      `${agent} stopped. Nothing was shared.`,
-      'It stopped connecting before the number check. You can close this tab.',
-    ],
-    restarted: local
-      ? ['Tabrika restarted', `${agent} got nothing. It asks again when it next connects; you can close this tab.`]
-      : [
-          'Tabrika restarted. Ask the agent for a new link.',
-          'This page lost its link when Tabrika restarted. Nothing more happens here; you can close this tab.',
-        ],
-    local: [
-      `A program on this computer wants to use your browser as ${agent}`,
-      'Allow only if you started it yourself. Refuse, or closing this tab, gives it nothing; with no answer in 2 ' +
-        'minutes it gets nothing either.',
-    ],
-    'local-all': [
-      `A program on this computer wants to use your browser as ${agent}, and to see all your tabs, not only its own`,
-      'Allow only if you started it yourself and it needs your own tabs. Refuse, or closing this tab, gives it ' +
-        'nothing; with no answer in 2 minutes it gets nothing either.',
-    ],
-    sending: ['Sending your answer…', ''],
-    allowed: local
-      ? [
-          `${agent} can now use ${browser}`,
-          `It asks nothing again. To have it ask again, click the Tabrika icon with the right button and choose ` +
-            `Forget ${agent}. You can close this tab.`,
-        ]
-      : [
-          `${agent} can now use ${browser}`,
-          `Until ${until}. To end it sooner, click the Tabrika icon with the right button and choose End. You can close this tab.`,
-        ],
-    refused: ['Refused', `${agent} got no access. You can close this tab.`],
-    used: [
-      'This link was already answered',
-      'A link works once. If you did not answer it, end the access from the Tabrika icon’s menu, or run tabrika pairings in a terminal.',
-    ],
-    expired: local
-      ? ['Not allowed', `Nobody answered in 2 minutes, so ${agent} got nothing. It asks again when it next connects.`]
-      : ['This link expired', 'Ask the agent for a new one. Nothing was paired.'],
-    unknown:
-      current?.why === undefined
-        ? ['Tabrika does not know this link', 'It may be for another computer, or mistyped. Nothing was paired.']
-        : ["This link can't be used", 'Nothing was paired.'],
-    'relay-down': [
-      'Tabrika does not answer',
-      'Nothing was paired. Check that Tabrika runs (tabrika status in a terminal), then open the link again.',
-    ],
-  };
-  const [heading, more] = texts[next];
-  title.textContent = heading;
-  detail.textContent = more;
-  const asking = ASKING.includes(next);
-  const cancelling = CANCELLING.includes(next);
-  grant.hidden = next !== 'ask';
-  why.hidden = !(next === 'unknown' && current?.why !== undefined);
-  why.textContent = why.hidden ? '' : (current?.why ?? '');
-  buttons.hidden = !asking && !cancelling;
-  allow.hidden = refuse.hidden = !asking;
-  cancel.hidden = !cancelling;
-  allow.disabled = refuse.disabled = !asking;
-  cancel.disabled = !cancelling;
-  if (ARMING.includes(next) && previous !== next) {
-    allow.disabled = refuse.disabled = cancel.disabled = true;
-    setTimeout(() => {
-      if (shown !== next) return;
-      allow.disabled = refuse.disabled = false;
-      cancel.disabled = !cancelling;
-    }, ARM_MS);
+function render(): void {
+  const view = logic.pageView(model);
+  const previous = drawn;
+  drawn = model.shown;
+  if (ARMING.includes(model.shown) && previous !== model.shown) {
+    armedAt = Date.now() + ARM_MS;
+    setTimeout(render, ARM_MS + 50);
   }
-  allow.textContent = next === 'check' ? 'Same number' : 'Allow';
-  refuse.textContent = next === 'check' ? 'Different' : 'Refuse';
-  number.hidden = next !== 'check';
-  number.textContent = next === 'check' ? (current?.check ?? '') : '';
-  if (next === 'ask') grant.textContent = current?.grant ?? '';
-  document.title = `Tabrika: ${heading}`;
+  const arming = ARMING.includes(model.shown) && Date.now() < armedAt;
+  say(title, view.title);
+  put(lead, view.lead);
+  put(why, view.why);
+  put(number, view.number);
+  drawChoice(view);
+  put(detail, view.detail);
+  put(hint, view.hint);
+  put(status, view.status);
+  say(allow, view.allow ?? 'Allow');
+  say(refuse, view.refuse ?? 'Refuse');
+  allow.hidden = view.allow === undefined;
+  refuse.hidden = view.refuse === undefined;
+  cancel.hidden = view.cancel !== true;
+  buttons.hidden = allow.hidden && refuse.hidden && cancel.hidden;
+  allow.disabled = view.locked || view.allowOff || arming;
+  refuse.disabled = cancel.disabled = view.locked || arming;
+  document.title = `Tabrika: ${view.title}`;
 }
 
-/** What the background says for this tab. Nothing, once the page showed a state the relay still moves on: the
- * background or the relay restarted and lost the link, and the page says so instead of waiting for good. */
+/** The sites, their access and the length: the rows are made once per ask, then only their state changes, so the
+ * focus stays where the person left it. */
+function drawChoice(view: View): void {
+  const shown = view.choice;
+  choice.hidden = shown === undefined;
+  choice.disabled = view.locked;
+  if (shown === undefined) return;
+  const ask = JSON.stringify([shown.sites.map(({ host, askedWrite }) => [host, askedWrite]), shown.lengths]);
+  if (ask !== drawnAsk) {
+    drawnAsk = ask;
+    rows.clear();
+    sites.replaceChildren(...shown.sites.map((row, at) => siteRow(row.host, row.askedWrite, at)));
+    length.replaceChildren(
+      ...shown.lengths.map(({ ms, text }) => {
+        const option = document.createElement('option');
+        option.value = String(ms);
+        option.textContent = text;
+        return option;
+      }),
+    );
+  }
+  for (const row of shown.sites) {
+    const parts = rows.get(row.host);
+    if (parts === undefined) continue;
+    parts.box.checked = row.kept;
+    parts.item.classList.toggle('off', !row.kept);
+    if (parts.access !== undefined) parts.access.value = row.write ? 'write' : 'read';
+    put(parts.words, row.words);
+  }
+  length.value = String(shown.forMs);
+  put(summary, shown.summary);
+}
+
+/** One site's row: its box, its host, its access (a menu on a site asked Write, else Read), and what that gives. */
+function siteRow(host: string, askedWrite: boolean, at: number): HTMLLIElement {
+  const item = document.createElement('li');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.id = `site-${at}`;
+  box.addEventListener('change', () => change({ kind: 'kept', host, kept: box.checked }));
+  const name = document.createElement('label');
+  name.htmlFor = box.id;
+  name.className = 'host';
+  // a long host breaks after a dot, never inside a label
+  for (const [index, label] of host.split('.').entries()) {
+    if (index > 0) name.append('.', document.createElement('wbr'));
+    name.append(label);
+  }
+  const words = document.createElement('span');
+  words.className = 'words';
+  words.id = `site-${at}-words`;
+  box.setAttribute('aria-describedby', words.id);
+  let access: HTMLSelectElement | undefined;
+  if (askedWrite) {
+    const menu = document.createElement('select');
+    menu.setAttribute('aria-label', `Access on ${host}`);
+    for (const [value, text] of [
+      ['write', 'Write'],
+      ['read', 'Read'],
+    ] as const) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      menu.append(option);
+    }
+    menu.addEventListener('change', () => change({ kind: 'write', host, write: menu.value === 'write' }));
+    access = menu;
+  }
+  const fixed = document.createElement('span');
+  fixed.className = 'fixed';
+  fixed.textContent = 'Read';
+  item.append(box, name, access ?? fixed, words);
+  rows.set(host, { item, box, words, ...(access === undefined ? {} : { access }) });
+  return item;
+}
+
+function change(made: Change): void {
+  model = logic.choose(model, made);
+  render();
+}
+
+/** What the background says for this tab; `null` once it lost the link. */
 function apply(next: Prompt | null): void {
-  if (next === null) {
-    if (current !== undefined && !FINAL.includes(shown)) show('restarted');
-    return;
-  }
-  const changed = current?.state !== next.state;
-  current = next;
-  // The click is on its way while the state is still the one it was sent from; any other state shows.
-  if (shown === 'sending' && keepsSending(sentFrom, next.state)) return;
-  if (changed || shown !== next.state) show(next.state);
+  model = logic.pageState(next, model);
+  render();
 }
 
 async function read(): Promise<void> {
+  if (reading) return;
+  reading = true;
+  clearTimeout(timer);
   try {
     apply((await chrome.runtime.sendMessage({ kind: 'pairPrompt' })) as Prompt | null);
   } catch {
     // the background is restarting: read again
+  } finally {
+    reading = false;
   }
-  if (FINAL.includes(shown) || shown === 'relay-down') return;
-  if ((shown === 'loading' || shown === 'sending') && Date.now() - waitingSince > RELAY_WAIT_MS) {
-    show('relay-down');
+  if (logic.PAGE_FINAL.includes(model.shown) || model.shown === 'relay-down') return;
+  if ((model.shown === 'loading' || model.shown === 'sending') && Date.now() - waitingSince > RELAY_WAIT_MS) {
+    model = { ...model, shown: 'relay-down' };
+    render();
     return;
   }
-  setTimeout(() => void read(), READ_EVERY_MS);
+  timer = setTimeout(() => void read(), READ_EVERY_MS);
 }
 
-/** Only the person's own click answers: a click sent by a script (not trusted) does nothing. On a remote link's number
- * the same two buttons say whether it matches the agent's. */
-async function answer(event: MouseEvent, yes: boolean): Promise<void> {
-  if (!event.isTrusted || !ASKING.includes(shown)) return;
-  const message = shown === 'check' ? { kind: 'pairConfirm', same: yes } : { kind: 'pairAnswer', allow: yes };
-  await send(message);
-}
-
-/** Cancel, while a remote link waits for its agent or for the number check: the same trusted click only. */
-async function cancelled(event: MouseEvent): Promise<void> {
-  if (!event.isTrusted || !CANCELLING.includes(shown)) return;
-  await send({ kind: 'pairCancel' });
-}
-
-async function send(message: Record<string, unknown>): Promise<void> {
-  sentFrom = current?.state;
-  show('sending');
+/** Only the person's own click answers: a click sent by a script (not trusted) does nothing. Enter or Space on a
+ * focused button is the person's click too. The answer goes once: the page is `sending` after it. */
+async function press(event: MouseEvent, step: (now: Model) => Step): Promise<void> {
+  if (!event.isTrusted) return;
+  const { model: next, send } = step(model);
+  if (send === undefined) return;
+  model = next;
+  render();
   waitingSince = Date.now();
-  const sent = (await chrome.runtime.sendMessage(message).catch(() => false)) as boolean;
+  const sent = (await chrome.runtime.sendMessage(send).catch(() => false)) as boolean;
   if (!sent) {
-    show('relay-down');
+    model = { ...model, shown: 'relay-down' };
+    render();
     return;
   }
   void read();
 }
 
-allow.addEventListener('click', (event) => void answer(event, true));
-refuse.addEventListener('click', (event) => void answer(event, false));
-cancel.addEventListener('click', (event) => void cancelled(event));
+allow.addEventListener('click', (event) => void press(event, logic.onAllow));
+refuse.addEventListener('click', (event) => void press(event, logic.onRefuse));
+cancel.addEventListener('click', (event) => void press(event, logic.onCancel));
+length.addEventListener('change', () => change({ kind: 'length', forMs: Number(length.value) }));
 chrome.runtime.onMessage.addListener((message: unknown) => {
   const { kind, prompt: next } = (typeof message === 'object' && message !== null ? message : {}) as {
     kind?: unknown;
@@ -281,6 +235,6 @@ chrome.runtime.onMessage.addListener((message: unknown) => {
   if (kind === 'pairPrompt' && next !== undefined) apply(next);
 });
 
-show('loading');
+render();
 title.focus();
 void read();

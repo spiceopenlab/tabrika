@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createServer as createNetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +23,11 @@ import { AgentClient, AUTH, FakeExtension, refusal, startRelay, type TestRelay, 
 
 let relay: TestRelay;
 let extension: FakeExtension;
+/** What an agent names since 0.11.0: a pairing asks for sites. */
+const SITES = [{ host: 'example.com', write: true }];
+/** What the person keeps on the grant page: the asked sites, for the agent's default hour. */
+const GRANT = { sites: SITES, forMs: 3_600_000 };
+
 const agents: AgentClient[] = [];
 
 /** An agent that sees only its own tabs, or every tab with `?tabs=all`. */
@@ -69,6 +76,25 @@ describe('who may connect', () => {
     assert.equal(await agentsAtWork(relay.config), 1);
     assert.equal(await agentsAtWork({ ...relay.config, token: Buffer.from('b'.repeat(64)) }), undefined);
     assert.equal(await agentsAtWork({ ...relay.config, port: 1 }), undefined);
+    // A program that signs the bare nonce with the token (a relay older than 0.11.0, or any other HMAC) is refused.
+    const bare = createHttpServer((req, res) => {
+      const nonce = /^\/proof\/([0-9a-f]+)$/.exec(req.url ?? '')?.[1];
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify(
+          nonce === undefined
+            ? { agents: 0 }
+            : { proof: createHmac('sha256', relay.config.token).update(nonce).digest('hex') },
+        ),
+      );
+    });
+    await new Promise<void>((resolve) => bare.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (bare.address() as AddressInfo).port;
+      assert.equal(await agentsAtWork({ ...relay.config, port }), undefined);
+    } finally {
+      await new Promise((resolve) => bare.close(resolve));
+    }
   });
 
   it('says so when the browser asked for is not connected', async () => {
@@ -126,7 +152,9 @@ describe('who may connect', () => {
   it('proves it holds the token without the token, to anyone on the port', async () => {
     const nonce = 'ab'.repeat(16);
     const response = await fetch(`http://127.0.0.1:${relay.config.port}/proof/${nonce}`);
-    assert.deepEqual(await response.json(), { proof: proofOf(relay.config.token, nonce) });
+    const labelled = createHmac('sha256', relay.config.token).update(`tabrika proof: ${nonce}`).digest('hex');
+    assert.deepEqual(await response.json(), { proof: labelled }, 'the HMAC of the labelled nonce, never the bare one');
+    assert.equal(proofOf(relay.config.token, nonce), labelled);
     const bad = await fetch(`http://127.0.0.1:${relay.config.port}/proof/not-a-nonce`);
     assert.equal(bad.status, 404);
   });
@@ -1258,7 +1286,7 @@ describe('pairing by a link', () => {
 
   type Link = { id: string; code: string; claim: string };
   async function linkFor(agentName: string, extra: Record<string, unknown> = {}): Promise<Link> {
-    const { status, body } = await post('/pair', { agent: agentName, ...extra });
+    const { status, body } = await post('/pair', { agent: agentName, sites: SITES, ...extra });
     assert.equal(status, 201, JSON.stringify(body));
     const [, id = '', code = ''] = /\/pair\/([^#]+)#(.+)$/.exec(String(body.link)) ?? [];
     return { id, code, claim: String(body.claim) };
@@ -1266,13 +1294,13 @@ describe('pairing by a link', () => {
   const state = (link: Link) => call(`/pair/${link.id}/state`, { headers: { authorization: `Claim ${link.claim}` } });
 
   /** The person opens the link in `where` and clicks Allow; the asker takes the token. */
-  async function allow(where: FakeExtension, link: Link, tabId = 70): Promise<string> {
+  async function allow(where: FakeExtension, link: Link, tabId = 70, grant = GRANT): Promise<string> {
     where.send({ event: 'pairOpened', tabId, id: link.id, code: link.code });
     await until(
       () => where.sent('pairPrompt').some((prompt) => prompt.link === link.id && prompt.state === 'ask'),
       'the ask',
     );
-    where.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    where.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant });
     const allowed = await until(async () => {
       const { body } = await state(link);
       return body.state === 'allowed' ? body : undefined;
@@ -1313,7 +1341,7 @@ describe('pairing by a link', () => {
 
   it('gives the token to the claim alone, once allowed, and never for an unanswered link', async () => {
     const link = await linkFor('my-agent');
-    assert.deepEqual((await state(link)).body, { state: 'waiting' });
+    assert.deepEqual((await state(link)).body, { state: 'waiting', sites: SITES });
     assert.equal((await call(`/pair/${link.id}/state`, { headers: { authorization: 'Claim wrong' } })).status, 404);
     const token = await allow(brave, link);
     assert.match(token, /^[A-Za-z0-9_-]{43}$/);
@@ -1376,19 +1404,20 @@ describe('pairing by a link', () => {
 
   it('keeps one pairing per name, apart from the relay token, and at most 5 waiting', async () => {
     await agent('busy');
-    assert.equal((await post('/pair', { agent: 'busy' })).status, 409);
+    assert.equal((await post('/pair', { agent: 'busy', sites: SITES })).status, 409);
     await linkFor('my-agent');
-    assert.equal((await post('/pair', { agent: 'my-agent' })).status, 409);
+    assert.equal((await post('/pair', { agent: 'my-agent', sites: SITES })).status, 409);
     assert.equal(await refusal(relay.url('/devtools/browser/my-agent')), 409);
     for (const name of ['p2', 'p3', 'p4', 'p5']) await linkFor(name);
-    assert.equal((await post('/pair', { agent: 'p6' })).status, 409);
+    assert.equal((await post('/pair', { agent: 'p6', sites: SITES })).status, 409);
   });
 
-  it('refuses a name whose tabs are still open, so a paired agent never inherits them', async () => {
+  it('refuses a name whose tabs are still open, so a paired agent never inherits them, naming no browser', async () => {
     edge.addTab('https://left.example', 'claude');
-    const answer = await post('/pair', { agent: 'claude' });
+    const answer = await post('/pair', { agent: 'claude', sites: SITES });
     assert.equal(answer.status, 409);
-    assert.match(String(answer.body.error), /still open in Microsoft Edge/);
+    assert.equal(answer.body.error, 'tabrika: tabs of claude are still open in another browser; pick another name');
+    assert.ok(!String(answer.body.error).includes('Edge'), 'any account on this computer may ask: no browser named');
   });
 
   it('shows a link answered twice, or from a second browser, as used', async () => {
@@ -1399,7 +1428,7 @@ describe('pairing by a link', () => {
       () => edge.sent('pairPrompt').some(({ state: shown }) => shown === 'used'),
       'used in the second browser',
     );
-    edge.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    edge.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant: GRANT });
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal((await state(link)).body.browser, BRAVE);
     brave.send({ event: 'pairOpened', tabId: 71, id: link.id, code: 'x'.repeat(43) });
@@ -1409,7 +1438,7 @@ describe('pairing by a link', () => {
   it('ignores an answer from an extension older than 0.7.0, which has no install id', async () => {
     const link = await linkFor('my-agent');
     extension.send({ event: 'pairOpened', tabId: 5, id: link.id, code: link.code });
-    extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant: GRANT });
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal((await state(link)).body.state, 'waiting');
   });
@@ -1417,7 +1446,7 @@ describe('pairing by a link', () => {
   it('ends a pairing allowed in another browser than --expect names', async () => {
     const link = await linkFor('my-agent', { expect: 'edge' });
     brave.send({ event: 'pairOpened', tabId: 70, id: link.id, code: link.code });
-    brave.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+    brave.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant: GRANT });
     const ended = await until(async () => {
       const { body } = await state(link);
       return body.state === 'ended' ? body : undefined;
@@ -1429,13 +1458,16 @@ describe('pairing by a link', () => {
   it('proves a pairing with the hash of its token, and nothing for another', async () => {
     const { id, token } = await paired();
     const nonce = 'ab'.repeat(16);
-    assert.deepEqual((await call(`/proof/${nonce}?pairing=${id}`)).body, { proof: pairingProof(token, nonce) });
+    const tokenHash = createHash('sha256').update(token).digest('base64url');
+    const labelled = createHmac('sha256', tokenHash).update(`tabrika proof: ${nonce}`).digest('hex');
+    assert.deepEqual((await call(`/proof/${nonce}?pairing=${id}`)).body, { proof: labelled });
+    assert.equal(pairingProof(token, nonce), labelled, 'the CLI and the tunnel expect the labelled one alone');
     assert.equal((await call(`/proof/${nonce}?pairing=${'C'.repeat(22)}`)).status, 404);
     assert.deepEqual((await call(`/proof/${nonce}`)).body, { proof: proofOf(relay.config.token, nonce) });
   });
 
   it('refuses the new routes from a web page or another host name', async () => {
-    const answer = await post('/pair', { agent: 'my-agent' }, { origin: 'https://evil.example' });
+    const answer = await post('/pair', { agent: 'my-agent', sites: SITES }, { origin: 'https://evil.example' });
     assert.notEqual(answer.status, 201);
     const status = await new Promise<number>((resolve, reject) => {
       const req = httpRequest(
@@ -1557,7 +1589,7 @@ describe('pairing by a link', () => {
       tabId: 80,
       id,
       code,
-      remote: { agent: 'my-agent', forMs: 3_600_000, host: 'meeting.test' },
+      remote: { agent: 'my-agent', forMs: 3_600_000, host: 'meeting.test', sites: 'w:example.com' },
     });
     const shown = await until(() => brave.sent('pairPrompt').find((prompt) => prompt.link === id), 'the page');
     assert.equal(shown.state, 'unknown');
@@ -1653,7 +1685,12 @@ describe('pairing by a link', () => {
   });
 
   it("refuses a new tab to a local address that a page in a paired agent's tab asks for", async () => {
-    const { token } = await paired();
+    // The agent names both public sites the page opens, so only the local address is refused.
+    const sites = [
+      { host: 'b.example', write: true },
+      { host: 'crm.example.com', write: true },
+    ];
+    const token = await allow(brave, await linkFor('my-agent', { sites }), 70, { sites, forMs: 3_600_000 });
     const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(token));
     agents.push(mine);
     const target = await mine.run('Target.createTarget', { url: 'https://crm.example.com/' });
@@ -1711,11 +1748,14 @@ describe('a pairing past its time', () => {
       await until(() => timed.relay.browserNames().length === 1, 'brave');
       const base = `http://127.0.0.1:${timed.config.port}`;
       const asked = (await (
-        await fetch(`${base}/pair`, { method: 'POST', body: JSON.stringify({ agent: 'my-agent', forMs: 60_000 }) })
+        await fetch(`${base}/pair`, {
+          method: 'POST',
+          body: JSON.stringify({ agent: 'my-agent', forMs: 60_000, sites: SITES }),
+        })
       ).json()) as { link: string; claim: string };
       const [, id = '', code = ''] = /\/pair\/([^#]+)#(.+)$/.exec(asked.link) ?? [];
       brave.send({ event: 'pairOpened', tabId: 3, id, code });
-      brave.send({ event: 'pairAnswer', id, code, allow: true });
+      brave.send({ event: 'pairAnswer', id, code, allow: true, grant: { sites: SITES, forMs: 60_000 } });
       const claim = { authorization: `Claim ${asked.claim}` };
       const token = await until(async () => {
         const body = (await (await fetch(`${base}/pair/${id}/state`, { headers: claim })).json()) as { token?: string };
@@ -1731,7 +1771,10 @@ describe('a pairing past its time', () => {
       now += 61_000;
       await closed;
       await until(() => brave.sent('closeTab').length === 1, 'its tab to close', 2000);
-      assert.equal(notices.at(-1), "Tabrika: my-agent's access to Brave Browser (someone) ended");
+      assert.equal(
+        notices.at(-1),
+        "Tabrika: my-agent's pairing with Brave Browser (someone) ended: its time ran out. Its tabs close.",
+      );
     } finally {
       brave.close();
       await timed.stop();

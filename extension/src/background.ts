@@ -2,11 +2,37 @@
 // commands, opens and closes background tabs, and reports what happens. The relay decides everything else.
 import { BUILD } from './build.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
+import {
+  accessLostPlan,
+  alarmPlan,
+  blockIds,
+  closePlan,
+  connectPlan,
+  failedPlan,
+  type GrantStep,
+  grantsAtStart,
+  type HeldGrant,
+  heldPlan,
+  isScoped,
+  mayReload,
+  NEW_TAB,
+  openedPlan,
+  openTabsOf,
+  pairingsPlan,
+  restorePlan,
+  rulesFor,
+  startPlan,
+  type TabEvent,
+  type TabStep,
+  tabPlan,
+  whenClosedPlan,
+} from './grant-rules.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
 import {
-  askText,
+  ACCESS_ITEM,
   endedBy,
   forgotBy,
+  grantFrom,
   isAgentName,
   type LocalAgents,
   localAgentsIn,
@@ -46,10 +72,12 @@ let readTurn: Promise<unknown> = Promise.resolve();
 function connect(): void {
   if (port) return;
   port = chrome.runtime.connectNative(HOST);
+  said = {}; // a new connection has heard nothing of the pairings' rules
   port.onMessage.addListener((request: Request) => void handle(request));
   port.onDisconnect.addListener(() => {
     console.warn('tabrika: relay link closed:', chrome.runtime.lastError?.message ?? 'host exited');
     port = undefined;
+    said = {};
     relayPort = undefined;
     meetingPoint = undefined;
     lostPairPages();
@@ -146,9 +174,20 @@ async function perform(request: Request): Promise<unknown> {
       relayPort = request.port;
       meetingPoint = request.meetingPoint;
       await showPairings(request.list);
+      // Each connection starts with this list: the rules of the pairings it names are checked, then said held.
+      holdPairings(request.list).catch(grantsFailed);
       return null;
     case 'localAsk':
       return localAsk(request.agent, request.all, request.ask !== false);
+    case 'closeTabs':
+      // The relay ended the pairing: its tabs close, then its rules go once none is left; the answer says they are
+      // closed, or fails naming those left, which keep their rules (the relay then closes them itself too).
+      await inGrantsTurn(async () => {
+        await applyGrantSteps(closePlan(request.pairing));
+        const left = await pairingTabs(request.pairing);
+        if (left.length > 0) throw new Error(`tabrika: tabs ${left.join(', ')} of the pairing did not close`);
+      });
+      return null;
   }
 }
 
@@ -157,6 +196,8 @@ async function perform(request: Request): Promise<unknown> {
  * version cannot make it reload again and again. */
 async function reloadFor(version: string, build?: string): Promise<boolean | 'stale'> {
   if (attached.size > 0) return false;
+  // A reload clears the session rules that hold a pairing's tabs: never while one is open.
+  if (!mayReload(await inGrantsTurn(async () => grants.flatMap(({ tabIds }) => tabIds)))) return false;
   const { reloadedFor } = (await chrome.storage.local.get('reloadedFor')) as { reloadedFor?: string };
   if (reloadedFor === version) return build !== undefined && build !== BUILD ? 'stale' : false;
   await chrome.storage.local.set({ reloadedFor: version });
@@ -227,11 +268,17 @@ function toTarget(info: chrome.debugger.TargetInfo, tab: chrome.tabs.Tab, owners
   return agent === undefined ? target : { ...target, agent };
 }
 
-/** Opens a tab behind the person's work: inactive, in the agents' group, never discarded to save memory. */
+/** Opens a tab behind the person's work: inactive, in the agents' group, never discarded to save memory. An agent whose
+ * pairing names its sites gets it through the tab plan: at `about:blank`, under the pairing's rules, then at `url`. */
 async function openTab(agent: string, url: string): Promise<Target> {
   const window = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
   if (window?.id === undefined) throw new Error('tabrika: no browser window is open');
-  const tab = await chrome.tabs.create({ windowId: window.id, url, active: false });
+  const windowId = window.id;
+  const held = await inGrantsTurn(async () =>
+    isScoped(agent, livePairings, grants) ? openHeldTab(agent, url, windowId) : undefined,
+  );
+  if (held !== undefined) return targetOf(held);
+  const tab = await chrome.tabs.create({ windowId, url, active: false });
   await chrome.tabs.update(idOf(tab), { autoDiscardable: false });
   await adopt(agent, tab);
   return targetOf(idOf(tab));
@@ -683,8 +730,14 @@ chrome.windows.onFocusChanged.addListener(() => void quietDownloads());
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => activeTabs.set(windowId, tabId));
 chrome.windows.onRemoved.addListener((windowId) => activeTabs.delete(windowId));
 
-// Read the active tab now: by the time the handler has awaited anything, the new tab may be the active one.
-chrome.tabs.onCreated.addListener((tab) => void tabCreated(tab, activeTabs.get(tab.windowId)));
+// Read the active tab now: by the time the handler has awaited anything, the new tab may be the active one. A tab a
+// pairing's tab opened goes under the pairing's rules first (the tab plan; webNavigation says it too).
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id !== undefined && tab.openerTabId !== undefined) {
+    tabEvent({ kind: 'opened', sourceTabId: tab.openerTabId, tabId: tab.id, url: urlOf(tab) });
+  }
+  void tabCreated(tab, activeTabs.get(tab.windowId));
+});
 
 /** Tabs created in the last moments, for a group Chrome reports only after the tab's creation. */
 const justCreated = new Set<number>();
@@ -720,13 +773,16 @@ async function tabCreated(tab: chrome.tabs.Tab, personsTab: number | undefined):
     if (await keepPersonsTab(tab)) return;
     const opener = tab.openerTabId === undefined ? undefined : await chrome.tabs.get(tab.openerTabId);
     const agent = opener && ownerOf(opener, await readOwners());
+    // A tab of an agent whose pairing names its sites goes to it, and the relay hears of it, only once the pairing's
+    // rules hold it: in the rules' turn (openedPlan's `give`).
+    const scoped = agent !== undefined && isScoped(agent, livePairings, grants);
     if (agent !== undefined) {
       if (tab.active && personsTab !== undefined && personsTab !== tab.id) {
         await chrome.tabs.update(personsTab, { active: true });
       }
-      await adopt(agent, tab);
+      if (!scoped) await adopt(agent, tab);
     }
-    if (DEBUGGABLE.test(urlOf(tab))) await report('tabCreated', idOf(tab));
+    if (!scoped && DEBUGGABLE.test(urlOf(tab))) await report('tabCreated', idOf(tab));
   } catch (error) {
     console.warn('tabrika: new tab not reported:', error);
   }
@@ -748,13 +804,26 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   givenUp.delete(tabId);
   send({ event: 'tabRemoved', tabId });
   void forget(() => [tabId]);
+  tabEvent({ kind: 'closed', tabId });
 });
 
 // Chrome reuses tab ids after a restart: owners from the last run could name other tabs.
 chrome.runtime.onStartup.addListener(() => void forget((owners) => Object.keys(owners).map(Number)));
 
 chrome.alarms.onAlarm.addListener(({ name }) => {
-  if (name === RECONNECT_ALARM) connect();
+  if (name === RECONNECT_ALARM) {
+    connect();
+    // Site access and the rules are checked every minute too, so a loss is seen without chrome.permissions.onRemoved.
+    inGrantsTurn(async () => {
+      const before = hostAccess;
+      await holdAgain();
+      if (hostAccess !== before) void showMenu();
+    }).catch(grantsFailed);
+  }
+  if (name.startsWith(GRANT_ALARM)) {
+    const id = name.slice(GRANT_ALARM.length);
+    inGrantsTurn(() => applyGrantSteps(alarmPlan(id))).catch(grantsFailed);
+  }
 });
 
 // ---- pairing links ---------------------------------------------------------------------------------------------------
@@ -881,13 +950,14 @@ async function isDebugged(tabId: number): Promise<boolean> {
   return targets.some((target) => target.tabId === tabId && target.attached);
 }
 
-/** What the relay says a consent page shows: kept for the page to read, and passed to it at once, with the ask's words
- * (pairing.ts, `askText`). */
+/** What the relay says a consent page shows: kept for the page to read, and passed to it at once. The page writes its
+ * own words from it (pairing.ts, `pageView`). */
 async function showPrompt(prompt: PairPrompt): Promise<void> {
   const tab = pairTabs.get(prompt.tabId);
   if (tab === undefined || tab.id !== prompt.link) return;
-  tab.prompt =
-    prompt.state === 'ask' ? { ...prompt, grant: askText(prompt.agent ?? 'The agent', prompt.until) } : prompt;
+  // An ask that names its sites, while the rules could not hold them: the page says what is missing, and has no Allow.
+  const names = prompt.state === 'ask' && prompt.sites !== undefined && prompt.sites.length > 0;
+  tab.prompt = names && !(await readHostAccess()) ? { ...prompt, state: 'no-access' } : prompt;
   await tellPage(tab.prompt);
 }
 
@@ -902,17 +972,18 @@ async function tellPage(prompt: PairPrompt): Promise<void> {
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   const tabId = sender.tab?.id;
   if (sender.id !== chrome.runtime.id || tabId === undefined || sender.url?.split('#')[0] !== PAIR_PAGE) return false;
-  const { kind, allow, same } = (typeof message === 'object' && message !== null ? message : {}) as {
+  const { kind, allow, same, grant } = (typeof message === 'object' && message !== null ? message : {}) as {
     kind?: unknown;
     allow?: unknown;
     same?: unknown;
+    grant?: unknown;
   };
   if (kind === 'pairPrompt') {
     reply(pairTabs.get(tabId)?.prompt ?? localTabs.get(tabId)?.prompt ?? null);
     return false;
   }
   if (kind === 'pairAnswer' && typeof allow === 'boolean') {
-    const answered = localTabs.has(tabId) ? localAnswer(tabId, allow) : pairAnswer(tabId, allow);
+    const answered = localTabs.has(tabId) ? localAnswer(tabId, allow) : pairAnswer(tabId, allow, grant);
     void answered.then(reply, () => reply(false));
     return true;
   }
@@ -927,12 +998,23 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   return false;
 });
 
-/** The person clicked Allow or Refuse on the consent page of `tabId`: the relay gets the answer with the link's code. */
-async function pairAnswer(tabId: number, allow: boolean): Promise<boolean> {
+/** The person clicked Allow or Refuse on the consent page of `tabId`: the relay gets the answer with the link's code.
+ * On a link that names its sites, Allow carries what the person kept (`sent`), forwarded only when it holds the same or
+ * fewer sites than the ask the relay sent, with the same or less access, and a length on the page's menu (pairing.ts,
+ * `grantFrom`); else nothing is sent. A link that names no sites (an older agent, while the relay still takes one) is
+ * answered with Allow alone. */
+async function pairAnswer(tabId: number, allow: boolean, sent: unknown): Promise<boolean> {
   const tab = pairTabs.get(tabId);
-  if (tab?.prompt?.state !== 'ask' || port === undefined) return false;
+  const prompt = tab?.prompt;
+  if (tab === undefined || prompt?.state !== 'ask' || port === undefined) return false;
   if (!(await mayAnswerIn(tabId))) return false;
-  send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
+  if (!allow || prompt.sites === undefined || prompt.sites.length === 0) {
+    send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
+    return true;
+  }
+  const grant = grantFrom({ sites: prompt.sites, askedForMs: prompt.askedForMs }, sent);
+  if (grant === undefined) return false;
+  send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow, grant });
   return true;
 }
 
@@ -1062,18 +1144,22 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
   return showMenu();
 }
 
-/** Rebuilds the icon's menu: an End item per live pairing, a Forget item per local agent the person allowed. */
+/** Rebuilds the icon's menu: the site access item while Tabrika lacks it, an End item per live pairing with its sites
+ * and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per local agent the person allowed. */
 function showMenu(): Promise<void> {
   menuTurn = menuTurn.then(async () => {
     try {
       const local = await readLocal().catch((): LocalAgents => ({}));
+      const tabs = await tabCounts().catch((): Record<string, number> => ({}));
+      const state = { tabs, noAccess: hostAccess === false };
       await chrome.contextMenus.removeAll();
-      for (const { id, title, parentId } of menuItems(livePairings, local)) {
+      for (const { id, title, parentId, enabled } of menuItems(livePairings, local, new Date(), state)) {
         chrome.contextMenus.create({
           id,
           title,
           contexts: ['action'],
           ...(parentId === undefined ? {} : { parentId }),
+          ...(enabled === false ? { enabled } : {}),
         });
       }
     } catch (error) {
@@ -1083,11 +1169,28 @@ function showMenu(): Promise<void> {
   return menuTurn;
 }
 
+/** How many open tabs each live pairing's agent owns: what its End item closes. */
+async function tabCounts(): Promise<Record<string, number>> {
+  const [tabs, owners] = await Promise.all([chrome.tabs.query({}), readOwners()]);
+  const counts: Record<string, number> = {};
+  for (const { id, agent } of livePairings) {
+    counts[id] = tabs.filter((tab) => ownerOf(tab, owners) === agent).length;
+  }
+  return counts;
+}
+
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && LOCAL_KEY in changes) void showMenu();
+  // a new local agent, or a tab an agent got or lost (the End items count them)
+  if (area === 'local' && (LOCAL_KEY in changes || OWNERS_KEY in changes)) void showMenu();
 });
 
 chrome.contextMenus.onClicked.addListener(({ menuItemId }) => {
+  if (menuItemId === ACCESS_ITEM) {
+    void chrome.tabs
+      .create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })
+      .catch((error: unknown) => console.warn("tabrika: Chrome's settings for Tabrika did not open:", error));
+    return;
+  }
   const id = endedBy(menuItemId);
   if (id !== undefined) send({ event: 'pairEnd', id });
   const agent = forgotBy(menuItemId);
@@ -1103,6 +1206,335 @@ async function forgetLocal(agent: string): Promise<void> {
   await chrome.storage.local.set({ [LOCAL_KEY]: kept });
   send({ event: 'forgetLocal', agent });
 }
+
+// ---- the browser's rules: a pairing held to its sites (0.11.0) -----------------------------------------------------
+// A pairing that names its sites is held by session rules on its own tabs (grant-rules.ts builds them as plain data).
+// Every change to them goes through one turn, so two changes never cross: the relay's lists, the tab plan of each tab
+// event, the alarm at a pairing's end, the loss and return of site access. The relay runs a pairing's commands only
+// once this profile said `grantHeld` for it since it connected, and the rules read back on each of its open tabs.
+
+/** chrome.storage.local key: the pairings these rules hold (grant-rules.ts, `HeldGrant`). */
+const GRANTS_KEY = 'grants';
+/** chrome.storage.session key, set once a worker read the pairings in this browser session: missing, the browser
+ * restarted or the extension reloaded, and the tab ids kept with them mean nothing. */
+const GRANTS_SESSION_KEY = 'grantsSession';
+/** The alarm at a pairing's end: this, then the pairing's id. */
+const GRANT_ALARM = 'grant-end:';
+
+/** The pairings these rules hold, read when the worker starts; changed in their turn only. */
+let grants: HeldGrant[] = [];
+let grantsTurn: Promise<unknown> = Promise.resolve();
+/** Whether Tabrika has site access On all sites, which the rules need; undefined until it was read. */
+let hostAccess: boolean | undefined;
+/** What the relay heard of each pairing's rules on this connection (grantHeld or grantLost). */
+let said: Record<string, 'held' | 'lost'> = {};
+
+/** Runs a change to the rules after the ones before it. One that fails does not stop the next. */
+function inGrantsTurn<T>(change: () => Promise<T>): Promise<T> {
+  const next = grantsTurn.then(change);
+  grantsTurn = next.catch(() => {});
+  return next;
+}
+
+function grantsFailed(error: unknown): void {
+  console.warn("tabrika: a change to the pairings' rules failed:", error);
+}
+
+async function saveGrants(): Promise<void> {
+  await chrome.storage.local.set({ [GRANTS_KEY]: grants });
+}
+
+async function readHostAccess(): Promise<boolean> {
+  hostAccess = await chrome.permissions.contains({ origins: ['<all_urls>'] }).catch(() => false);
+  return hostAccess;
+}
+
+/** The pairings not past their end. */
+function liveGrants(): HeldGrant[] {
+  const now = Date.now();
+  return grants.filter(({ until }) => Date.parse(until) > now);
+}
+
+/** Tells the relay whether this browser holds a pairing's rules, and keeps what it heard on this connection. */
+function tell(event: 'grantHeld' | 'grantLost', id: string): void {
+  send({ event, id });
+  if (port !== undefined) said[id] = event === 'grantHeld' ? 'held' : 'lost';
+}
+
+/** When the worker starts, before it connects: the pairings held, their tab ids forgotten after a browser restart or
+ * an extension reload (grantsAtStart), each live one's alarm set and the expired ones closed, then dropped
+ * (startPlan); then the agents' tabs go under their pairings' rules again at once, without waiting for the relay. */
+function startGrants(): Promise<void> {
+  return inGrantsTurn(async () => {
+    const stored: Record<string, unknown> = await chrome.storage.local.get(GRANTS_KEY).catch(() => ({}));
+    const session: Record<string, unknown> = await chrome.storage.session.get(GRANTS_SESSION_KEY).catch(() => ({}));
+    const sameSession = session[GRANTS_SESSION_KEY] === true;
+    grants = grantsAtStart(stored[GRANTS_KEY], sameSession);
+    if (!sameSession) {
+      await saveGrants();
+      await chrome.storage.session.set({ [GRANTS_SESSION_KEY]: true }).catch(() => {});
+    }
+    await applyGrantSteps(startPlan(grants, Date.now()));
+    await readHostAccess();
+    await restoreTabs();
+  });
+}
+
+/** The relay's list of this profile's live pairings: the rules follow it, then they are checked and said held. */
+function holdPairings(list: readonly PairingItem[]): Promise<void> {
+  return inGrantsTurn(async () => {
+    await applyGrantSteps(pairingsPlan(grants, list, Date.now()));
+    await holdAgain();
+    void showMenu();
+  });
+}
+
+/** The agents' tabs the rules do not carry (after an extension reload or a browser restart) go under their pairing's
+ * rules, or close (restorePlan): each tab on its own, so that one that fails holds up no other pairing. */
+async function restoreTabs(): Promise<void> {
+  await ownersTurn; // a browser restart forgets the owners first
+  const [tabs, owners] = await Promise.all([chrome.tabs.query({}), readOwners()]);
+  const now = Date.now();
+  for (const tab of tabs) {
+    const agent = ownerOf(tab, owners);
+    if (agent === undefined || tab.id === undefined) continue;
+    const plan = restorePlan(grants, { tabId: tab.id, agent, url: urlOf(tab) }, now);
+    if (plan !== undefined) await runTabPlan(plan.event, plan.steps).catch(grantsFailed);
+  }
+}
+
+/** At each relay list, when site access comes back and every minute (in the rules' turn): an agent's tab the rules do
+ * not carry is taken back or closed; then, with every pairing held (an expired one ends, its tabs first), the rules are
+ * set again where the read back misses an open tab, and each pairing is said held, or lost without site access or with
+ * rules that do not read back (connectPlan, heldPlan). */
+async function holdAgain(): Promise<void> {
+  await readHostAccess();
+  await restoreTabs();
+  const [tabs, owners] = await Promise.all([chrome.tabs.query({}), readOwners()]);
+  const now = Date.now();
+  const open = tabs.flatMap((tab) => (tab.id === undefined ? [] : [{ tabId: tab.id, agent: ownerOf(tab, owners) }]));
+  const openTabs = openTabsOf(grants, open, now);
+  const readBack = await chrome.declarativeNetRequest.getSessionRules();
+  await applyGrantSteps(connectPlan(grants, readBack, openTabs, hostAccess === true, { now, said }), openTabs);
+}
+
+chrome.permissions.onAdded.addListener(() => {
+  inGrantsTurn(async () => {
+    await holdAgain();
+    void showMenu();
+  }).catch(grantsFailed);
+});
+
+chrome.permissions.onRemoved.addListener(() => {
+  inGrantsTurn(async () => {
+    if (!(await readHostAccess())) await applyGrantSteps(accessLostPlan(grants, said));
+    void showMenu();
+  }).catch(grantsFailed);
+});
+
+/** Sets a pairing's rules on these tabs, in one change that removes its block and adds it back; then keeps the tabs. */
+async function setGrantRules(grant: HeldGrant, tabIds: readonly number[]): Promise<void> {
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: blockIds(grant.firstId),
+    addRules: rulesFor(grant, { firstId: grant.firstId, tabIds }),
+  });
+  grant.tabIds = [...tabIds];
+  await saveGrants();
+}
+
+/** The open tabs of a pairing: the ones its rules carry, and every tab its agent owns. */
+async function pairingTabs(id: string): Promise<number[]> {
+  const grant = grants.find((each) => each.id === id);
+  const agent = grant?.agent ?? livePairings.find((pairing) => pairing.id === id)?.agent;
+  const [tabs, owners] = await Promise.all([chrome.tabs.query({}), readOwners()]);
+  const open = new Set(tabs.map(({ id: tabId }) => tabId));
+  const owned = tabs.filter((tab) => agent !== undefined && ownerOf(tab, owners) === agent).map(idOf);
+  return [...new Set([...(grant?.tabIds ?? []).filter((tabId) => open.has(tabId)), ...owned])];
+}
+
+/** Applies the steps in order (in the rules' turn); one that fails does not stop the next, and no later step drops a
+ * pairing's rules while a tab of it is open (`dropIfClosed`). `openTabs`: each pairing's open tabs, which a `grantHeld`
+ * step checks its rules on. */
+async function applyGrantSteps(
+  steps: readonly GrantStep[],
+  openTabs?: Readonly<Record<string, readonly number[]>>,
+): Promise<void> {
+  for (const step of steps) {
+    await applyGrantStep(step, openTabs).catch((error: unknown) =>
+      console.warn('tabrika: a step of the rules failed:', error),
+    );
+  }
+}
+
+async function applyGrantStep(
+  step: GrantStep,
+  openTabs: Readonly<Record<string, readonly number[]>> | undefined,
+): Promise<void> {
+  if ('hold' in step) {
+    grants = [...grants.filter(({ id }) => id !== step.hold.id), step.hold];
+    await saveGrants();
+  } else if ('alarm' in step) {
+    await chrome.alarms.create(`${GRANT_ALARM}${step.alarm.id}`, { when: step.alarm.when });
+  } else if ('setRules' in step) {
+    const grant = grants.find(({ id }) => id === step.setRules.id);
+    if (grant !== undefined) await setGrantRules(grant, step.setRules.tabIds);
+  } else if ('removeRules' in step) {
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: step.removeRules });
+  } else if ('closeTabs' in step) {
+    const tabIds = await pairingTabs(step.closeTabs);
+    const closed = await Promise.allSettled(tabIds.map((tabId) => chrome.tabs.remove(tabId)));
+    for (const result of closed) {
+      if (result.status === 'rejected') console.warn("tabrika: a pairing's tab did not close:", result.reason);
+    }
+  } else if ('dropIfClosed' in step) {
+    // read again: a tab that did not close keeps the pairing's rules and record
+    const left = await pairingTabs(step.dropIfClosed);
+    if (left.length > 0) console.warn(`tabrika: tabs ${left.join(', ')} did not close: their rules stay`);
+    await applyGrantSteps(whenClosedPlan(step.dropIfClosed, left));
+  } else if ('dropRules' in step) {
+    const grant = grants.find(({ id }) => id === step.dropRules);
+    if (grant === undefined) return;
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: blockIds(grant.firstId) });
+    grants = grants.filter(({ id }) => id !== step.dropRules);
+    delete said[grant.id];
+    await saveGrants();
+    await chrome.alarms.clear(`${GRANT_ALARM}${grant.id}`);
+  } else if ('grantHeld' in step) {
+    const grant = grants.find(({ id }) => id === step.grantHeld);
+    if (grant === undefined) return;
+    // read back again: a change that failed above, or no site access, says it lost and closes its tabs
+    const tabIds = openTabs !== undefined && Object.hasOwn(openTabs, grant.id) ? openTabs[grant.id] : grant.tabIds;
+    const readBack = await chrome.declarativeNetRequest.getSessionRules();
+    const verdict = heldPlan(grant, readBack, tabIds ?? grant.tabIds, hostAccess === true, said);
+    for (const next of verdict) if ('grantHeld' in next) tell('grantHeld', next.grantHeld);
+    await applyGrantSteps(verdict.filter((next) => !('grantHeld' in next)));
+  } else if ('grantLost' in step) {
+    tell('grantLost', step.grantLost);
+  } else {
+    send({ event: 'pairEnd', id: step.pairEnd.id, why: step.pairEnd.why });
+  }
+}
+
+/** A tab event, through the tab plan, in the rules' turn, on every pairing held, an expired one too until its end
+ * closes its tabs. A tab its rules could not take closes (failedPlan): its agent would drive it with none. */
+function tabEvent(event: TabEvent): void {
+  inGrantsTurn(async () => {
+    const steps = event.kind === 'opened' ? openedPlan(event, grants) : tabPlan(event, grants);
+    const refused = steps.find((step): step is { refuse: string } => 'refuse' in step);
+    if (refused !== undefined) {
+      console.warn('tabrika:', refused.refuse);
+      return;
+    }
+    await runTabPlan(event, steps);
+  }).catch(grantsFailed);
+}
+
+/** Runs a tab plan's steps; when one fails, the plan for a failed step (failedPlan). */
+async function runTabPlan(event: TabEvent, steps: readonly TabStep[]): Promise<void> {
+  try {
+    await runTabSteps(steps);
+  } catch (error) {
+    console.warn("tabrika: a tab was not taken under its pairing's rules:", error);
+    await runTabSteps(failedPlan(event, steps));
+  }
+}
+
+/** A new tab for an agent whose pairing names its sites (in the rules' turn): made at `about:blank`, under the
+ * pairing's rules, given to the agent, then sent to `url`; the relay's ask is answered only after the three. */
+async function openHeldTab(agent: string, url: string, windowId: number): Promise<number> {
+  const grant = liveGrants().find((each) => each.agent === agent);
+  if (grant !== undefined && !(await readHostAccess())) {
+    throw new Error(
+      'tabrika: this browser lacks site access On all sites, so it cannot hold the pairing to its sites: ask the ' +
+        'person to right-click the Tabrika icon',
+    );
+  }
+  const steps = tabPlan({ kind: 'create', id: grant?.id ?? '', url }, liveGrants());
+  const refused = steps.find((step): step is { refuse: string } => 'refuse' in step);
+  if (refused !== undefined) throw new Error(refused.refuse);
+  const made = await runTabSteps(steps, { agent, windowId });
+  if (made === undefined) throw new Error('tabrika: the new tab was not made');
+  return made;
+}
+
+/** Runs a tab plan's steps in order (in the rules' turn). With `opening`, a `create` step makes the agent's new tab,
+ * which goes to the agent once its rules are set, and is closed again if a later step fails; returns its id. */
+async function runTabSteps(
+  steps: readonly TabStep[],
+  opening?: { agent: string; windowId: number },
+): Promise<number | undefined> {
+  let made: number | undefined;
+  const named = (tabId: number): number => {
+    if (tabId !== NEW_TAB) return tabId;
+    if (made === undefined) throw new Error('tabrika: a step names a tab not made yet');
+    return made;
+  };
+  try {
+    for (const step of steps) {
+      if ('create' in step) {
+        if (opening === undefined) continue;
+        const tab = await chrome.tabs.create({ windowId: opening.windowId, url: step.create, active: false });
+        made = idOf(tab);
+        await chrome.tabs.update(made, { autoDiscardable: false });
+      } else if ('setRules' in step) {
+        const grant = grants.find(({ id }) => id === step.setRules.id);
+        if (grant === undefined) throw new Error('tabrika: the pairing is no longer held');
+        await setGrantRules(grant, step.setRules.tabIds.map(named));
+        if (opening !== undefined && made !== undefined) await adopt(opening.agent, await chrome.tabs.get(made));
+      } else if ('navigate' in step) {
+        await chrome.tabs.update(named(step.navigate.tabId), { url: step.navigate.url });
+      } else if ('close' in step) {
+        await closeTab(step.close, step.orLost);
+      } else if ('give' in step) {
+        await giveTab(step.give.tabId, step.give.agent);
+      } else if ('pairEnd' in step) {
+        send({ event: 'pairEnd', id: step.pairEnd.id, why: step.pairEnd.why });
+      } else {
+        throw new Error(step.refuse);
+      }
+    }
+  } catch (error) {
+    if (made !== undefined) await chrome.tabs.remove(made).catch(() => {});
+    throw error;
+  }
+  return made;
+}
+
+/** Closes a tab; one that stays open is said, and with `orLost` the relay hears this browser no longer holds that
+ * pairing. */
+async function closeTab(tabId: number, orLost: string | undefined): Promise<void> {
+  const failed = await chrome.tabs.remove(tabId).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  if (failed === undefined) return;
+  const open = await chrome.tabs.get(tabId).then(
+    () => true,
+    () => false,
+  );
+  if (!open) return; // gone already
+  console.warn(`tabrika: tab ${tabId} did not close:`, failed);
+  if (orLost !== undefined) tell('grantLost', orLost);
+}
+
+/** A tab a pairing's tab opened, under the pairing's rules now: it goes to the agent, and the relay hears of it. */
+async function giveTab(tabId: number, agent: string): Promise<void> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    await adopt(agent, tab);
+    if (DEBUGGABLE.test(urlOf(tab))) await report('tabCreated', tabId);
+  } catch (error) {
+    console.warn('tabrika: a new tab of a pairing was not given to its agent:', error);
+  }
+}
+
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId, url }) =>
+  tabEvent({ kind: 'opened', sourceTabId, tabId, url }),
+);
+
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) =>
+  tabEvent({ kind: 'replaced', addedTabId, removedTabId }),
+);
 
 // ---- start --------------------------------------------------------------------------------------------------------
 
@@ -1120,4 +1552,5 @@ async function rememberActiveTabs(): Promise<void> {
 
 void chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 1 });
 void rememberActiveTabs();
-void Promise.all([detachLeftovers(), forgetLeftovers()]).finally(connect);
+// The pairings' alarms are set before the worker connects.
+void Promise.all([detachLeftovers(), forgetLeftovers(), startGrants().catch(grantsFailed)]).finally(connect);

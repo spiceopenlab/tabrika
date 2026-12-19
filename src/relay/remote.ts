@@ -41,10 +41,14 @@ export const linkBrowserSeat = (code: string): string => seatSecret(Buffer.from(
  * `{"error": UNCONFIRMED, "unconfirmed": true}`. The agent's end waits for confirmation by asking `GET /status`. */
 export const UNCONFIRMED = 'tabrika: the person has not confirmed the number yet';
 
-/** The first connection's key: the link's code bound to the agent's name and the pairing's length the link names, so a
- * link edited to show another name or length fails the handshake and never pairs. */
-export const linkKey = (code: string, agent: string, forMs: number): Buffer =>
-  hkdf(Buffer.from(code, 'base64url'), `tabrika link ${agent} ${forMs}`);
+/** The first connection's key: the link's code bound to the agent's name, the pairing's length and its sites part
+ * (0.11.0, exactly as it stands in the fragment; none in a link of the older form) the link names, so a link edited to
+ * show another name, length or site list fails the handshake and never pairs. */
+export const linkKey = (code: string, agent: string, forMs: number, sites?: string): Buffer =>
+  hkdf(
+    Buffer.from(code, 'base64url'),
+    sites === undefined ? `tabrika link ${agent} ${forMs}` : `tabrika link ${agent} ${forMs} ${sites}`,
+  );
 
 /** The pairing's key K, the same at both ends of the first handshake. */
 export const pairingKey = (socket: TLSSocket): Buffer =>
@@ -57,6 +61,10 @@ export function checkNumber(socket: TLSSocket): string {
   ).padStart(6, '0');
   return `${digits.slice(0, 3)} ${digits.slice(3)}`;
 }
+
+/** A TLS handshake with the other end failed: with the link's key, the browser read the link otherwise (edited, or a
+ * Tabrika there older than the link's form). */
+export class HandshakeError extends Error {}
 
 /** The meeting point refused or could not be reached; `status` is its HTTP status, or 0 when nothing answered. */
 export class MeetingPointError extends Error {
@@ -240,7 +248,7 @@ function handshake(socket: TLSSocket, event: 'secure' | 'secureConnect'): Promis
   });
 }
 
-/** The agent's end of a connection: TLS client with the key it holds. */
+/** The agent's end of a connection: TLS client with the key it holds. A failed handshake is a HandshakeError. */
 export function tlsClient(stream: Duplex, identity: Identity, key: Buffer): Promise<TLSSocket> {
   const socket = tlsConnect({
     socket: stream,
@@ -248,7 +256,9 @@ export function tlsClient(stream: Duplex, identity: Identity, key: Buffer): Prom
     pskCallback: () => ({ psk: key, identity }),
     checkServerIdentity: () => undefined,
   });
-  return handshake(socket, 'secureConnect');
+  return handshake(socket, 'secureConnect').catch((error: unknown) => {
+    throw new HandshakeError(error instanceof Error ? error.message : String(error));
+  });
 }
 
 /** The relay's end of a connection: TLS server, with the key for the identity the agent names (none refuses it). */
@@ -307,6 +317,8 @@ export interface BrowserEndState {
   id: string;
   agent: string;
   forMs: number;
+  /** The link's sites part, as it stood in the fragment (0.11.0); none for a link of the older form. */
+  sites?: string;
   /** The browser seat's secret now. */
   seat: string;
   /** The link's code, until the first handshake: in memory only. */
@@ -521,6 +533,6 @@ export class BrowserEnd {
       return this.state.key === undefined ? undefined : Buffer.from(this.state.key, 'base64url');
     // The link's key works once, before K exists.
     if (this.state.key !== undefined || this.state.code === undefined) return undefined;
-    return linkKey(this.state.code, this.state.agent, this.state.forMs);
+    return linkKey(this.state.code, this.state.agent, this.state.forMs, this.state.sites);
   }
 }

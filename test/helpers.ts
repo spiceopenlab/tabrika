@@ -85,6 +85,9 @@ export class FakeExtension {
   localAnswer: boolean | undefined = true;
   /** Each time the person was asked about a local agent (an allowed name is not asked again). */
   readonly personAsked: { agent: string; all: boolean }[] = [];
+  /** As a 0.11.0 extension does once its rules are set: each pairing with sites in a `pairings` list is held
+   * (`grantHeld`). False stands for one that cannot hold them (no site access) or is older than 0.11.0. */
+  holdsGrants = true;
   /** The asks waiting for the person's click. */
   private readonly localWaiting: ((allow: boolean) => void)[] = [];
   private readonly socket: Socket;
@@ -216,8 +219,13 @@ export class FakeExtension {
         return { result: this.saved.get(request.url) ?? null };
       case 'reload':
         return { result: this.reloadAnswer };
-      case 'pairPrompt':
       case 'pairings':
+        if (this.holdsGrants) {
+          for (const item of request.list) if (item.sites !== undefined) this.send({ event: 'grantHeld', id: item.id });
+        }
+        return { result: null };
+      case 'pairPrompt':
+      case 'closeTabs':
         return { result: null };
       case 'localAsk':
         return { result: false }; // answered in `handle`

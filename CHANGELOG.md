@@ -5,6 +5,47 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.11.0 (2026-12-19)
+
+- **Breaking: a pairing names its sites.** `tabrika pair` now needs `--read <site,…>` and `--write <site,…>` (each a
+  comma list, given as often as needed). With neither it exits 2 (`tabrika: name the sites my-agent needs`): there is no
+  ask for every site. A remote link carries its sites too, and an edited list never pairs. A site covers its
+  subdomains; at most 20 sites; an IP address, `localhost`, a name with no dot, a `.local` or `.internal` name, a `*`,
+  and a shared name such as `github.io` or `co.uk` are refused with the reason, and a pasted web address is cut to its
+  host.
+- **Both computers need 0.11.0 for a remote pairing.** An older Tabrika reads no sites in the link and pairs nothing;
+  the agent is told to update. A pairing made before 0.11.0 ends when 0.11.0 starts, with the usual notification.
+- **A pairing lasts 1 hour unless the agent asks for more.** `--for` still takes 1 minute to 7 days; the default was 8
+  hours.
+- **The Allow page lists the sites, and you may keep less.** Each site shows Read or Write; untick a site, lower a Write
+  site to Read, or pick another length (15 minutes, 1 hour, 8 hours, 1 day, 7 days, or the agent's own). You can never
+  give more than the agent asked, and Allow stays off while no site is ticked.
+- **The browser holds the agent to its sites.** In the pairing's own tabs (never yours), a page or a request to any
+  other site is blocked; other sites give those tabs only scripts, styles, images, fonts and media, with no sign-in. A
+  Read site gets only GET, HEAD and OPTIONS requests and no live socket from them. Addresses of this computer, a private
+  network and a link-local one are blocked for them.
+- **The agent can no longer read a sign-in through the browser's debugging channel.** A pairing that names sites gets a
+  short list of browser commands: no cookies or site data, no download commands, uploads or pasting from your clipboard, no
+  request interception, and response bodies only from its own sites. Cookie and `Authorization` headers are taken out
+  of the network events it hears.
+- **A tab a page of the agent's opens stays in its sites.** If it starts outside them, Tabrika closes it and ends the
+  pairing; a tab already in the pairing that goes elsewhere shows Chrome's blocked page and stays open.
+- **The Tabrika icon's menu names each pairing's sites.** The End item reads "End my-agent: crm.example.com (read) ·
+  until 10:45 · closes 2 tabs", and the notification says when a pairing ended because its time ran out or a tab left its
+  sites. Tabrika needs Chrome's Site access On all sites to hold a pairing; without it the agent waits and the menu says
+  so.
+- **The agent is told what you kept and until when.** `tabrika pair` and `tabrika status` print `Allowed until
+  2026-12-18 10:45 +04:00: crm.example.com (read), mail.example.com (write)`. A refused command says what it may not do
+  and what to ask for.
+- **An answer that gives more than was asked is refused, and tabs close first.** An answer that keeps a site that was not asked, Write
+  on a Read site or a length off the menu is refused with the reason; when a pairing ends, its tabs close before its
+  rules go.
+- **The busy answer names no browser.** When tabs of a name are open, the relay's answer to `tabrika pair` says only
+  that they are open in another browser, and the relay's proof is labelled; a Tabrika older than 0.11.0 on the other end
+  of a tunnel refuses it, so update both.
+- The extension now needs Chrome 128 or later (or a Brave or Edge built on it), for the rule that blocks a file a site
+  sends to save in an agent's tabs.
+
 ## 0.10.2 (2026-12-19)
 
 - **A new agent on this computer waits for one click.** The first time a program with the relay token connects under a

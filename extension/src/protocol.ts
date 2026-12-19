@@ -54,6 +54,27 @@ export interface Operations {
   /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items;
    * and the meeting point the person saved (0.9.0), the one host whose remote links the extension takes. */
   pairings: { request: { port: number; list: PairingItem[]; meetingPoint?: string }; result: null };
+  /** A pairing ended (0.11.0): the extension closes every tab of pairing `pairing` and answers once they are closed,
+   * and the relay sends the pairings without it only after that answer, or after 5 seconds; the extension drops the
+   * pairing's rules once its tabs are closed. The pairing's id is `pairing`, never `id`, which is the request's own.
+   * An extension older than 0.11.0 answers at once, with an error or nothing, and closes nothing: the relay closes the
+   * agent's tabs itself too. */
+  closeTabs: { request: { pairing: string }; result: null };
+}
+
+/** A site of a pairing (0.11.0): a DNS host name as the relay cleans it (lower case, no trailing dot, an international
+ * name in its `xn--` form), which covers its subdomains label by label. `write` false is Read: the browser sends the
+ * site only GET, HEAD and OPTIONS requests from the agent's tabs. Lists of sites are sorted by host. */
+export interface Site {
+  host: string;
+  write: boolean;
+}
+
+/** What the person kept on a pairing link's page with Allow (0.11.0): the sites, each with the same or less access than
+ * asked and none that was not asked, and the length picked from the page's menu, in milliseconds. */
+export interface PairGrant {
+  sites: Site[];
+  forMs: number;
 }
 
 /** A pairing link's page. `link`: the link's own id (0.10.2; `id` before, which the request's id overwrote, so no
@@ -63,8 +84,12 @@ export interface Operations {
  * `mismatch` (the person said the numbers differ), `meeting-point-down` and `stopped` (the agent left before the
  * number was confirmed, 0.10.2). `until`: when an allowed pairing would end, ISO 8601. `host`: the meeting point a
  * remote link goes through. The extension adds states of its own for its page: `restarted` (it or the relay restarted
- * and lost the link), and `local` and `local-all` with `local` set (its ask for a program on this computer, `localAsk`);
- * `grant`: the words of the ask, which the extension writes (pairing.ts, `askText`). */
+ * and lost the link), and `local` and `local-all` with `local` set (its ask for a program on this computer, `localAsk`).
+ * A link that names its sites (0.11.0) adds `sites`: in `ask` the sites the agent asked, once allowed the ones the
+ * person kept; and `askedForMs`, the length the agent asked, which the page's length menu preselects. Its states add
+ * `answer-refused` (the relay did not take the page's answer, `why` saying which part, and the pairing still waits)
+ * and `no-sites` (a remote link of the older form, which names no sites and pairs nothing); the extension adds
+ * `no-access` (it lacks site access on all sites, so it cannot hold a pairing to its sites). */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -82,7 +107,10 @@ export interface PairPrompt {
     | 'stopped'
     | 'restarted'
     | 'local'
-    | 'local-all';
+    | 'local-all'
+    | 'answer-refused'
+    | 'no-sites'
+    | 'no-access';
   agent?: string;
   until?: string;
   browser?: string;
@@ -90,15 +118,22 @@ export interface PairPrompt {
   check?: string;
   why?: string;
   local?: boolean;
-  grant?: string;
+  sites?: Site[];
+  askedForMs?: number;
 }
 
-/** A live pairing of this browser profile, for its End item. */
+/** A live pairing of this browser profile, for its End item; `sites` (0.11.0): the sites it holds, none for a pairing
+ * that names no sites. */
 export interface PairingItem {
   id: string;
   agent: string;
   until: string;
+  sites?: Site[];
 }
+
+/** Why the extension ended a pairing itself (0.11.0): a tab its page opened went outside its sites first, or its time
+ * ran out. */
+export type PairEndWhy = 'a tab left its sites' | 'its time ran out';
 
 /** A downloaded file: its absolute path and its size in bytes. */
 export interface SavedFile {
@@ -145,23 +180,31 @@ export type Event =
   | { event: 'downloadsBubble'; why: string; quiet: boolean; focus: string; agentDownloads: number }
   /** A tab that is not an agent's and not debugged went to one of the relay's pairing links (0.7.0), or to a remote
    * link of the person's meeting point (`remote`: the agent and the length its fragment names, 0.8.0; `host`, the
-   * meeting point's, 0.9.0). */
+   * meeting point's, 0.9.0; `sites`, the fragment's sites part exactly as it stands, which the relay cleans and binds
+   * into the first connection's key, 0.11.0, absent from a link of the older form). */
   | {
       event: 'pairOpened';
       tabId: number;
       id: string;
       code: string;
-      remote?: { agent: string; forMs: number; host: string };
+      remote?: { agent: string; forMs: number; host: string; sites?: string };
     }
   /** The person clicked Allow or Refuse on a pairing link's page; or, `allow: false` (0.10.2), Cancel on a remote
-   * link's page while it waits for the agent or for the number check. */
-  | { event: 'pairAnswer'; id: string; code: string; allow: boolean }
+   * link's page while it waits for the agent or for the number check. `grant` (0.11.0): with Allow on a link that
+   * names its sites, what the person kept. */
+  | { event: 'pairAnswer'; id: string; code: string; allow: boolean; grant?: PairGrant }
   /** The person compared a remote pairing's number with the agent's: the same, or not (0.8.0). */
   | { event: 'pairConfirm'; id: string; code: string; same: boolean }
-  /** The person ended a pairing from the icon's menu. */
-  | { event: 'pairEnd'; id: string }
+  /** The person ended a pairing from the icon's menu; or, with `why` (0.11.0), the extension ended it itself. */
+  | { event: 'pairEnd'; id: string; why?: PairEndWhy }
   /** The person chose Forget for a local agent name in the icon's menu (0.10.2): the relay ends that name's live
    * connections to this browser profile, and its next connection asks the person again. */
-  | { event: 'forgetLocal'; agent: string };
+  | { event: 'forgetLocal'; agent: string }
+  /** This profile's rules hold pairing `id` on each of its open tabs (0.11.0), read back from the browser: sent at each
+   * connection to the relay and when site access comes back. The relay runs none of the pairing's commands until it
+   * hears it after the browser connected, nor after `grantLost`. */
+  | { event: 'grantHeld'; id: string }
+  /** The rules can no longer hold pairing `id` (0.11.0): the extension lost its site access, and closed its tabs. */
+  | { event: 'grantLost'; id: string };
 
 export type ExtensionMessage = Reply | Event;

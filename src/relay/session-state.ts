@@ -38,6 +38,7 @@ const CLEARS: Record<string, string> = {
 };
 
 const ADD_SCRIPT = 'Page.addScriptToEvaluateOnNewDocument';
+const BYPASS = 'Network.setBypassServiceWorker';
 const REMOVE_SCRIPT = 'Page.removeScriptToEvaluateOnNewDocument';
 
 /** Runs a command in the tab's new debugger session. */
@@ -65,6 +66,10 @@ export class SessionState {
       this.settings.set(`${domain}.enable`, { method, params });
     } else if (verb === 'disable') {
       this.settings.delete(`${domain}.enable`);
+    } else if (method === BYPASS && params.bypass !== true) {
+      // A service worker bypass turned off is never set again: a new debugger session starts with it off, and on a
+      // scoped pairing's tab the relay has just turned it on (browser.ts, `prepare`).
+      this.settings.delete(method);
     } else if (SETTERS.has(method) || (domain === 'Emulation' && verb.startsWith('set'))) {
       this.settings.delete(method);
       this.settings.set(method, { method, params });

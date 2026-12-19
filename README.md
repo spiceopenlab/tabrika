@@ -293,11 +293,13 @@ Pair an agent when it should not get as much as an agent with the relay token:
 
 It works like adding a device to a VPN by a link:
 
-1. The agent runs `tabrika pair <its name> …` and sends you the link it prints.
-2. You open the link in the browser profile the agent may use. Tabrika's own page says which agent asks, for how long,
-   and what Allow grants. Nothing happens until you click **Allow**; **Refuse**, or closing the tab, gives it nothing.
-   A link Tabrika cannot take says why (`tabrika: my-agent already has a pairing`, tabs of that name still open, the
-   link's meeting point is not yours).
+1. The agent runs `tabrika pair <its name> --read … --write …` (the sites it needs, below) and sends you the link it
+   prints.
+2. You open the link in the browser profile the agent may use. Tabrika's own page lists the sites the agent asks for,
+   Read or Write each, and for how long. You may keep fewer sites, lower a Write site to Read, or pick another length.
+   Nothing happens until you click **Allow**; **Refuse**, or closing the tab, gives it nothing. A link Tabrika cannot
+   take says why (`tabrika: my-agent already has a pairing`, tabs of that name still open, the link's meeting point is
+   not yours, a link that names no sites).
 3. From another computer only: your page and the agent each show a 6-digit number. Click **Same number** only if the
    agent shows the same one. Different numbers mean something sits between you, and nothing is shared. Until then
    **Cancel** ends it, and an agent that stops connecting for a minute ends it too ("my-agent stopped").
@@ -305,43 +307,107 @@ It works like adding a device to a VPN by a link:
 
 What a pairing gives the agent:
 
-- **One profile, on the web, in its own tabs.** It can do in that profile what you can, on every site you are signed in
-  to, and what it does shows as yours. It never sees your tabs, a `file:` page or a file of your computer.
+- **Only the sites it named, in its own tabs.** In that profile it can do on those sites what you can, with your
+  sign-ins, and what it does shows as yours. It reaches no other site (see Site limits, below), and never sees your
+  tabs, a `file:` page or a file of your computer.
 - **Kept off addresses that name your own network.** It may not open an address that names this computer, a private
   network or a link-local one: `localhost`, a name with no dot (`router`), `.local`, `.lan`, `.internal` and
   `.home.arpa` names, `127.0.0.1`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `100.64.x.x` to
   `100.127.x.x`, `169.254.x.x` and their IPv6 kin. This is a guard on the addresses the agent names, not a sandbox: a
   public name that resolves to a local address, or a site that redirects to one, is not caught.
-- **For a set time.** 8 hours by default; the agent can ask for another length with `--for` (from 1 minute to 7 days).
+- **For a set time.** 1 hour by default; the agent can ask for another length with `--for` (from 1 minute to 7 days),
+  and you can pick another on the page. The time counts from your Allow.
 - **Seen and ended by you.** Your computer shows a notification at every Allow and every end. End it from the Tabrika icon's
   menu (right click, End), with `tabrika unpair <name>`, or with `tabrika uninstall`; its tabs close when it ends.
   `tabrika pairings` lists them.
 
 The link works once, for 10 minutes, and only in a tab of yours (never in an agent's).
 
+#### Site limits
+
+From 0.11.0 a pairing names its sites, and the browser holds the agent to them.
+
+**What the agent names.** Each site is Read (`--read`) or Write (`--write`); both take a comma list and may be given
+more than once. A site covers its subdomains (`crm.example.com` covers `app.crm.example.com`, never
+`notcrm.example.com`). Give at least 1 and at most 20 sites, and only the ones the task needs: a site under another
+asked site, an IP address, `localhost`, a name with no dot, a `.local` or `.internal` name, a `*`, and the shared names
+under which strangers hold sites (`github.io`, `vercel.app`, `co.uk` and the like: ask the exact site, such as
+`app.github.io`) are refused, exit 2, each with the reason. A pasted web address is cut to its host and the command says
+so (`tabrika: took crm.example.com from https://crm.example.com/x`). `--for` is a length from 1 minute to 7 days, 1 hour
+when it is not given. With no site, `tabrika pair` exits 2: `tabrika: name the sites my-agent needs: --read <site> or
+--write <site>`. There is no every-site ask.
+
+**What you can change on the Allow page.** Untick a site, lower a Write site to Read, or pick another length (15
+minutes, 1 hour, 8 hours, 1 day, 7 days, and the agent's own); the page sums up what you changed. You cannot add a site
+or raise Read to Write: Allow gives the agent the same or less than it asked, and Tabrika refuses an answer that gives
+more. Allow stays off while no site is ticked.
+
+**What the browser enforces.** The rules hold in the agent's own tabs, never in yours, and are set before the agent can
+use a tab:
+
+- A tab loads pages, and sends requests, to its sites only. Any other site gets nothing from it but scripts, styles,
+  images, fonts and media, with no sign-in (no cookie, no `Authorization` header, no `Set-Cookie` kept). A page of the
+  agent's that goes to another site shows Chrome's blocked page.
+- A Read site gets only GET, HEAD and OPTIONS requests from the agent's tabs, and no live socket: forms and saves are
+  blocked. This is a rule on the browser's requests, not a promise that nothing changes on the site: a site that
+  changes something on a GET still does. A Write site also gets forms and saves.
+- The agent never sees a sign-in through the browser's debugging channel: it cannot read cookies or site data, the
+  cookie and `Authorization` headers are taken out of the network events it hears, and it cannot read a response from
+  a site that is not one of its sites. It cannot download, upload, paste from your clipboard or intercept requests.
+- Addresses that name this computer, a private network or a link-local one (`localhost`, `192.168.x.x` and the rest)
+  are blocked for the agent's tabs, whatever the site asks them to load.
+- A tab a page of the agent's opens is a pairing tab too; if its first address is not one of the sites, it is closed
+  and the pairing ends.
+- Tabrika needs Chrome's **Site access: On all sites** (Chrome's extension settings, Tabrika). While it lacks it, the
+  agent is answered `tabrika: the browser is not holding the pairing's sites yet` and the Tabrika icon's menu says what
+  is missing.
+
+**How it ends.** At the end of its time; when you click **End** in the Tabrika icon's menu (right click), which names
+each pairing with its sites, its end and the tabs it closes; with `tabrika unpair <name>`; or when a tab it opened
+leaves its sites. Its tabs close first, then its rules go. The agent's next command says `tabrika: my-agent's pairing
+ended (<why>): ask the person again`, and it asks with a new link. If you take Site access away from Tabrika, the
+agent's tabs close and it waits until you give it back. An agent that already holds a pairing cannot ask for a second
+one under its name: `tabrika: my-agent already has a pairing: ask the person to end it (right-click the Tabrika icon,
+End), then ask again`.
+
+**What the agent reads.** `tabrika pair` prints what you kept and until when, in its own computer's time zone, and
+`tabrika status` (with the token file) prints it again:
+
+```
+Allowed until 2026-12-18 10:45 +04:00: crm.example.com (read), mail.example.com (write)
+```
+
+**Older pairings.** A pairing made before 0.11.0 names no sites, and ends when 0.11.0 starts, with the usual
+notification. A link from an older Tabrika (0.10 or before) that names no sites pairs nothing: the page says "This
+link does not say which sites the agent needs".
+
+[SECURITY.md](SECURITY.md) says what these rules do not hold.
+
 #### An agent on this computer
 
 ```sh
-tabrika pair my-agent --token-file ~/my-agent/tabrika.json   # prints http://127.0.0.1:<port>/pair/...
-TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://example.com
+tabrika pair my-agent --read example.com --write mail.example.com --for 2h --token-file ~/my-agent/tabrika.json   # prints http://127.0.0.1:<port>/pair/...
+TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://mail.example.com
 ```
 
 `--expect <browser>` ends the pairing at once when it is allowed in another browser than the one named.
 
 #### An agent on another computer
 
-Both computers need Tabrika 0.9.0 or later. The two ends meet through a **meeting point**, a small service on the
+Both computers need Tabrika 0.11.0 or later: a remote link names its sites, and an older Tabrika there reads none, so
+it pairs nothing (`tabrika: the browser could not open this link as sent (changed, or a Tabrika older than 0.11.0
+there)`; `tabrika update` brings it level). The two ends meet through a **meeting point**, a small service on the
 internet that passes encrypted bytes between them and cannot read them. Tabrika has no meeting point of its own: you
 deploy yours once (below), and tell the agent its address. On the agent's computer:
 
 ```sh
-tabrika pair my-agent --remote tabrika.example.com --token-file ~/my-agent/tabrika.json   # prints https://tabrika.example.com/pair/...
-TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://example.com
+tabrika pair my-agent --remote tabrika.example.com --read example.com --write mail.example.com --for 2h --token-file ~/my-agent/tabrika.json   # prints https://tabrika.example.com/pair/...
+TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://mail.example.com
 ```
 
 `TABRIKA_MEETING_POINT=tabrika.example.com` gives `--remote` its address when none follows it. Send the link in a
 private message, never a shared channel: someone who reads it first could answer it in your place, and the number check
-is what catches that. On the agent's computer, `tabrika tunnel` runs by itself while the agent works and needs nothing
+is what catches that. The link carries the sites, and an edited list never pairs. On the agent's computer, `tabrika tunnel` runs by itself while the agent works and needs nothing
 but the token file.
 
 `tabrika pair --remote` waits up to 22 minutes in all. An agent that cannot read a command's output while it runs
@@ -412,8 +478,8 @@ These are guardrails against a confused or misled agent, not a security boundary
 still run JavaScript in the tabs it sees.
 
 **A paired agent** (above) holds no relay token: its pairing's token works only for its own agent name, in the browser
-profile where you clicked Allow, on its own tabs, on the web only and off your own computer's and network's addresses,
-until the pairing ends; once it ends, its connection is cut and nothing more it sends runs. Anyone on the computer may ask for a link; only a
+profile where you clicked Allow, on its own tabs, on the sites you kept (Read or Write each) and off your own
+computer's and network's addresses, until the pairing ends; once it ends, its connection is cut and nothing more it sends runs. Anyone on the computer may ask for a link; only a
 trusted click on the extension's page answers it, never a click sent by a script, and no agent may open that page or a
 pairing link: the page never shows in a tab an agent owned, attached to or opened, nor in one such a tab opened, and the
 relay refuses the browser's WebAuthn methods to every agent. An agent that can click for you (macOS automation such as System Events) could still allow its own link:

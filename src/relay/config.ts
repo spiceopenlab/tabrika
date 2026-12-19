@@ -165,8 +165,10 @@ function readText(path: string): string | undefined {
 
 /**
  * The relay's answer to a nonce: proof that it holds the token, without sending it. The CLI asks for it before it sends
- * the token, so a program that took the relay's port gets nothing.
+ * the token, so a program that took the relay's port gets nothing. It signs `tabrika proof: <nonce>` (0.11.0), never the
+ * bare nonce, so no other HMAC of the token can be taken from it; a CLI, a tunnel or setup refuses a relay that signs
+ * the bare nonce.
  */
 export function proofOf(token: Buffer, nonce: string): string {
-  return createHmac('sha256', token).update(nonce).digest('hex');
+  return createHmac('sha256', token).update(`tabrika proof: ${nonce}`).digest('hex');
 }

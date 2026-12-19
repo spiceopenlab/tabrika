@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 import { describe, it } from 'node:test';
 import type { TLSSocket } from 'node:tls';
 import { pairingLinkIn, remoteFragment, remoteLinkText } from '../extension/src/pairing.ts';
-import { checkFileOf, pairRemote } from '../src/cli/tunnel.ts';
+import type { Site } from '../extension/src/protocol.ts';
+import { parsePairArgs } from '../src/cli/pair.ts';
+import { checkFileOf, LINK_CHANGED, liveTunnel, pairRemote, tunnelInfoPath } from '../src/cli/tunnel.ts';
 import { meetingPointPath } from '../src/relay/config.ts';
+import { sitesText } from '../src/relay/grant.ts';
 import { Relay } from '../src/relay/relay.ts';
 import {
   agentConnection,
@@ -34,6 +38,12 @@ import { MemoryMeetingPoint, tlsRecordsOnly } from './meeting-point.ts';
 
 const HOUR = 3_600_000;
 const FOR_MS = 8 * HOUR;
+const CRM: Site = { host: 'crm.example.com', write: true };
+const MAIL: Site = { host: 'mail.example.com', write: false };
+/** The one site the tests of a remote pairing in general name, as a pairing must since 0.11.0, and what the person keeps. */
+const EXAMPLE: Site = { host: 'example.com', write: false };
+const EXAMPLE_TEXT = sitesText([EXAMPLE]);
+const KEPT = { sites: [EXAMPLE], forMs: FOR_MS };
 
 /** Waits until `check` holds, or fails the test after `ms`. */
 async function until(check: () => boolean, what: string, ms = 5000): Promise<void> {
@@ -338,21 +348,23 @@ describe("the relay's end of a remote pairing", () => {
       tabId: 7,
       id,
       code,
-      remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+      remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host, sites: EXAMPLE_TEXT },
     });
     const asked = await prompt('ask');
     assert.equal(asked.agent, 'my-agent');
     assert.equal(asked.host, 'meeting.test', 'the page names the meeting point');
     await assert.rejects(
-      agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS)),
+      agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS, EXAMPLE_TEXT)),
       (error: unknown) => error instanceof Error && (error as { status?: number }).status === 503,
       'before Allow the relay is not at the meeting point',
     );
-    extension.send({ event: 'pairAnswer', id, code, allow: true });
+    extension.send({ event: 'pairAnswer', id, code, allow: true, grant: KEPT });
     await prompt('connecting');
     const first = await eventually(
       () =>
-        agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS)).catch(() => undefined),
+        agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS, EXAMPLE_TEXT)).catch(
+          () => undefined,
+        ),
       'the first handshake',
       3000,
     );
@@ -544,7 +556,7 @@ describe("the relay's end of a remote pairing", () => {
     const lines: string[] = [];
     const errors: string[] = [];
     const run = pairRemote(
-      { agent: 'my-agent', tokenFile, forMs: FOR_MS, remote: meetingPoint.host },
+      { agent: 'my-agent', tokenFile, forMs: FOR_MS, remote: meetingPoint.host, sites: [EXAMPLE] },
       {
         meetingPoint,
         sleep: pace,
@@ -568,7 +580,7 @@ describe("the relay's end of a remote pairing", () => {
       tabId: 7,
       id,
       code,
-      remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+      remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host, sites: EXAMPLE_TEXT },
     });
     await prompt('ask');
     const cleanUp = () => rmSync(folder, { recursive: true, force: true });
@@ -587,7 +599,7 @@ describe("the relay's end of a remote pairing", () => {
           tabId: link.tabId,
           id: link.id,
           code: link.code,
-          remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+          remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host, sites: EXAMPLE_TEXT },
         });
         const shown = await eventually(
           () => extension.sent('pairPrompt').find((request) => request.link === link.id),
@@ -596,7 +608,7 @@ describe("the relay's end of a remote pairing", () => {
         );
         assert.equal(shown.state, 'expired');
         assert.equal(shown.agent, 'my-agent');
-        extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+        extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant: KEPT });
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
       const pages = extension.sent('pairPrompt').map(({ state }) => state);
@@ -622,12 +634,12 @@ describe("the relay's end of a remote pairing", () => {
         tabId: 7,
         id,
         code,
-        remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+        remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host, sites: EXAMPLE_TEXT },
       });
       const page = (state: string) => () =>
         extension.sent('pairPrompt').find((request) => request.link === id && request.state === state);
       await eventually(page('ask'), 'the ask', 3000);
-      extension.send({ event: 'pairAnswer', id, code, allow: true });
+      extension.send({ event: 'pairAnswer', id, code, allow: true, grant: KEPT });
       await eventually(page('connecting'), 'connecting', 3000);
       now += 59_000;
       await new Promise((resolve) => setTimeout(resolve, 1300)); // a sweep of the relay's
@@ -636,7 +648,7 @@ describe("the relay's end of a remote pairing", () => {
       await eventually(page('stopped'), 'the stopped page', 3000);
       await eventually(
         () =>
-          agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS)).then(
+          agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS, EXAMPLE_TEXT)).then(
             (socket) => {
               socket.destroy();
               return undefined;
@@ -652,6 +664,106 @@ describe("the relay's end of a remote pairing", () => {
     }
   });
 
+  /** `tabrika pair my-agent --remote --write crm.example.com --read mail.example.com`: the link it printed, opened in
+   * `extension` with its sites part as it stands, or as `edited` gives it. */
+  async function agentAsksSites(meetingPoint: MemoryMeetingPoint, extension: FakeExtension, edited?: string) {
+    const folder = mkdtempSync(join(tmpdir(), 'tabrika-pair-'));
+    const tokenFile = join(folder, 'token.json');
+    const lines: string[] = [];
+    const errors: string[] = [];
+    const run = pairRemote(
+      { agent: 'my-agent', tokenFile, forMs: HOUR, remote: meetingPoint.host, sites: [CRM, MAIL] },
+      {
+        meetingPoint,
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10))),
+        now: Date.now,
+        out: (line) => lines.push(line),
+        err: (line) => errors.push(line),
+        signals: () => () => {},
+      },
+    );
+    const link = new URL(await eventually(() => lines.find((line) => line.startsWith('https://')), 'the link', 3000));
+    const id = link.pathname.split('/').at(-1) ?? '';
+    // `<code>.<agent>.<seconds>.<sites>`: neither the code, the name nor the seconds hold a dot
+    const [code = '', , , ...rest] = link.hash.slice(1).split('.');
+    const sites = rest.join('.');
+    const prompt = (state: string) =>
+      eventually(
+        () => extension.sent('pairPrompt').find((request) => request.link === id && request.state === state),
+        `the ${state} page`,
+        3000,
+      );
+    extension.send({
+      event: 'pairOpened',
+      tabId: 7,
+      id,
+      code,
+      remote: { agent: 'my-agent', forMs: HOUR, host: meetingPoint.host, sites: edited ?? sites },
+    });
+    const asked = await prompt('ask');
+    const cleanUp = () => rmSync(folder, { recursive: true, force: true });
+    return { run, lines, errors, id, code, sites, asked, tokenFile, prompt, cleanUp };
+  }
+
+  it('pairs a link that names its sites, and the agent prints the grant the person kept', () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay);
+      const agentEnd = await agentAsksSites(meetingPoint, extension);
+      try {
+        assert.equal(agentEnd.sites, 'w:crm.example.com,r:mail.example.com', 'sorted by host, each with its access');
+        assert.deepEqual(agentEnd.asked.sites, [CRM, MAIL], 'the page shows the sites the link names');
+        const kept = [{ host: 'crm.example.com', write: false }, MAIL];
+        extension.send({
+          event: 'pairAnswer',
+          id: agentEnd.id,
+          code: agentEnd.code,
+          allow: true,
+          grant: { sites: kept, forMs: HOUR },
+        });
+        await agentEnd.prompt('check');
+        extension.send({ event: 'pairConfirm', id: agentEnd.id, code: agentEnd.code, same: true });
+        assert.equal(await agentEnd.run, 0, agentEnd.errors.join('\n'));
+        assert.ok(
+          agentEnd.lines.some((line) =>
+            /^Allowed until \d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{2}:\d{2}: crm\.example\.com \(read\), mail\.example\.com \(read\)$/.test(
+              line,
+            ),
+          ),
+          agentEnd.lines.join('\n'),
+        );
+      } finally {
+        agentEnd.cleanUp();
+      }
+    }));
+
+  it('pairs nothing from a link whose sites part was edited, and says it could not be opened as sent', () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay);
+      const agentEnd = await agentAsksSites(meetingPoint, extension, 'w:mail.example.com');
+      try {
+        const mail = { host: 'mail.example.com', write: true };
+        assert.deepEqual(agentEnd.asked.sites, [mail], 'the page shows what the edited link names');
+        extension.send({
+          event: 'pairAnswer',
+          id: agentEnd.id,
+          code: agentEnd.code,
+          allow: true,
+          grant: { sites: [mail], forMs: HOUR },
+        });
+        assert.equal(await agentEnd.run, 3);
+        assert.deepEqual(agentEnd.errors, [LINK_CHANGED]);
+        assert.match(LINK_CHANGED, /^tabrika: the browser could not open this link as sent/);
+        assert.equal(existsSync(agentEnd.tokenFile), false, 'no token file');
+        assert.equal(
+          extension.sent('pairPrompt').some((request) => request.link === agentEnd.id && request.state === 'check'),
+          false,
+          'no number to compare: the first handshake never completed',
+        );
+      } finally {
+        agentEnd.cleanUp();
+      }
+    }));
+
   it("ends the pairing and its room on Cancel while it waits for the agent, and the agent's tabrika pair exits 3", () =>
     withRelay(async (meetingPoint, relay) => {
       const extension = await browserFor(meetingPoint, relay);
@@ -665,7 +777,7 @@ describe("the relay's end of a remote pairing", () => {
         await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10)));
       });
       try {
-        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: true });
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: true, grant: KEPT });
         await agentEnd.prompt('connecting');
         extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: false }); // Cancel
         await agentEnd.prompt('refused');
@@ -727,6 +839,24 @@ describe("the relay's end of a remote pairing", () => {
 });
 
 describe('remote links', () => {
+  it('carry the sites sorted by host, whatever order the agent named them in', () => {
+    const fragment = (...args: string[]) => {
+      const asked = parsePairArgs(
+        ['my-agent', '--remote', 'tabrika.example.com', ...args, '--token-file', '/tmp/x.json'],
+        {},
+      );
+      assert.ok(typeof asked !== 'string' && asked.sites !== undefined, String(asked));
+      return sitesText(asked.sites);
+    };
+    const linkSites = 'w:crm.example.com,r:mail.example.com';
+    assert.equal(fragment('--write', 'crm.example.com', '--read', 'mail.example.com'), linkSites);
+    assert.equal(fragment('--read', 'mail.example.com', '--write', 'crm.example.com'), linkSites);
+    assert.equal(
+      fragment('--write', 'mail.example.com', '--read', 'crm.example.com'),
+      'r:crm.example.com,w:mail.example.com',
+    );
+  });
+
   it("carry the agent and the length in the fragment, and are taken on the person's own meeting point only", () => {
     const host = 'tabrika.example.com';
     const link = { id: randomId(), code: randomSecret(), agent: 'my-agent', forMs: FOR_MS };
@@ -751,5 +881,35 @@ describe('remote links', () => {
     assert.equal(remoteFragment(`${link.code}.my-agent.30`), undefined, 'shorter than a minute');
     assert.equal(remoteFragment(`${link.code}.my-agent.${8 * 86_400}`), undefined, 'longer than 7 days');
     assert.equal(remoteFragment(`${link.code}.ma lo.3600`), undefined, 'not an agent name');
+  });
+});
+
+describe("a tunnel's proof", () => {
+  it('is the HMAC of the labelled nonce: a tunnel that signs the bare nonce is not taken', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'tabrika-proof-'));
+    const tokenFile = join(folder, 'token.json');
+    const token = randomSecret();
+    let labelled = true;
+    const server = createHttpServer((req, res) => {
+      const nonce = /^\/proof\/([0-9a-f]+)/.exec(req.url ?? '')?.[1] ?? '';
+      const key = createHash('sha256').update(token).digest('base64url');
+      const signed = createHmac('sha256', key).update(labelled ? `tabrika proof: ${nonce}` : nonce);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ proof: signed.digest('hex') }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      writeFileSync(tunnelInfoPath(tokenFile), JSON.stringify({ v: 1, port, token, pid: process.pid }), {
+        mode: 0o600,
+      });
+      const live = await liveTunnel(tokenFile, randomId());
+      assert.equal(typeof live === 'object' ? live.port : live, port, 'the labelled proof is taken');
+      labelled = false;
+      assert.equal(await liveTunnel(tokenFile, randomId()), undefined, 'the bare one is not');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

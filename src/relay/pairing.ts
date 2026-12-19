@@ -3,12 +3,14 @@
 // with every secret as a hash: the link's code, the claim the asking program reads its token with, and the token.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { checkAnswer, GrantError, keptGrant, type PairGrant, SITES_REQUIRED, type Site, takeSites } from './grant.ts';
 
 /** How long a link can be answered. */
 export const CODE_MS = 10 * 60_000;
 /** How long an allowed pairing waits for its asker to take the token (`ack`) before it ends. */
 export const CLAIM_MS = 10 * 60_000;
-/** A pairing's length when the asker names none: 8 hours. */
+/** A pairing's length when an asker that names no sites gives none: 8 hours, as before 0.11.0 (an asker that names
+ * sites asks 1 hour, grant.ts `ASK_FOR_MS`). */
 export const DEFAULT_FOR_MS = 8 * 60 * 60_000;
 /** The longest a pairing may last: 7 days. */
 export const MAX_FOR_MS = 7 * 24 * 60 * 60_000;
@@ -46,6 +48,9 @@ export interface Pairing {
   why?: string;
   /** A remote pairing (part 2): it goes through the meeting point, and `acked` means the person confirmed the number. */
   remote?: RemoteKept;
+  /** Its sites (0.11.0), sorted by host: the ones the agent asked while it waits, the ones the person kept once allowed
+   * (with `forMs` the length the person picked). None for a pairing that names no sites, as before 0.11.0. */
+  sites?: Site[];
 }
 
 /** What the relay keeps of a remote pairing: the meeting point, the browser seat's secret now, and K once the agent
@@ -62,10 +67,15 @@ export const MISMATCH = 'the person saw another number than the agent';
 export const STOPPED = 'the agent stopped before the number was confirmed';
 /** Why a remote pairing ended when the person clicked Cancel on its page before the number was confirmed. */
 export const CANCELLED = 'the person cancelled it before the number was confirmed';
+/** Why a stored pairing that names no sites ended when the relay loaded, once sites are required. */
+export const UNSCOPED = 'it was made before Tabrika 0.11.0 and names no sites';
 
 /** What a link's page shows: `state` is `ask` while it can be answered. A remote link's page also shows the steps after
- * Allow (`connecting`, `check`) and its ends (`mismatch`, `meeting-point-down`, `stopped`). */
+ * Allow (`connecting`, `check`) and its ends (`mismatch`, `meeting-point-down`, `stopped`). `answer-refused`: the relay
+ * did not take the page's answer (the pairing still waits); `no-sites`: a remote link that names no sites. */
 export type PromptState =
+  | 'answer-refused'
+  | 'no-sites'
   | 'ask'
   | 'allowed'
   | 'refused'
@@ -85,6 +95,29 @@ export interface ClaimView {
   until?: string;
   token?: string;
   why?: string;
+  /** The sites the agent asked while it waits, the ones the person kept once allowed (0.11.0). */
+  sites?: Site[];
+}
+
+/** The person's answer as `Pairings.answer` took it; `why` with `answer-refused`, and `asked`, the ask as the link made it
+ * (the first connection's key binds it), with an Allow. */
+export interface Answered {
+  state: PromptState;
+  pairing?: Pairing;
+  why?: string;
+  asked?: { forMs: number; sites?: Site[] };
+}
+
+/** A stored pairing the relay ended at load, with its room at the meeting point, which the relay ends too. */
+export interface EndedAtLoad {
+  pairing: Pairing;
+  room?: RemoteKept;
+}
+
+/** How a relay's pairings are kept. */
+export interface PairingsOptions {
+  /** Pairings that name no sites are ended at load (grant.ts `SITES_REQUIRED` by default). */
+  sitesRequired?: boolean;
 }
 
 export class PairingError extends Error {
@@ -111,10 +144,14 @@ function sameHash(secret: string, stored: string | undefined): boolean {
 
 const random = (bytes: number): string => randomBytes(bytes).toString('base64url');
 
+/** What every proof of the relay's signs, a label and the nonce (0.11.0): never a bare nonce, so no other HMAC with the
+ * same key can be taken from a `/proof` answer. */
+export const proofText = (nonce: string): string => `tabrika proof: ${nonce}`;
+
 /** The proof a relay gives for a pairing: it holds the pairing's token hash, without sending anything of it. The CLI
  * computes the same from its token, so a program that took the relay's port gets nothing. */
 export function pairingProof(token: string, nonce: string): string {
-  return createHmac('sha256', hash(token)).update(nonce).digest('hex');
+  return createHmac('sha256', hash(token)).update(proofText(nonce)).digest('hex');
 }
 
 /** A duration such as `8h`, `90m`, `2d` or `45s`, in milliseconds; undefined when it is not one. */
@@ -134,16 +171,39 @@ export class Pairings {
 
   /** Told of each pairing that ends by its time, whichever read noticed it first. */
   private readonly onEnded: (pairing: Pairing) => void;
+  private readonly sitesRequired: boolean;
+  /** The stored pairings that named no sites and were ended at load, until the relay takes them. */
+  private endedAtLoad: EndedAtLoad[] = [];
 
-  constructor(file?: string, now: () => number = Date.now, onEnded: (pairing: Pairing) => void = () => {}) {
+  constructor(
+    file?: string,
+    now: () => number = Date.now,
+    onEnded: (pairing: Pairing) => void = () => {},
+    options: PairingsOptions = {},
+  ) {
     this.file = file;
     this.now = now;
     this.onEnded = onEnded;
+    this.sitesRequired = options.sitesRequired ?? SITES_REQUIRED;
     this.load();
   }
 
-  /** A new pairing for `agent`, waiting for the person: its id, the link's code and the asker's claim, each once. */
-  ask(agent: string, forMs = DEFAULT_FOR_MS, expect?: string): { pairing: Pairing; code: string; claim: string } {
+  /** The pairings ended at load because they name no sites (`sitesRequired`), each once: the relay closes their tabs,
+   * ends their rooms and tells the person. */
+  takeEndedAtLoad(): EndedAtLoad[] {
+    const ended = this.endedAtLoad;
+    this.endedAtLoad = [];
+    return ended;
+  }
+
+  /** A new pairing for `agent`, waiting for the person: its id, the link's code and the asker's claim, each once. With
+   * `sites` (cleaned and sorted, grant.ts) the person keeps the same or fewer of them on the page. */
+  ask(
+    agent: string,
+    forMs = DEFAULT_FOR_MS,
+    expect?: string,
+    sites?: Site[],
+  ): { pairing: Pairing; code: string; claim: string } {
     if (!Number.isInteger(forMs) || forMs < 60_000 || forMs > MAX_FOR_MS) {
       throw new PairingError(400, 'tabrika: a pairing lasts from 1 minute to 7 days');
     }
@@ -152,7 +212,10 @@ export class Pairings {
     }
     this.sweep();
     if (this.holding(agent) !== undefined) {
-      throw new PairingError(409, `tabrika: ${agent} already has a pairing; end it first (tabrika unpair ${agent})`);
+      throw new PairingError(
+        409,
+        `tabrika: ${agent} already has a pairing: ask the person to end it (right-click the Tabrika icon, End), then ask again`,
+      );
     }
     if (this.waiting().length >= MAX_WAITING) {
       throw new PairingError(409, `tabrika: ${MAX_WAITING} pairings already wait for an answer; try again later`);
@@ -169,6 +232,7 @@ export class Pairings {
       claimHash: hash(claim),
       state: 'waiting',
       ...(expect === undefined ? {} : { expect: expect.trim() }),
+      ...(sites === undefined ? {} : { sites }),
     };
     this.all.set(pairing.id, pairing);
     this.save();
@@ -178,7 +242,7 @@ export class Pairings {
   /** A remote link the relay had not seen, opened in a browser: a pairing waiting for the person, like `ask`'s, but its
    * id, code, agent and length come from the link the agent made, and it has no claim (the agent's end takes K through
    * the meeting point instead of a token). */
-  remoteAsk(id: string, code: string, agent: string, forMs: number, remote: RemoteKept): Pairing {
+  remoteAsk(id: string, code: string, agent: string, forMs: number, remote: RemoteKept, sites?: Site[]): Pairing {
     if (!ID.test(id) || !SECRET.test(code) || this.all.has(id)) {
       throw new PairingError(400, 'tabrika: not a new remote link');
     }
@@ -201,6 +265,7 @@ export class Pairings {
       claimHash: '',
       state: 'waiting',
       remote,
+      ...(sites === undefined ? {} : { sites }),
     };
     this.all.set(id, pairing);
     this.save();
@@ -222,6 +287,7 @@ export class Pairings {
       this.finish(pairing, 'ended', MISMATCH);
       return 'mismatch';
     }
+    // Its length counts from Allow (`until`, set then), whatever time the number check took.
     pairing.acked = true;
     this.save();
     return 'confirmed';
@@ -260,17 +326,20 @@ export class Pairings {
     return { state: 'used', pairing };
   }
 
-  /** The person's answer, from the extension of the browser profile `install` named `browser`. The first answer wins. */
-  answer(
-    id: string,
-    code: string,
-    allow: boolean,
-    install: string,
-    browser: string,
-  ): { state: PromptState; pairing?: Pairing } {
+  /** The person's answer, from the extension of the browser profile `install` named `browser`. The first answer wins.
+   * An Allow of a pairing that names its sites carries what the person kept (`grant`): the relay takes it only when it
+   * keeps the same or fewer sites, the same or less access, and a length of the menu; else `answer-refused`, with why,
+   * and the pairing still waits. */
+  answer(id: string, code: string, allow: boolean, install: string, browser: string, grant?: unknown): Answered {
     const shown = this.prompt(id, code);
     if (shown.state !== 'ask' || shown.pairing === undefined) return shown;
     const pairing = shown.pairing;
+    const asked = { forMs: pairing.forMs, ...(pairing.sites === undefined ? {} : { sites: pairing.sites }) };
+    const why =
+      allow && pairing.sites !== undefined
+        ? checkAnswer({ sites: pairing.sites, forMs: pairing.forMs }, grant)
+        : undefined;
+    if (why !== undefined) return { state: 'answer-refused', pairing, why };
     if (!allow) {
       this.finish(pairing, 'refused', 'the person refused it');
       return { state: 'refused', pairing };
@@ -280,6 +349,7 @@ export class Pairings {
       this.finish(pairing, 'ended', `allowed in ${browser}, not in the expected ${pairing.expect}`);
       return { state: 'refused', pairing };
     }
+    if (pairing.sites !== undefined) Object.assign(pairing, keptGrant(grant as PairGrant));
     const now = this.now();
     const token = random(32);
     Object.assign(pairing, {
@@ -292,7 +362,7 @@ export class Pairings {
     });
     this.unclaimed.set(pairing.id, token);
     this.save();
-    return { state: 'allowed', pairing };
+    return { state: 'allowed', pairing, asked };
   }
 
   /** What the asker reads with its claim; undefined for a wrong id or claim. */
@@ -307,6 +377,7 @@ export class Pairings {
       ...(pairing.until === undefined ? {} : { until: pairing.until }),
       ...(token === undefined ? {} : { token }),
       ...(pairing.why === undefined ? {} : { why: pairing.why }),
+      ...(pairing.sites === undefined ? {} : { sites: pairing.sites }),
     };
   }
 
@@ -338,7 +409,7 @@ export class Pairings {
   proof(id: string, nonce: string): string | undefined {
     const pairing = this.live(id);
     if (pairing?.tokenHash === undefined) return undefined;
-    return createHmac('sha256', pairing.tokenHash).update(nonce).digest('hex');
+    return createHmac('sha256', pairing.tokenHash).update(proofText(nonce)).digest('hex');
   }
 
   /** Ends a waiting or live pairing. */
@@ -429,8 +500,16 @@ export class Pairings {
           pairing.remote.seat = '';
         }
       }
+      // Once sites are required, a live pairing that names none (made before 0.11.0), or whose sites cannot be read,
+      // ends now: an every-site pairing never outlives the release that holds pairings to their sites.
+      if (this.sitesRequired && (pairing.state === 'waiting' || pairing.state === 'allowed') && !readable(pairing)) {
+        const room = pairing.remote === undefined ? undefined : { ...pairing.remote };
+        this.finish(pairing, 'ended', UNSCOPED, false);
+        this.endedAtLoad.push({ pairing, ...(room === undefined ? {} : { room }) });
+      }
       this.all.set(pairing.id, pairing);
     }
+    if (this.endedAtLoad.length > 0) this.save();
   }
 
   private save(): void {
@@ -438,5 +517,16 @@ export class Pairings {
     const next = `${this.file}.${process.pid}.tmp`;
     writeFileSync(next, `${JSON.stringify({ v: 1, pairings: [...this.all.values()] }, null, 2)}\n`, { mode: 0o600 });
     renameSync(next, this.file);
+  }
+}
+
+/** Whether a stored pairing's sites can be read as an ask's (grant.ts `takeSites`). */
+function readable(pairing: Pairing): boolean {
+  try {
+    takeSites(pairing.sites);
+    return true;
+  } catch (error) {
+    if (error instanceof GrantError) return false;
+    throw error;
   }
 }

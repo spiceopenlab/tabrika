@@ -21,6 +21,7 @@ import { argsOf, type Command, pathOf, spawnOptions } from '../platform/command.
 import { requireSupported, systemOf, windowsFolders } from '../platform/system.ts';
 import type { Download } from '../relay/browser.ts';
 import { type Config, configIfValid, configOrExit, DEFAULT_PORT, homeOf, proofOf } from '../relay/config.ts';
+import { grantText } from '../relay/grant.ts';
 import { pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import { reloadAsk } from '../relay/reload-ask.ts';
@@ -86,10 +87,11 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
   tabrika update                           bring Tabrika to the newest version now (it also does so by itself)
   tabrika mcp [add claude|codex]           serve the same tools over MCP, or add that server to Claude Code or Codex
   tabrika done                             close your tabs and end your browser session
-  tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]
+  tabrika pair <agent> --read <site,…> --write <site,…> --token-file <path> [--for 1h] [--expect <browser>]
                                            ask for a link that lets an agent without access to this Mac's Tabrika
-                                           use the browser profile where the person opens it and clicks Allow
-  tabrika pair <agent> --remote <meeting point> --token-file <path> [--for 8h]
+                                           use those sites (Read or Write each) in the browser profile where the
+                                           person opens it and clicks Allow; they may keep fewer, or less access
+  tabrika pair <agent> --remote <meeting point> --read <site,…> --write <site,…> --token-file <path> [--for 1h]
                                            the same for an agent on another computer: run it there; the link goes
                                            through the person's meeting point, and they confirm the number you see
   tabrika meeting-point [<host> | --off]   the meeting point this Mac's browsers take remote links from: the one you
@@ -739,6 +741,8 @@ async function main(args: string[]): Promise<number> {
       if (status.browsers.length === 0) return fail(3, NO_BROWSER);
       const names = status.browsers.map(({ name }) => name).join(', ');
       console.log(`ok: relay on 127.0.0.1:${config.port}; browsers: ${names}; you are ${agent}`);
+      // A paired agent whose pairing names its sites: what the person kept, and until when, in this computer's zone.
+      if (status.grant !== undefined) console.log(grantText(status.grant.sites, status.grant.until));
       for (const line of outOfStep(status)) console.error(line);
       return 0;
     }

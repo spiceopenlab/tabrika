@@ -12,6 +12,7 @@ import {
   stringParam,
   toCdpError,
 } from './cdp.ts';
+import { checkCommand, redactEvent, SCOPED_DROPS, type ScopedGrant, type Site, Worlds } from './grant.ts';
 import { debug } from './log.ts';
 import type { Pace } from './pace.ts';
 import {
@@ -25,11 +26,18 @@ import {
 
 /** How long an ended pairing's connection may take to hear why before it is cut. */
 const END_GRACE_MS = 250;
+/** How many of its tabs' request addresses a scoped pairing's agent keeps, newest last (Network.getResponseBody). */
+const KEPT_REQUESTS = 2000;
 
 /** What a paired agent's connection checks before each command. */
 export interface PairedConnection {
   /** Why the pairing no longer holds (the message the agent reads), or undefined while it does. */
   ended(): string | undefined;
+  /** For a pairing that names its sites: why the browser does not hold them now (the message the agent reads), or
+   * undefined while it does. */
+  unheld?(): string | undefined;
+  /** The sites a pairing that names them is held to (grant.ts): its commands are an allow-list, its events too. */
+  readonly sites?: readonly Site[];
 }
 
 export class Agent implements Client {
@@ -42,6 +50,10 @@ export class Agent implements Client {
   private readonly paired: PairedConnection | undefined;
   /** Why it may no longer work (its pairing ended, or the person forgot its name) while its connection is being cut. */
   private endedWhy: string | undefined;
+  /** A pairing that names its sites: what it is held to, the worlds it may run in, and its tabs' request addresses. */
+  private readonly scope: ScopedGrant | undefined;
+  private readonly worlds = new Worlds();
+  private readonly requests = new Map<string, string>();
   private readonly socket: WebSocket;
   /** The browser profile it works in. */
   readonly browser: Browser;
@@ -64,6 +76,10 @@ export class Agent implements Client {
     this.pace = pace;
     this.webOnly = webOnly;
     this.paired = paired;
+    this.scope =
+      paired?.sites === undefined
+        ? undefined
+        : { agent: name, sites: paired.sites, requestUrl: (requestId) => this.requests.get(requestId) };
     this.socket = socket;
     this.browser = browser;
     browser.join(this);
@@ -72,8 +88,34 @@ export class Agent implements Client {
     socket.on('error', () => socket.terminate());
   }
 
+  /** Its pairing names its sites: no frame or worker session of a tab reaches it (browser.ts). */
+  get scoped(): boolean {
+    return this.scope !== undefined;
+  }
+
   send(message: CdpMessage): void {
-    if (this.socket.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
+    if (this.socket.readyState !== WebSocket.OPEN) return;
+    const heard = this.scope === undefined || !('method' in message) ? message : this.scopedEvent(message);
+    if (heard !== undefined) this.socket.send(JSON.stringify(heard));
+  }
+
+  /** An event as a scoped pairing's agent hears it (grant.ts): only the Network events listed, without sign-in headers
+   * or cookie fields, and nothing of a world that is not a page's main world or its own. */
+  private scopedEvent(event: Extract<CdpMessage, { method: string }>): CdpMessage | undefined {
+    if (!this.worlds.event(event.sessionId ?? '', event.method, event.params)) return undefined;
+    const heard = redactEvent(event);
+    if (heard?.method === 'Network.requestWillBeSent') {
+      const { requestId, request } = (heard.params ?? {}) as { requestId?: unknown; request?: { url?: unknown } };
+      if (typeof requestId === 'string' && typeof request?.url === 'string') {
+        this.requests.delete(requestId);
+        this.requests.set(requestId, request.url);
+        for (const oldest of this.requests.keys()) {
+          if (this.requests.size <= KEPT_REQUESTS) break;
+          this.requests.delete(oldest);
+        }
+      }
+    }
+    return heard;
   }
 
   close(reason: string): void {
@@ -121,25 +163,60 @@ export class Agent implements Client {
       this.end(ended); // once its refusal is on its way
       throw new CdpError(ended);
     }
+    // A pairing that names its sites runs nothing while the browser does not hold them.
+    const unheld = this.paired?.unheld?.();
+    if (unheld !== undefined) throw new CdpError(unheld);
     const limited =
       pairingRefusal(method, params) ??
       shareRefusal(method, params) ??
       (this.paired === undefined ? undefined : localNetworkRefusal(this.name, method, params)) ??
       (this.webOnly ? webOnlyRefusal(method, params) : undefined);
     if (limited !== undefined) throw new CdpError(limited);
-    switch (verdict(method, sessionId === undefined ? 'browser' : 'tab')) {
-      case 'drop':
-        return {};
-      case 'blocked':
-        throw new CdpError(`tabrika: ${method} is blocked: agents never touch cookies, site data or browser settings`);
-      case 'unknown':
-        throw new CdpError(
-          `tabrika: ${method} is not one Tabrika runs (its allow list, src/relay/policy.ts): ask for it in an issue`,
-        );
-      case 'run':
-        return sessionId === undefined
-          ? this.browserCommand(method, params)
-          : this.browser.command(this, sessionId, method, commandWithoutCookies(method, params));
+    const judged = verdict(method, sessionId === undefined ? 'browser' : 'tab');
+    if (judged === 'blocked') {
+      throw new CdpError(`tabrika: ${method} is blocked: agents never touch cookies, site data or browser settings`);
+    }
+    if (judged === 'unknown') {
+      throw new CdpError(
+        `tabrika: ${method} is not one Tabrika runs (its allow list, src/relay/policy.ts): ask for it in an issue`,
+      );
+    }
+    // A scoped pairing's own allow list, after the relay's. What the relay drops for every agent because it would bring
+    // the browser forward or change its windows is dropped for it too (`SCOPED_DROPS`); the rest of what it drops
+    // (downloads, closing the browser) it is refused by name.
+    if (judged === 'drop' && (this.scope === undefined || SCOPED_DROPS.has(method))) return {};
+    if (this.scope !== undefined) this.checkScoped(method, params, sessionId);
+    if (judged === 'drop') return {};
+    // Its tabs' frames and workers get no session of their own: the relay could not turn off their service worker and
+    // their downloads before they run, so it never asks the browser to attach them.
+    if (this.scope !== undefined && method === 'Target.setAutoAttach') return {};
+    if (sessionId === undefined) return this.browserCommand(method, params);
+    const result = await this.browser.command(this, sessionId, method, commandWithoutCookies(method, params));
+    if (method === 'Page.createIsolatedWorld') {
+      this.worlds.madeContext(sessionId, (result as { executionContextId?: unknown } | undefined)?.executionContextId);
+    }
+    return result;
+  }
+
+  /** Refuses what a scoped pairing may not run (grant.ts `checkCommand`), and notes the worlds it makes. */
+  private checkScoped(method: string, params: Params, sessionId: string | undefined): void {
+    if (this.scope === undefined) return;
+    const session = sessionId ?? '';
+    const url = sessionId === undefined ? undefined : this.browser.tabUrl(this, sessionId);
+    const tabHost = url === undefined ? undefined : tabHostOf(url);
+    const refused = checkCommand(
+      {
+        ...this.scope,
+        context: (context) => this.worlds.allows(session, context),
+        worldName: (name) => this.worlds.hasName(name),
+      },
+      method,
+      params,
+      tabHost,
+    );
+    if (refused !== undefined) throw new CdpError(refused);
+    if (method === 'Page.createIsolatedWorld' || method === 'Page.addScriptToEvaluateOnNewDocument') {
+      this.worlds.made(params.worldName);
     }
   }
 
@@ -182,6 +259,18 @@ export class Agent implements Client {
       default:
         throw new CdpError(`tabrika: ${method} is not available for the whole browser; send it to a tab`);
     }
+  }
+}
+
+/** A tab's address as a scoped pairing's commands are checked against it (grant.ts `checkCommand`): its host for a web
+ * address, empty for about:blank (or an address not known yet), else its scheme, which is no site. */
+function tabHostOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.hostname.replace(/\.$/, '');
+    return parsed.protocol === 'about:' && parsed.pathname === 'blank' ? '' : parsed.protocol;
+  } catch {
+    return url === '' ? '' : 'an address that cannot be read';
   }
 }
 

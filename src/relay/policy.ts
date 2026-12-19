@@ -121,6 +121,10 @@ const ALLOWED = new Set(
   }).flatMap(([domain, methods]) => methods.map((method) => `${domain}.${method}`)),
 );
 
+/** What runs and what is answered empty, for the checks that hold other lists to these (test/grant.test.ts). */
+export const ALLOWED_METHODS: ReadonlySet<string> = ALLOWED;
+export const DROPPED_METHODS: ReadonlySet<string> = DROPPED;
+
 /** The Target methods an agent sends to one tab; every other Target or Browser method goes to the whole browser, which
  * the relay answers itself (agent.ts), and never reaches a tab's debugger. */
 const TAB_TARGET = new Set(['Target.setAutoAttach', 'Target.getTargetInfo']);

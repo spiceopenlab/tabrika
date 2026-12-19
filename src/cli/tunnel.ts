@@ -19,11 +19,13 @@ import type { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
 import { remoteLinkText } from '../../extension/src/pairing.ts';
 import { type System, systemOf } from '../platform/system.ts';
+import { ASK_FOR_MS, grantText, sitesText } from '../relay/grant.ts';
 import { DEFAULT_FOR_MS, pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
 import {
   agentConnection,
   checkNumber,
+  HandshakeError,
   linkBrowserSeat,
   linkKey,
   type MeetingPoint,
@@ -55,6 +57,11 @@ export const PAIRING_ENDED =
 
 /** A remote token file from before the first handshake: no key, so no tunnel. */
 export const NOT_PAIRED_YET = 'tabrika: not paired yet: run tabrika pair --remote';
+
+/** What `tabrika pair --remote` says when the first handshake fails: the browser read the link otherwise than it was
+ * printed (an edited link, or a Tabrika there older than 0.11.0, which reads no sites in it). */
+export const LINK_CHANGED =
+  'tabrika: the browser could not open this link as sent (changed, or a Tabrika older than 0.11.0 there); nothing is paired: send the link again as printed';
 
 /** What the tunnel answers while the person's relay is not at the meeting point (asleep, or Tabrika stopped there). */
 export const BROWSER_AWAY =
@@ -171,12 +178,13 @@ interface Making {
  * holds it; it is removed at every exit. */
 export async function pairRemote(options: PairOptions, io: RemotePairIo): Promise<number> {
   const { tokenFile: path } = options;
-  const forMs = options.forMs ?? DEFAULT_FOR_MS;
+  const forMs = options.forMs ?? (options.sites === undefined ? DEFAULT_FOR_MS : ASK_FOR_MS);
   if (!validLength(forMs)) return failed(io, 2, 'tabrika: a pairing lasts from 1 minute to 7 days');
   const problem = tokenFileProblem(path);
   if (problem !== undefined) return failed(io, 2, problem);
   // A number a run before left (one killed outright, with no time to remove it) is never read as this run's.
   rmSync(checkFileOf(path), { force: true });
+  for (const note of options.notes ?? []) io.out(note);
   const making: Making = { id: randomId(), seat: randomSecret(), made: false, stopped: false };
   let interrupt: (status: number) => void = () => {};
   const interrupted = new Promise<number>((resolve) => {
@@ -264,6 +272,8 @@ async function makeRemotePairing(
   const meetingPoint = io.meetingPoint;
   const id = making.id;
   const code = randomSecret();
+  // The sites ride in the link's fragment, sorted by host, and are bound into the first connection's key.
+  const sites = options.sites === undefined ? undefined : sitesText(options.sites);
   let seat = making.seat;
   try {
     writeNewTokenFile(path, { v: 1, remote: meetingPoint.host, pairing: id, agentSeat: seat, agent });
@@ -294,12 +304,12 @@ async function makeRemotePairing(
   io.out(
     `Send this link to the person. They open it in the browser ${agent} may use and click Allow; both of you will then see a number. It works once, for 10 minutes:`,
   );
-  io.out(remoteLinkText({ id, code, agent, forMs }, meetingPoint.host));
+  io.out(`${remoteLinkText({ id, code, agent, forMs }, meetingPoint.host)}${sites === undefined ? '' : `.${sites}`}`);
 
   // The first connection, with the link's key: it goes through once the person clicked Allow.
   const linkUntil = io.now() + LINK_WAIT_MS;
   const first = await untilDone(io, linkUntil, () =>
-    agentConnection(meetingPoint, id, seat, 'link', linkKey(code, agent, forMs)),
+    agentConnection(meetingPoint, id, seat, 'link', linkKey(code, agent, forMs, sites)),
   );
   if (first === 'gone') {
     // The person's Tabrika ends the room at once on Refuse, and on Cancel after Allow.
@@ -308,8 +318,10 @@ async function makeRemotePairing(
       : drop(3, 'tabrika: the link expired or the person refused it; no pairing was made');
   }
   if (first === 'late') {
-    return abandon(3, 'tabrika: nobody opened the link and clicked Allow in 10 minutes; no pairing was made');
+    const older = sites === undefined ? '' : ' (a Tabrika older than 0.11.0 there ignores a link that names sites)';
+    return abandon(3, `tabrika: nobody opened the link and clicked Allow in 10 minutes${older}; no pairing was made`);
   }
+  if (first instanceof HandshakeError) return abandon(3, LINK_CHANGED);
   if (first instanceof Error) {
     return abandon(4, `tabrika: the first connection failed: ${first.message}; no pairing was made`);
   }
@@ -381,10 +393,17 @@ async function makeRemotePairing(
     return abandon(4, `tabrika: the pairing was not confirmed: ${confirmed.message}`);
   }
   const browser = confirmed.agent?.browser ?? undefined;
-  // The relay's own time: it runs from the person's Allow, which this end never saw.
-  io.out(
-    `tabrika: ${agent} is paired with ${browser ?? 'the browser'} for ${lengthText(forMs)} from the person's Allow.`,
-  );
+  const grant = confirmed.grant;
+  if (grant !== undefined && Array.isArray(grant.sites) && typeof grant.until === 'string') {
+    // What the person kept, and the end by the relay's clock, in this computer's zone.
+    io.out(`tabrika: ${agent} is paired with ${browser ?? 'the browser'}.`);
+    io.out(grantText(grant.sites, grant.until));
+  } else {
+    // The relay's own time: it runs from the person's Allow, which this end never saw.
+    io.out(
+      `tabrika: ${agent} is paired with ${browser ?? 'the browser'} for ${lengthText(forMs)} from the person's Allow.`,
+    );
+  }
   io.out(
     'Use it only once the person says their page showed the same number: a link someone else took first pairs with them, not with the person.',
   );

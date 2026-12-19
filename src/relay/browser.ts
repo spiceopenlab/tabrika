@@ -18,6 +18,12 @@ const MAX_DOWNLOADS = 100;
 const SAVED_FILE_TRIES = 10;
 const SAVED_FILE_WAIT_MS = 300;
 
+/** What the relay hears of pairings from a browser: links opened, answered or ended, and the pairings its rules hold. */
+export type PairingEvent = Extract<
+  Event,
+  { event: 'pairOpened' | 'pairAnswer' | 'pairConfirm' | 'pairEnd' | 'grantHeld' | 'grantLost' }
+>;
+
 /** A download that started in an agent's own tab (never one of the person's): `tabrika download` waits for it. */
 export interface Download {
   /** Chrome's guid of the download. */
@@ -38,6 +44,9 @@ export interface Client {
   readonly allTabs: boolean;
   /** How fast it loads the pages of one site (pace.ts). */
   readonly pace: Pace;
+  /** Its pairing names its sites: it gets no session of a tab's frames or workers, nor their events (the relay has
+   * not turned off their service worker and downloads). */
+  readonly scoped?: boolean;
   send(message: CdpMessage): void;
   close(reason: string): void;
 }
@@ -91,8 +100,9 @@ export class Browser {
   private readonly childTabs = new Map<string, number>();
   /** When each agent's pages last opened tabs through the new-tab guard. */
   private readonly guardedOpens = new Map<string, number[]>();
-  /** The tabs whose new debugger session is being given back the agents' settings: their commands wait for it. */
-  private readonly restoring = new Map<number, Promise<void>>();
+  /** The tabs whose new debugger session is being given back the agents' settings: their commands wait for it. It
+   * resolves to why the tab was left instead, when it could not be readied for its agent. */
+  private readonly restoring = new Map<number, Promise<string | undefined>>();
   /** The downloads of the agents' tabs, by guid, oldest first, with when the relay heard each start. */
   private readonly downloads = new Map<string, { download: Download; started: number; saving: boolean }>();
 
@@ -124,9 +134,12 @@ export class Browser {
     return this.link.install;
   }
 
-  /** Where the relay hears of pairing links and answers in this browser (relay.ts). */
-  onPairing: (event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairConfirm' | 'pairEnd' }>) => void =
-    () => {};
+  /** Where the relay hears of pairing links and answers in this browser, and of the pairings its rules hold (relay.ts). */
+  onPairing: (event: PairingEvent) => void = () => {};
+
+  /** Whether this agent's pairing names its sites (relay.ts): its tabs then bypass the site's service worker and
+   * download nothing, set again at every attach. */
+  scopedAgent: (agent: string) => boolean = () => false;
 
   /** Where the relay hears that the person forgot a local agent name in this browser (relay.ts). */
   onForgetLocal: (agent: string) => void = () => {};
@@ -245,6 +258,12 @@ export class Browser {
     if (session?.client === client) return this.sessionCommand(session, method, params);
     const tabId = this.childTabs.get(sessionId);
     if (tabId !== undefined && this.isOn(client, tabId)) {
+      if (client.scoped === true) {
+        throw new CdpError(
+          `tabrika: ${client.name} may not use a frame's or a worker's session in a pairing scoped to sites`,
+          SESSION_NOT_FOUND,
+        );
+      }
       return this.link.request('command', { tabId, sessionId, method, params });
     }
     throw new CdpError('Session with given id not found.', SESSION_NOT_FOUND);
@@ -252,7 +271,8 @@ export class Browser {
 
   /** A command in an agent's session on a tab, recorded if it sets state. */
   private async sessionCommand(session: Session, method: string, params: Params): Promise<unknown> {
-    await this.restoring.get(session.tabId);
+    const left = await this.restoring.get(session.tabId);
+    if (left !== undefined) throw new CdpError(left);
     const { tabId, state } = session;
     if (method === 'Page.navigate') await this.paced(params.url, session.client.pace);
     else if (method === 'Page.reload') await this.paced(this.tabs.get(tabId)?.url, session.client.pace);
@@ -324,7 +344,16 @@ export class Browser {
     const target = await this.link.request('attach', { tabId });
     for (const mine of this.notices.values()) mine.delete(tabId); // Tabrika works in it again
     this.tabs.set(tabId, target);
-    if (target.agent !== undefined) await this.prepare(tabId);
+    if (target.agent !== undefined) {
+      try {
+        await this.prepare(tabId, target.agent);
+      } catch (error) {
+        // not readied as its pairing needs: the tab is left, and the agent hears why
+        log(`tab ${tabId}:`, error instanceof Error ? error.message : error);
+        this.link.request('detach', { tabId }).catch((detachError: unknown) => log('detach failed:', detachError));
+        throw error;
+      }
+    }
     const attachment = { sessions: new Set<Session>(), children: new Set<string>() };
     this.attachments.set(tabId, attachment);
     return attachment;
@@ -336,8 +365,12 @@ export class Browser {
    * - The new-tab guard, in place before the agent can make the page open a tab.
    * - Focus emulation: Chrome holds a hidden tab's input until its next frame, which never comes, so each click would
    *   take 5 seconds. With it, Chrome renders the tab as if it were on screen; the tab stays behind the person's work.
+   * - For a pairing that names its sites: the site's service worker is bypassed (its requests would carry no tab). It
+   *   must answer within OWN_COMMAND_MS, or this throws a CdpError saying why: the tab is not the agent's to use then.
+   *   Downloads are denied too, but a browser may refuse that command to an extension, so a refusal is only logged:
+   *   the extension's rules block a download's response in the pairing's tabs.
    */
-  private async prepare(tabId: number): Promise<void> {
+  private async prepare(tabId: number, agent: string): Promise<void> {
     const run = (method: string, params: Params) => this.link.request('command', { tabId, method, params });
     const readied = Promise.all([
       run('Runtime.addBinding', { name: GUARD_BINDING }),
@@ -345,7 +378,36 @@ export class Browser {
       run('Runtime.evaluate', { expression: GUARD_SCRIPT }),
       run('Emulation.setFocusEmulationEnabled', { enabled: true }),
     ]).catch((error: unknown) => log(`could not ready tab ${tabId} for its agent:`, error));
-    await this.waitAtMost(readied, `tab ${tabId}: readying it for its agent`);
+    const waited = this.waitAtMost(readied, `tab ${tabId}: readying it for its agent`);
+    if (!this.scopedAgent(agent)) return waited;
+    const held = (method: string, params: Params) =>
+      this.within(run(method, params)).catch((error: unknown) => {
+        throw new Error(`${method}: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    const downloads = this.within(run('Page.setDownloadBehavior', { behavior: 'deny' })).catch((error: unknown) =>
+      log(`tab ${tabId}: the browser kept downloads on, the extension's rules block them:`, error),
+    );
+    try {
+      await Promise.all([waited, held('Network.setBypassServiceWorker', { bypass: true }), downloads]);
+    } catch (error) {
+      throw new CdpError(
+        `tabrika: ${agent} may not use tab ${tabId}: the browser did not turn off its service worker, ` +
+          `which a pairing scoped to sites needs (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  }
+
+  /** The browser's answer to the relay's own command, or a rejection once OWN_COMMAND_MS pass without one. */
+  private async within<T>(work: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`no answer in ${this.ownCommandMs / 1000} s`)), this.ownCommandMs);
+    });
+    try {
+      return await Promise.race([work, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private release(session: Session): void {
@@ -366,6 +428,13 @@ export class Browser {
     this.attachments.delete(tabId);
     for (const child of attachment?.children ?? []) this.childTabs.delete(child);
     return attachment;
+  }
+
+  /** The address of the tab an agent's session (on the tab, or on a frame or worker of it) works in, as last reported. */
+  tabUrl(client: Client, sessionId: string): string | undefined {
+    const session = this.sessions.get(sessionId);
+    const tabId = session?.client === client ? session.tabId : this.childTabs.get(sessionId);
+    return tabId === undefined ? undefined : this.tabs.get(tabId)?.url;
   }
 
   /** Why tabs of the agent's were left to other extensions' frames, if any. */
@@ -444,6 +513,8 @@ export class Browser {
       case 'pairAnswer':
       case 'pairConfirm':
       case 'pairEnd':
+      case 'grantHeld':
+      case 'grantLost':
         this.onPairing(event);
         break;
       case 'forgetLocal':
@@ -474,13 +545,18 @@ export class Browser {
       attachment.children.delete(child);
       this.childTabs.delete(child);
     }
+    // A frame's or a worker's session (another agent on the tab asked for them) never reaches a scoped pairing's agent.
+    const childNews = method === 'Target.attachedToTarget' || method === 'Target.detachedFromTarget';
     if (sessionId === undefined) {
-      for (const session of attachment.sessions) session.client.send({ sessionId: session.id, method, params });
+      for (const session of attachment.sessions) {
+        if (childNews && session.client.scoped === true) continue;
+        session.client.send({ sessionId: session.id, method, params });
+      }
       return;
     }
     // A frame's or a worker's event: once for each agent on the tab.
     for (const client of new Set([...attachment.sessions].map((session) => session.client))) {
-      client.send({ sessionId, method, params });
+      if (client.scoped !== true) client.send({ sessionId, method, params });
     }
   }
 
@@ -527,9 +603,10 @@ export class Browser {
     download.state = 'failed';
   }
 
-  private tabDetached(tabId: number, reason: string): void {
+  private tabDetached(tabId: number, reason: string, byBrowser = true): void {
     const attachment = this.forget(tabId);
-    if (attachment) log(`tab ${tabId}: the browser ended its debugging (${reason})`);
+    if (attachment)
+      log(byBrowser ? `tab ${tabId}: the browser ended its debugging (${reason})` : `tab ${tabId}: ${reason}`);
     const targetId = this.tabs.get(tabId)?.targetId;
     for (const session of attachment?.sessions ?? []) {
       this.sessions.delete(session.id);
@@ -569,14 +646,27 @@ export class Browser {
     this.restoring.set(tabId, restored);
   }
 
-  private async restore(tabId: number, attachment: Attachment): Promise<void> {
-    if (this.tabs.get(tabId)?.agent !== undefined) await this.prepare(tabId);
+  /** Readies the tab again and sets each agent's settings again; why the tab was left instead, when it could not be
+   * readied as its agent's pairing needs: its sessions end, and the commands that waited hear why. */
+  private async restore(tabId: number, attachment: Attachment): Promise<string | undefined> {
+    const agent = this.tabs.get(tabId)?.agent;
+    if (agent !== undefined) {
+      try {
+        await this.prepare(tabId, agent);
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        this.tabDetached(tabId, why, false);
+        this.link.request('detach', { tabId }).catch((detachError: unknown) => log('detach failed:', detachError));
+        return why;
+      }
+    }
     const run = (method: string, params: Params) => this.ownCommand(tabId, method, params);
     for (const session of attachment.sessions) {
       for (const { method, error } of await session.state.replay(run)) {
         log(`tab ${tabId}: could not set ${method} again for ${session.client.name}:`, error);
       }
     }
+    return undefined;
   }
 
   /** A page's answer: a site that says "too many requests" is left alone by every agent for a while (pace.ts). */

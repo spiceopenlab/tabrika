@@ -50,16 +50,24 @@ On Windows in PowerShell, `tabrika` is a `.cmd` command: put a second pair of qu
 ## A paired agent (on another computer, or without access to this computer's Tabrika)
 
 When you cannot read `~/.tabrika` (`%LOCALAPPDATA%\Tabrika` on Windows; a sandbox), or you run on another computer than the person's browser, ask the
-person for one browser profile by a link.
+person for the sites you need in one browser profile, by a link.
 
-1. Ask for the link:
-   - on the person's own computer: `tabrika pair <agent> --token-file <path> [--for 8h] [--expect <browser>]`;
-   - on another computer: `tabrika pair <agent> --remote <their meeting point> --token-file <path> [--for 8h]`. The
+1. Work out the sites before you ask, and ask for the fewest the task needs: each site is `--read` (open and read pages)
+   unless you must send a form or save something, then `--write` for that site only; a site covers its subdomains, so
+   name the one host you need, not a parent. At most 20 sites, a host name with no `https://` needed (a pasted address is
+   cut to its host), no IP address, `localhost`, `.local` or `.internal` name, no `*`, and for a shared name such as
+   `github.io` the exact site (`app.github.io`). Ask for the shortest length that does the task: `--for 30m`; with none you
+   get 1 hour, and the most is 7 days. A command with no site exits 2 (`tabrika: name the sites <agent> needs`): there is
+   no ask for every site. Then ask for the link:
+   - on the person's own computer: `tabrika pair <agent> --read <site,…> --write <site,…> --token-file <path> [--for 2h] [--expect <browser>]`;
+   - on another computer: `tabrika pair <agent> --remote <their meeting point> --read <site,…> --write <site,…> --token-file <path> [--for 2h]`. The
      meeting point is the address the person gave you (or `--remote` with `TABRIKA_MEETING_POINT` set to it). If they
-     have none, point them to the README's "A meeting point of your own". `--expect` is for the person's own computer only.
+     have none, point them to the README's "A meeting point of your own". `--expect` is for the person's own computer
+     only. Both computers need Tabrika 0.11.0 or later (`tabrika update`).
 2. Send the link to the person in a private message, never a channel, with what you need the browser for. It works
-   once, for 10 minutes. They open it in the profile you may use and click Allow there. Never open the link yourself
-   and never click Allow for them, by any means.
+   once, for 10 minutes. They open it in the profile you may use, see your sites with Read or Write each, may keep fewer,
+   lower Write to Read or change the length, and click Allow there. Say in your message why you need each site. Never
+   open the link yourself and never click Allow for them, by any means.
 3. On another computer only: start `tabrika pair --remote … --token-file <path>` in the background (it runs up to 22
    minutes), post the link it prints, then, in the same turn, wait for the file `<path>.check`: it appears after their
    Allow and holds the 6-digit number, `NNN NNN`. Post that number in the same thread and ask them to click Same number
@@ -67,12 +75,32 @@ person for one browser profile by a link.
    paired (exit 0), and start only after the person says in that thread that they saw your number: a link someone else
    read first would pair you with them. Exit 3 with `tabrika: the person refused` means no: do not ask again unasked.
    To give up, stop the command (SIGTERM or Ctrl+C): it ends the link, and removes the token file and `<path>.check`.
-4. Run every command with `TABRIKA_TOKEN_FILE=<path>` (on another computer, a local tunnel starts by itself). You work
-   in that profile alone, on the web only (no `file:` page, no upload of a file of the computer, and no address that
-   names the person's own computer or network, such as `localhost`, `router`, `nas.local` or `192.168.x.x`: Tabrika
-   refuses the address you name, which is a guard, not a sandbox, so never reach their network by other means), in your
-   own tabs (`TABRIKA_TABS=all` is refused), until the time `tabrika pair` printed or until the person ends it; your
-   tabs then close.
+4. Read what `tabrika pair` prints when you are paired: `Allowed until 2026-12-18 10:45 +04:00: crm.example.com (read),
+   mail.example.com (write)`. That is what the person kept, which may be less than you asked (a site left out, a Write
+   lowered to Read, a shorter time); `tabrika status` with the token file says it again. Work with that list only, and
+   if the task needs more, tell the person which site or access and why, and ask for a new pairing once the first has
+   ended.
+5. Run every command with `TABRIKA_TOKEN_FILE=<path>` (on another computer, a local tunnel starts by itself). You work
+   in that profile alone, on the sites you were given, on the web only (no `file:` page, no upload, no download, no
+   cookie or storage, no address that names the person's own computer or network, such as `localhost`, `router`,
+   `nas.local` or `192.168.x.x`: Tabrika refuses the address you name, which is a guard, not a sandbox, so never reach
+   their network by other means), in your own tabs (`TABRIKA_TABS=all` is refused), until the time `tabrika pair`
+   printed or until the person ends it; your tabs then close. The browser holds you to the list: a page outside it
+   shows a blocked page, a Read site's forms and saves are blocked, and the browser shows you no sign-in header. Do not
+   look for another way round.
+
+What a refused command says (each ends with what to do):
+
+| You read                                                                                                       | Do                                                                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tabrika: <agent> may not open <host>: its sites are <list>; ask the person for a new pairing that names it`   | Stay on the list; if the task needs that site, ask the person for a new pairing that names it                                                          |
+| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                           | That method is not available to a paired agent (cookies, storage, files, downloads, requests): use the page instead, or ask the person to do that step |
+| `tabrika: <agent> may not open local or private network addresses`                                             | Never reach the person's network; say what you needed                                                                                                  |
+| `tabrika: the browser is not holding the pairing's sites yet: ask the person to right-click the Tabrika icon…` | Tell the person; the icon's menu says what is missing (often Site access On all sites); then try again                                                 |
+| `tabrika: <agent>'s pairing ended (<why>): ask the person again`                                               | Its time ran out, the person ended it or a tab left its sites: ask for a new pairing, with what you still need                                         |
+| `tabrika: <agent> already has a pairing: ask the person to end it…`                                            | Use the pairing you hold, or ask the person to end it                                                                                                  |
+| `tabrika: this computer's Tabrika is older than 0.11.0 …` or `… could not open this link as sent …`            | `tabrika update` on that computer, then send the link again as printed                                                                                 |
+| `net::ERR_BLOCKED_BY_CLIENT` or Chrome's blocked page in a tab of yours                                        | The site is not one of yours, or a Read site refused a form or a save: ask for Write on that site only if the task needs it                            |
 
 The token file is a secret: never print, copy or commit it. `tabrika pairings`, `tabrika unpair <agent>` and
 `tabrika meeting-point` are the person's: they need their own computer's token.

@@ -9,6 +9,7 @@ import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { dirname } from 'node:path';
 import { type System, systemOf } from '../platform/system.ts';
 import { meetingPointHost } from '../relay/config.ts';
+import { GrantError, grantText, parseSites, SITES_REQUIRED, type Site, sitesText } from '../relay/grant.ts';
 import { MAX_FOR_MS, parseDuration } from '../relay/pairing.ts';
 import { othersWhoCanRead, writeSecretFile } from './windows.ts';
 
@@ -173,10 +174,20 @@ export interface PairOptions {
   /** The agent is on another computer: pair through the browser owner's meeting point at this host
    * (src/cli/tunnel.ts). */
   remote?: string;
+  /** The sites it asks for (0.11.0), cleaned and sorted by host, each Read or Write (grant.ts). */
+  sites?: Site[];
+  /** What the cleaning changed, as the lines the CLI prints before it asks. */
+  notes?: string[];
 }
 
 export const PAIR_USAGE =
-  'usage: tabrika pair <agent> [--for <8h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote <meeting point> [--for <8h|90m|2d>] --token-file <path>';
+  'usage: tabrika pair <agent> --read <site,…> --write <site,…> [--for <1h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote <meeting point> --read <site,…> --write <site,…> [--for <1h|90m|2d>] --token-file <path>';
+
+/** How `tabrika pair` reads its options. */
+export interface PairArgsOptions {
+  /** Whether it needs sites (grant.ts `SITES_REQUIRED` by default; tests set it). */
+  sitesRequired?: boolean;
+}
 
 /** `--remote` with no address: Tabrika names no meeting point of its own. */
 export const REMOTE_NEEDS_HOST =
@@ -187,10 +198,17 @@ export const validLength = (forMs: number): boolean =>
   Number.isInteger(forMs) && forMs % 1000 === 0 && forMs >= 60_000 && forMs <= MAX_FOR_MS;
 
 /** The options of `tabrika pair`, or the message that says what is wrong with them. `--remote` takes the meeting
- * point's address, or TABRIKA_MEETING_POINT when no address follows it. */
-export function parsePairArgs(args: readonly string[], env: NodeJS.ProcessEnv = process.env): PairOptions | string {
+ * point's address, or TABRIKA_MEETING_POINT when no address follows it. `--read` and `--write` take sites, each a
+ * comma list and each given as often as needed. */
+export function parsePairArgs(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  { sitesRequired = SITES_REQUIRED }: PairArgsOptions = {},
+): PairOptions | string {
   let agent: string | undefined;
   const options: Partial<PairOptions> = {};
+  const read: string[] = [];
+  const write: string[] = [];
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] ?? '';
     const value = args[at + 1];
@@ -200,10 +218,18 @@ export function parsePairArgs(args: readonly string[], env: NodeJS.ProcessEnv = 
         options.remote = value;
         at++;
       } else options.remote = env.TABRIKA_MEETING_POINT ?? '';
-    } else if (arg === '--for' || arg === '--expect' || arg === '--token-file') {
+    } else if (
+      arg === '--for' ||
+      arg === '--expect' ||
+      arg === '--token-file' ||
+      arg === '--read' ||
+      arg === '--write'
+    ) {
       if (value === undefined || value.startsWith('--')) return `tabrika: ${arg} needs a value. ${PAIR_USAGE}`;
       at++;
       if (arg === '--token-file') options.tokenFile = value;
+      else if (arg === '--read') read.push(value);
+      else if (arg === '--write') write.push(value);
       else if (arg === '--expect') options.expect = value;
       else {
         const forMs = parseDuration(value);
@@ -217,6 +243,22 @@ export function parsePairArgs(args: readonly string[], env: NodeJS.ProcessEnv = 
   if (agent === undefined || !AGENT_NAME.test(agent))
     return `tabrika: name the agent (letters, digits, - and _). ${PAIR_USAGE}`;
   if (options.tokenFile === undefined) return `tabrika: say where the token goes with --token-file. ${PAIR_USAGE}`;
+  if (options.forMs !== undefined && options.forMs > MAX_FOR_MS) return 'tabrika: at most 7 days';
+  if (read.length > 0 || write.length > 0) {
+    const notes: string[] = [];
+    try {
+      options.sites = parseSites(read, write, notes);
+    } catch (error) {
+      if (error instanceof GrantError) return error.message;
+      throw error;
+    }
+    // `--read ,` names no site: never an every-site ask.
+    if (options.sites.length === 0) return `tabrika: name the sites ${agent} needs: --read <site> or --write <site>`;
+    options.notes = notes;
+  }
+  if (options.sites === undefined && sitesRequired) {
+    return `tabrika: name the sites ${agent} needs: --read <site> or --write <site>`;
+  }
   if (options.remote !== undefined) {
     if (options.remote === '') return REMOTE_NEEDS_HOST;
     const host = meetingPointHost(options.remote);
@@ -263,6 +305,8 @@ interface Asked {
   link: string;
   claim: string;
   codeUntil: string;
+  /** The sites as the relay holds them (0.11.0); none from an older relay. */
+  sites?: Site[];
 }
 
 interface State {
@@ -271,12 +315,19 @@ interface State {
   until?: string;
   token?: string;
   why?: string;
+  /** The sites the person kept, once allowed (0.11.0). */
+  sites?: Site[];
 }
+
+/** What `tabrika pair` says when this computer's relay does not echo the sites it asked for: it is older than 0.11.0. */
+export const relayTooOld = (agent: string): string =>
+  `tabrika: this computer's Tabrika is older than 0.11.0 and cannot hold ${agent} to its sites: run tabrika update`;
 
 /** `tabrika pair`: the exit status, 0 once the token file is written. */
 export async function pair(options: PairOptions, port: number, io: PairIo): Promise<number> {
   const problem = tokenFileProblem(options.tokenFile);
   if (problem !== undefined) return failed(io, 2, problem);
+  for (const note of options.notes ?? []) io.out(note);
   const base = `http://127.0.0.1:${port}`;
   let asked: Asked;
   try {
@@ -285,6 +336,7 @@ export async function pair(options: PairOptions, port: number, io: PairIo): Prom
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         agent: options.agent,
+        ...(options.sites === undefined ? {} : { sites: options.sites }),
         ...(options.forMs === undefined ? {} : { forMs: options.forMs }),
         ...(options.expect === undefined ? {} : { expect: options.expect }),
       }),
@@ -296,6 +348,18 @@ export async function pair(options: PairOptions, port: number, io: PairIo): Prom
   } catch {
     const computer = systemOf() === 'win32' ? 'PC' : 'Mac';
     return failed(io, 4, `tabrika: the relay does not answer on port ${port}. Is Tabrika running on this ${computer}?`);
+  }
+  // A relay that does not echo the sites would pair every site: the link is never given, and nobody can answer it (it
+  // lapses in 10 minutes, as a link of an interrupted ask does).
+  if (options.sites !== undefined) {
+    if (!Array.isArray(asked.sites)) return failed(io, 1, relayTooOld(options.agent));
+    if (sitesText(asked.sites) !== sitesText(options.sites)) {
+      return failed(
+        io,
+        1,
+        `tabrika: this computer's Tabrika did not take the sites ${options.agent} asked for; no link was given: run tabrika update, then ask again`,
+      );
+    }
   }
   io.out(
     `Open this link in the browser profile ${options.agent} may use, and click Allow there. It works once, for 10 minutes:`,
@@ -353,9 +417,14 @@ async function keep(
         signal: AbortSignal.timeout(5000),
       });
       if (response.ok) {
-        io.out(
-          `tabrika: ${options.agent} can use ${state.browser ?? 'the browser'} until ${state.until ?? 'its end'}.`,
-        );
+        if (options.sites !== undefined && Array.isArray(state.sites) && state.until !== undefined) {
+          io.out(`tabrika: ${options.agent} is paired with ${state.browser ?? 'the browser'}.`);
+          io.out(grantText(state.sites, state.until));
+        } else {
+          io.out(
+            `tabrika: ${options.agent} can use ${state.browser ?? 'the browser'} until ${state.until ?? 'its end'}.`,
+          );
+        }
         io.out(`Run it with TABRIKA_TOKEN_FILE=${options.tokenFile}`);
         return 0;
       }

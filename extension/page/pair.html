@@ -47,6 +47,14 @@
         border-radius: 12px;
         padding: 28px;
       }
+      @media (max-width: 420px) {
+        body {
+          padding: 16px 12px;
+        }
+        main {
+          padding: 20px;
+        }
+      }
       .brand {
         margin: 0 0 16px;
         color: var(--muted);
@@ -57,6 +65,7 @@
         font-size: 22px;
         line-height: 1.3;
         outline: none;
+        overflow-wrap: anywhere;
       }
       p {
         margin: 0 0 12px;
@@ -69,7 +78,8 @@
         display: flex;
         gap: 12px;
         justify-content: flex-end;
-        margin-top: 24px;
+        flex-wrap: wrap;
+        margin-top: 20px;
       }
       button {
         font: inherit;
@@ -85,7 +95,9 @@
         color: var(--accent);
         font-weight: 600;
       }
-      button:focus-visible {
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
         outline: 3px solid var(--ring);
         outline-offset: 2px;
       }
@@ -102,6 +114,104 @@
       .why {
         overflow-wrap: anywhere;
       }
+      .choice {
+        border: 0;
+        margin: 0;
+        padding: 0;
+        min-width: 0;
+      }
+      .choice:disabled {
+        opacity: 0.55;
+      }
+      .sites {
+        list-style: none;
+        margin: 0 0 12px;
+        padding: 0;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+      }
+      .sites > li {
+        display: grid;
+        grid-template-columns: auto 1fr auto;
+        column-gap: 10px;
+        row-gap: 2px;
+        align-items: center;
+        padding: 10px 12px;
+        border-top: 1px solid var(--line);
+      }
+      .sites > li:first-child {
+        border-top: 0;
+      }
+      .sites input {
+        width: 18px;
+        height: 18px;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .host {
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .sites > li.off .host {
+        color: var(--muted);
+        font-weight: 400;
+        text-decoration: line-through;
+      }
+      .sites > li.off .words {
+        opacity: 0.6;
+      }
+      .words {
+        grid-column: 2 / 4;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .fixed {
+        color: var(--muted);
+        font-size: 14px;
+        padding: 0 4px;
+      }
+      select {
+        font: inherit;
+        font-size: 14px;
+        padding: 4px 8px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--card);
+        color: var(--text);
+      }
+      .key {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin: 0 0 12px;
+      }
+      .summary {
+        font-size: 14px;
+        border-left: 3px solid var(--accent);
+        padding: 4px 10px;
+      }
+      .hint,
+      .status {
+        font-size: 14px;
+        text-align: right;
+        margin: 12px 0 0;
+      }
+      .hint {
+        color: var(--muted);
+      }
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
       [hidden],
       .buttons[hidden] {
         display: none;
@@ -112,10 +222,23 @@
     <main aria-live="polite">
       <p class="brand">Tabrika</p>
       <h1 id="title" tabindex="-1">Checking this link…</h1>
-      <p id="grant" hidden></p>
+      <p id="lead" hidden></p>
       <p id="why" class="why" hidden></p>
       <p id="number" class="number" hidden></p>
+      <fieldset id="choice" class="choice" hidden>
+        <legend class="visually-hidden">The sites and the length</legend>
+        <ul id="sites" class="sites"></ul>
+        <p class="key">Each site includes its subdomains.</p>
+        <p class="row">
+          <label for="length">For</label>
+          <select id="length"></select>
+          <span class="muted">then it ends by itself</span>
+        </p>
+        <p id="summary" class="summary" hidden></p>
+      </fieldset>
       <p id="detail" class="muted"></p>
+      <p id="hint" class="hint" hidden></p>
+      <p id="status" class="status" hidden></p>
       <div id="buttons" class="buttons" hidden>
         <button id="cancel" type="button" hidden>Cancel</button>
         <button id="refuse" type="button">Refuse</button>

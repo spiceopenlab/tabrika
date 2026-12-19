@@ -358,7 +358,7 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
   });
 
   it("needs the browser owner's meeting point: Tabrika names none of its own", () => {
-    const file = ['--token-file', '/tmp/never-written.json'];
+    const file = ['--token-file', '/tmp/never-written.json', '--read', 'example.com']; // sites: a pairing names them since 0.11.0
     const none = parsePairArgs(['my-agent', '--remote', ...file], {});
     assert.equal(none, REMOTE_NEEDS_HOST);
     assert.match(REMOTE_NEEDS_HOST, /#a-meeting-point-of-your-own$/, 'it says how to deploy one');
@@ -384,7 +384,17 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
 
   it('refuses --expect with --remote, and gives up cleanly when the person ends the pairing before the number', async () => {
     const refused = parsePairArgs(
-      ['my-agent', '--remote', 'tabrika.example.com', '--expect', 'Brave', '--token-file', '/tmp/never-written.json'],
+      [
+        'my-agent',
+        '--remote',
+        'tabrika.example.com',
+        '--expect',
+        'Brave',
+        '--token-file',
+        '/tmp/never-written.json',
+        '--read',
+        'example.com',
+      ],
       {},
     );
     assert.equal(typeof refused, 'string');

@@ -10,7 +10,7 @@
 // The relay checks the host's proof before it sends its own, so a stranger who connects learns nothing it could use;
 // the host forwards nothing of the browser's until the relay's proof checks, so a stranger who took the port gets
 // nothing either. Each proof carries a label of its own and both fresh nonces: neither can be replayed, reflected, or
-// taken from the relay's `/proof` answer, which signs a bare nonce.
+// taken from the relay's `/proof` answer, which signs the nonce under a label of its own (`tabrika proof: <nonce>`).
 //
 // `ends` is the connection itself: the host's port and the relay's, each on 127.0.0.1, as each side sees them (the
 // host its own port and the one it connected to, the relay the one that connected and its own). A stranger that took
