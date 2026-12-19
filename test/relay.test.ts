@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { createServer as createNetServer, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
-import { proofOf } from '../src/relay/config.ts';
+import { meetingPointPath, proofOf } from '../src/relay/config.ts';
 import { GUARD_BINDING } from '../src/relay/guard.ts';
+import { ExtensionLink } from '../src/relay/link.ts';
 import { isLook } from '../src/relay/memory.ts';
-import { pairingProof } from '../src/relay/pairing.ts';
+import { type Pairings, pairingProof } from '../src/relay/pairing.ts';
+import { localNetworkRefusal } from '../src/relay/policy.ts';
 import type { RelayStatus } from '../src/relay/relay.ts';
 import { Relay } from '../src/relay/relay.ts';
+import { linkBrowserSeat, randomId, randomSecret } from '../src/relay/remote.ts';
 import { agentsAtWork } from '../src/setup/relay-busy.ts';
 import { VERSION } from '../src/version/version.ts';
 import { AgentClient, AUTH, FakeExtension, refusal, startRelay, type TestRelay, TOKEN, until } from './helpers.ts';
@@ -225,6 +232,7 @@ describe('tabs', () => {
   });
 
   it("closes the agent's tabs in every browser when it is done", async () => {
+    extension.localAllowed.set('alice', { all: false }); // the person allowed it before
     extension.addTab('https://a.example', 'alice');
     extension.addTab('https://b.example', 'alice');
     extension.addTab('https://c.example', 'bob');
@@ -237,6 +245,7 @@ describe('tabs', () => {
   });
 
   it('answers done even when a browser fails, and keeps running', async () => {
+    extension.localAllowed.set('alice', { all: false });
     extension.failures.set('listTargets', 'the browser is busy');
     const done = await fetch(`http://127.0.0.1:${relay.config.port}/done/alice`, { method: 'POST', headers: AUTH });
     assert.deepEqual(await done.json(), { closed: 0 });
@@ -1184,7 +1193,8 @@ describe('downloads', () => {
     }, 'the saved file');
     assert.equal(done.path, '/Users/me/Downloads/report.csv');
     assert.equal(extension.sent('findDownload')[0]?.url, 'https://bank.example/report.csv');
-    assert.deepEqual(await downloadsOf('b'), []);
+    extension.localAllowed.set('b', { all: false });
+    assert.deepEqual(await downloadsOf('b'), [], "another agent's list holds none of them");
   });
 
   it("never gives an agent a download from one of the person's tabs", async () => {
@@ -1259,7 +1269,7 @@ describe('pairing by a link', () => {
   async function allow(where: FakeExtension, link: Link, tabId = 70): Promise<string> {
     where.send({ event: 'pairOpened', tabId, id: link.id, code: link.code });
     await until(
-      () => where.sent('pairPrompt').some((prompt) => prompt.id === link.id && prompt.state === 'ask'),
+      () => where.sent('pairPrompt').some((prompt) => prompt.link === link.id && prompt.state === 'ask'),
       'the ask',
     );
     where.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
@@ -1355,6 +1365,11 @@ describe('pairing by a link', () => {
     assert.deepEqual((await post('/done/my-agent', undefined, bearer(token))).body, { closed: 1 });
     assert.equal(edge.sent('closeTab').length, 0);
     assert.equal((await call('/downloads/my-agent', { headers: bearer(token) })).status, 200);
+    assert.equal(
+      (await call('/downloads/my-agent', { headers: AUTH })).status,
+      200,
+      "the relay token, a pairing's name",
+    );
     assert.equal((await post('/done/other', undefined, bearer(token))).status, 403);
     assert.equal((await call('/pairings', { headers: bearer(token) })).status, 403);
   });
@@ -1531,6 +1546,152 @@ describe('pairing by a link', () => {
     }
     assert.equal((await client.call('Page.navigate', { url: 'http://127.0.0.1:9/pairs' }, session)).error, undefined);
   });
+
+  it('says why a remote link cannot be used when its agent already has a pairing, and nothing secret', async () => {
+    writeFileSync(meetingPointPath(relay.config.home), 'meeting.test\n'); // `tabrika meeting-point`
+    const held = await paired('my-agent');
+    const id = randomId();
+    const code = randomSecret();
+    brave.send({
+      event: 'pairOpened',
+      tabId: 80,
+      id,
+      code,
+      remote: { agent: 'my-agent', forMs: 3_600_000, host: 'meeting.test' },
+    });
+    const shown = await until(() => brave.sent('pairPrompt').find((prompt) => prompt.link === id), 'the page');
+    assert.equal(shown.state, 'unknown');
+    assert.equal(shown.why, 'tabrika: my-agent already has a pairing');
+    const text = JSON.stringify(shown);
+    for (const secret of [code, linkBrowserSeat(code), held.code, held.claim, held.token, TOKEN]) {
+      assert.ok(!text.includes(secret), 'the page gets no token, code or seat');
+    }
+  });
+
+  it('refuses WebAuthn to a paired agent and to one with the relay token, without reaching the browser', async () => {
+    const { token } = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(token));
+    agents.push(mine);
+    const local = await agent('local-agent', '?browser=edge');
+    for (const client of [mine, local]) {
+      const target = await client.run('Target.createTarget', { url: 'https://example.com' });
+      const session = await client.attach(String(target.targetId));
+      for (const method of ['WebAuthn.enable', 'WebAuthn.addVirtualAuthenticator']) {
+        const reply = await client.call(method, { options: { protocol: 'ctap2', transport: 'usb' } }, session);
+        assert.match(reply.error?.message ?? '', /is not one Tabrika runs/, method);
+      }
+    }
+    const sent = [brave, edge, extension].flatMap((each) => each.sent('command'));
+    assert.deepEqual(
+      sent.filter(({ method }) => method.startsWith('WebAuthn.')),
+      [],
+    );
+  });
+
+  it("keeps a paired agent off the person's own computer and network, and leaves an agent with the token as it was", async () => {
+    const { token } = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(token));
+    agents.push(mine);
+    const refused = /^tabrika: my-agent may not open local or private network addresses$/;
+    const target = await mine.run('Target.createTarget', { url: 'https://crm.example.com/' });
+    const session = await mine.attach(String(target.targetId));
+    const commandsBefore = brave.sent('command').length;
+    for (const url of [
+      'http://127.0.0.1:8080/',
+      'http://localhost:3000/',
+      'http://app.localhost/',
+      'http://192.168.1.10/',
+      'http://169.254.169.254/',
+      'http://[::1]/',
+      'http://10.1.2.3/',
+      'http://172.20.0.1/',
+      'http://[fe80::1]/',
+      'http://[::ffff:127.0.0.1]/',
+      'http://0x7f000001/',
+    ]) {
+      const went = await mine.call('Page.navigate', { url }, session);
+      assert.match(went.error?.message ?? '', refused, url);
+      const opened = await mine.call('Target.createTarget', { url });
+      assert.match(opened.error?.message ?? '', refused, url);
+    }
+    assert.equal(brave.sent('command').length, commandsBefore, 'nothing of it reached the browser');
+    assert.equal(brave.sent('openTab').length, 1);
+    assert.equal((await mine.call('Page.navigate', { url: 'https://crm.example.com/' }, session)).error, undefined);
+    const local = await agent('local-agent', '?browser=edge');
+    assert.ok(await local.run('Target.createTarget', { url: 'http://localhost:3000/' }));
+  });
+
+  it('takes a name with no dot, a local suffix and shared address space for local, by the address the agent names', () => {
+    const refused = 'tabrika: my-agent may not open local or private network addresses';
+    for (const url of [
+      'http://router/',
+      'http://router./',
+      'http://ip6-localhost/',
+      'http://localhost.localdomain/',
+      'http://nas.local/',
+      'http://printer.lan/',
+      'http://db.internal/',
+      'http://box.home.arpa/',
+      'http://home.arpa/',
+      'http://100.64.0.1/',
+      'http://100.127.255.254/',
+      'http://[::ffff:100.64.0.1]/',
+    ]) {
+      assert.equal(localNetworkRefusal('my-agent', 'Page.navigate', { url }), refused, url);
+      assert.equal(localNetworkRefusal('my-agent', 'Target.createTarget', { url }), refused, url);
+    }
+    for (const url of [
+      'https://crm.example.com/',
+      'http://100.63.255.255/',
+      'http://100.128.0.1/',
+      'https://local.example.com/',
+      'https://internal.example.com/',
+      'about:blank',
+    ]) {
+      assert.equal(localNetworkRefusal('my-agent', 'Page.navigate', { url }), undefined, url);
+    }
+  });
+
+  it("refuses a new tab to a local address that a page in a paired agent's tab asks for", async () => {
+    const { token } = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(token));
+    agents.push(mine);
+    const target = await mine.run('Target.createTarget', { url: 'https://crm.example.com/' });
+    await mine.attach(String(target.targetId));
+    const tabId = [...brave.tabs.values()].find(({ targetId }) => targetId === target.targetId)?.tabId ?? 0;
+    for (const payload of ['http://127.0.0.1/', 'https://b.example/']) {
+      brave.event({ tabId, method: 'Runtime.bindingCalled', params: { name: GUARD_BINDING, payload } });
+    }
+    await until(() => brave.sent('openTab').length === 2, 'the public new tab');
+    assert.deepEqual(
+      brave.sent('openTab').map(({ url }) => url),
+      ['https://crm.example.com/', 'https://b.example/'],
+      'the local one is never opened',
+    );
+  });
+
+  it('refuses every command once the pairing ended, sends it nothing, and closes the connection within 1 s', async () => {
+    const { id, token } = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(token));
+    agents.push(mine);
+    await mine.run('Target.createTarget', { url: 'https://example.com' });
+    const before = brave.requests.length;
+    const closed = new Promise((resolve) => mine.ws.once('close', resolve));
+    // The pairing ends before its connections hear of it: the moment a command could slip through.
+    const store = (relay.relay as unknown as { pairings: Pairings }).pairings;
+    const pairing = store.live(id);
+    assert.ok(pairing !== undefined);
+    store.end(pairing, 'the person ended it from the extension menu');
+    const started = Date.now();
+    const reply = await mine.call('Target.getTargets');
+    assert.match(
+      reply.error?.message ?? '',
+      /my-agent's pairing ended \(the person ended it from the extension menu\)/,
+    );
+    await closed;
+    assert.ok(Date.now() - started < 1000, 'closed within 1 s');
+    assert.equal(brave.requests.length, before, 'nothing reached the browser');
+  });
 });
 
 describe('a pairing past its time', () => {
@@ -1574,6 +1735,207 @@ describe('a pairing past its time', () => {
     } finally {
       brave.close();
       await timed.stop();
+    }
+  });
+});
+
+describe('the link to an extension', () => {
+  it("keeps its own request id when a page's request names its link, and refuses arguments that carry an id", async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-link-'));
+    const path = join(home, 'link.sock');
+    const server = createNetServer();
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const accepted = new Promise<Socket>((resolve) => server.once('connection', resolve));
+    const fake = await FakeExtension.connect(path);
+    const link = new ExtensionLink(await accepted);
+    const logged = t.mock.method(console, 'log', () => {});
+    try {
+      await link.ready;
+      const started = Date.now();
+      assert.equal(await link.request('pairPrompt', { tabId: 7, link: 'L1', state: 'ask' }, 1000), null);
+      assert.ok(Date.now() - started < 1000, 'answered within 1 s');
+      const [frame] = fake.sent('pairPrompt');
+      assert.equal(frame?.link, 'L1');
+      assert.equal(typeof frame?.id, 'number', "the relay's own request id");
+      const lines = logged.mock.calls.map((call) => call.arguments.map(String).join(' '));
+      assert.ok(!lines.some((line) => line.includes('did not answer')), 'no request timed out');
+      const withId = { tabId: 7, link: 'L1', state: 'ask', id: 'L1' } as unknown as Parameters<
+        typeof link.request<'pairPrompt'>
+      >[1];
+      await assert.rejects(link.request('pairPrompt', withId, 1000), /carry an id of their own/);
+      assert.equal(fake.sent('pairPrompt').length, 1, 'nothing more was sent');
+    } finally {
+      fake.close();
+      link.close();
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+/** The status and the text of a connection the relay refuses. */
+function refusedWith(url: string, headers: Record<string, string> = AUTH): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers });
+    ws.once('open', () => {
+      ws.close();
+      reject(new Error('the relay accepted it'));
+    });
+    ws.once('unexpected-response', (_req, res) => {
+      let text = '';
+      res.on('data', (chunk: Buffer) => {
+        text += chunk.toString();
+      });
+      res.on('end', () => {
+        resolve({ status: res.statusCode ?? 0, text: text.trim() });
+        ws.terminate();
+      });
+    });
+    ws.once('error', () => {});
+  });
+}
+
+describe('a program on this computer with the relay token', () => {
+  it('waits for one click under a new name, then connects with none, and asks again for every tab', async () => {
+    extension.localAnswer = undefined; // the person has not clicked yet
+    const waiting = await refusedWith(relay.url('/devtools/browser/claude-1'));
+    assert.deepEqual(waiting, { status: 503, text: 'tabrika: allow claude-1 in the browser' });
+    assert.deepEqual(
+      extension.sent('localAsk').map(({ agent: name, all }) => ({ agent: name, all })),
+      [{ agent: 'claude-1', all: false }],
+    );
+    assert.equal((await refusedWith(relay.url('/devtools/browser/claude-1'))).status, 503, 'still waiting');
+    assert.equal(extension.personAsked.length, 1, 'the person is asked once');
+    extension.answerLocal(true);
+    await until(() => extension.localAllowed.has('claude-1'), 'the Allow');
+    const first = await agent('claude-1');
+    assert.ok(await first.run('Target.getTargets'));
+    first.close();
+    await agent('claude-1');
+    assert.equal(extension.personAsked.length, 1, 'an allowed name asks nothing again');
+    const all = await refusedWith(relay.url('/devtools/browser/claude-1?tabs=all'));
+    assert.equal(all.status, 503);
+    assert.deepEqual(extension.personAsked.at(-1), { agent: 'claude-1', all: true });
+    extension.answerLocal(false);
+    await until(
+      async () => (await refusedWith(relay.url('/devtools/browser/claude-1?tabs=all'))).status === 403,
+      'Refuse',
+    );
+    assert.match(
+      (await refusedWith(relay.url('/devtools/browser/claude-1?tabs=all'))).text,
+      /did not allow claude-1 in the browser with all tabs/,
+    );
+    assert.ok(await (await agent('claude-1')).run('Target.getTargets'), 'its own tabs stay allowed');
+  });
+
+  it('answers 403 on Refuse, and when nobody answers in time', async () => {
+    extension.localAnswer = false;
+    assert.equal((await refusedWith(relay.url('/devtools/browser/refused-1'))).status, 403);
+    const timed = await startRelay({ localAskMs: 150, localHoldMs: 20 });
+    const silent = await FakeExtension.connect(timed.config.socketPath);
+    try {
+      await until(() => timed.relay.browserNames().length > 0, 'the extension');
+      silent.localAnswer = undefined; // nobody clicks
+      assert.equal((await refusedWith(timed.url('/devtools/browser/claude-2'))).status, 503);
+      await until(
+        async () => (await refusedWith(timed.url('/devtools/browser/claude-2'))).status === 403,
+        'no answer in time',
+        2000,
+      );
+    } finally {
+      silent.close();
+      await timed.stop();
+    }
+  });
+
+  it('asks nothing for the routes that do not drive the browser', async () => {
+    extension.localAnswer = undefined;
+    const base = `http://127.0.0.1:${relay.config.port}`;
+    assert.equal((await fetch(`${base}/status`, { headers: AUTH })).status, 200);
+    assert.equal((await fetch(`${base}/status?agent=claude-3`, { headers: AUTH })).status, 200);
+    assert.equal((await fetch(`${base}/pairings`, { headers: AUTH })).status, 200);
+    assert.equal((await fetch(`${base}/unpair/claude-3`, { method: 'POST', headers: AUTH })).status, 200);
+    assert.deepEqual(extension.sent('localAsk'), []);
+  });
+
+  it('asks the person about one name at a time, the others waiting their turn, and lets an allowed name in meanwhile', async () => {
+    extension.localAnswer = undefined;
+    extension.localAllowed.set('known-1', { all: false }); // the person allowed it before
+    assert.equal((await refusedWith(relay.url('/devtools/browser/first-1'))).status, 503);
+    assert.equal((await refusedWith(relay.url('/devtools/browser/second-1'))).status, 503);
+    assert.deepEqual(extension.personAsked, [{ agent: 'first-1', all: false }], 'one ask with the person');
+    assert.ok(await (await agent('known-1')).run('Target.getTargets'), 'an allowed name waits for no turn');
+    extension.answerLocal(true);
+    await until(() => extension.personAsked.length === 2, 'the next ask, once the first is answered');
+    assert.deepEqual(extension.personAsked[1], { agent: 'second-1', all: false });
+    assert.ok(await (await agent('first-1')).run('Target.getTargets'));
+    extension.answerLocal(false);
+    await until(async () => (await refusedWith(relay.url('/devtools/browser/second-1'))).status === 403, 'Refuse');
+  });
+
+  it('refuses a name the person refused for 10 minutes without asking again, and with every tab too', async () => {
+    let now = Date.parse('2026-12-19T09:00:00Z');
+    const timed = await startRelay({ clock: () => now });
+    const browser = await FakeExtension.connect(timed.config.socketPath);
+    const clients: AgentClient[] = [];
+    try {
+      await until(() => timed.relay.browserNames().length > 0, 'the extension');
+      browser.localAnswer = false;
+      assert.equal((await refusedWith(timed.url('/devtools/browser/claude-4'))).status, 403);
+      now += 10 * 60_000 - 1000;
+      assert.equal((await refusedWith(timed.url('/devtools/browser/claude-4'))).status, 403, 'at 9 min 59 s');
+      assert.equal((await refusedWith(timed.url('/devtools/browser/claude-4?tabs=all'))).status, 403, 'every tab');
+      assert.equal(browser.personAsked.length, 1, 'asked once in 10 minutes');
+      now += 2000;
+      browser.localAnswer = true;
+      clients.push(await AgentClient.connect(timed.url('/devtools/browser/claude-4')));
+      assert.equal(browser.personAsked.length, 2, 'asked again after 10 minutes');
+    } finally {
+      for (const client of clients) client.close();
+      browser.close();
+      await timed.stop();
+    }
+  });
+
+  it('serves done and downloads only for a name the person allowed, asking nobody, and says why otherwise', async () => {
+    extension.localAnswer = undefined; // nobody would click
+    extension.addTab('https://a.example', 'stranger');
+    const base = `http://127.0.0.1:${relay.config.port}`;
+    const done = await fetch(`${base}/done/stranger`, { method: 'POST', headers: AUTH });
+    assert.equal(done.status, 403);
+    assert.match(
+      ((await done.json()) as { error: string }).error,
+      /^tabrika: stranger is not a name the person allowed in a connected browser, nor a live pairing's/,
+    );
+    assert.equal((await fetch(`${base}/downloads/stranger`, { headers: AUTH })).status, 403);
+    assert.deepEqual(extension.personAsked, [], 'nobody is asked');
+    assert.deepEqual(extension.sent('closeTab'), [], 'no tab closed');
+    extension.localAllowed.set('stranger', { all: false }); // the person allowed it
+    const allowed = await fetch(`${base}/done/stranger`, { method: 'POST', headers: AUTH });
+    assert.deepEqual(await allowed.json(), { closed: 1 });
+    assert.equal((await fetch(`${base}/downloads/stranger`, { headers: AUTH })).status, 200);
+  });
+
+  it('ends the connections of a name the person forgot in that browser alone, and asks again when it next connects', async () => {
+    const brave = await FakeExtension.connect(relay.config.socketPath, 'Brave');
+    try {
+      await until(() => relay.relay.browserNames().includes('Brave'), 'Brave');
+      const forgotten = await agent('claude-5', '?browser=chrome');
+      const elsewhere = await agent('claude-5', '?browser=brave');
+      const closed = new Promise<string>((resolve) => forgotten.ws.once('close', (_code, why) => resolve(String(why))));
+      const started = Date.now();
+      extension.localAllowed.delete('claude-5'); // the person chose Forget claude-5 in the icon's menu
+      extension.send({ event: 'forgetLocal', agent: 'claude-5' });
+      assert.match(await closed, /the person forgot claude-5 in Google Chrome/);
+      assert.ok(Date.now() - started < 1000, 'within 1 s');
+      assert.ok(await elsewhere.run('Target.getTargets'), 'still allowed in Brave');
+      extension.localAnswer = undefined;
+      const asked = extension.personAsked.length;
+      assert.equal((await refusedWith(relay.url('/devtools/browser/claude-5?browser=chrome'))).status, 503);
+      assert.equal(extension.personAsked.length, asked + 1, 'asked again');
+      assert.deepEqual(extension.personAsked.at(-1), { agent: 'claude-5', all: false });
+    } finally {
+      brave.close();
     }
   });
 });

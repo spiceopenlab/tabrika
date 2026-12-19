@@ -128,6 +128,13 @@ export class Browser {
   onPairing: (event: Extract<Event, { event: 'pairOpened' | 'pairAnswer' | 'pairConfirm' | 'pairEnd' }>) => void =
     () => {};
 
+  /** Where the relay hears that the person forgot a local agent name in this browser (relay.ts). */
+  onForgetLocal: (agent: string) => void = () => {};
+
+  /** Why a page in an agent's tab may not open this address through the new-tab guard, or undefined (relay.ts: a paired
+   * agent opens no local or private network address). */
+  guardRefusal: (agent: string, url: string) => string | undefined = () => undefined;
+
   /** Its extension runs old code and cannot reload itself: agents wait until the person reloads it once. */
   needsReload = false;
 
@@ -439,6 +446,9 @@ export class Browser {
       case 'pairEnd':
         this.onPairing(event);
         break;
+      case 'forgetLocal':
+        this.onForgetLocal(event.agent);
+        break;
       case 'hello':
         break;
     }
@@ -620,6 +630,11 @@ export class Browser {
     const url = guardedUrl(payload);
     const agent = this.tabs.get(tabId)?.agent;
     if (url === undefined || agent === undefined) return;
+    const refused = this.guardRefusal(agent, url);
+    if (refused !== undefined) {
+      log(`${agent}: a page asked for a new tab the agent may not open (${refused}); not opened`);
+      return;
+    }
     const now = Date.now();
     const recent = (this.guardedOpens.get(agent) ?? []).filter((at) => now - at < 60_000);
     if (recent.length >= GUARDED_OPENS_PER_MINUTE) {

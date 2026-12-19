@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 import { describe, it } from 'node:test';
 import type { TLSSocket } from 'node:tls';
 import { pairingLinkIn, remoteFragment, remoteLinkText } from '../extension/src/pairing.ts';
+import { checkFileOf, pairRemote } from '../src/cli/tunnel.ts';
 import { meetingPointPath } from '../src/relay/config.ts';
 import { Relay } from '../src/relay/relay.ts';
 import {
@@ -408,7 +410,7 @@ describe("the relay's end of a remote pairing", () => {
         remote: { agent: 'my-agent', forMs: FOR_MS, host: 'elsewhere.example.com' },
       });
       await eventually(
-        () => extension.sent('pairPrompt').find((request) => request.id === id && request.state === 'unknown'),
+        () => extension.sent('pairPrompt').find((request) => request.link === id && request.state === 'unknown'),
         'a link on another meeting point shown as unknown',
         3000,
       );
@@ -513,6 +515,195 @@ describe("the relay's end of a remote pairing", () => {
       rmSync(first.config.home, { recursive: true, force: true });
     }
   });
+
+  /** The person's browser, on a relay whose meeting point is saved. */
+  async function browserFor(meetingPoint: MemoryMeetingPoint, relay: Awaited<ReturnType<typeof startRelay>>) {
+    writeFileSync(meetingPointPath(relay.config.home), `${meetingPoint.host}\n`); // `tabrika meeting-point`
+    const extension = await FakeExtension.connect(
+      relay.config.socketPath,
+      'Google Chrome',
+      VERSION,
+      'someone@example.com',
+      undefined,
+      INSTALL,
+    );
+    extensions.push(extension);
+    await eventually(() => extension.sent('pairings')[0], 'the relay taking the browser');
+    return extension;
+  }
+
+  /** `tabrika pair my-agent --remote` against the meeting point in memory: the link it printed, opened in `extension`.
+   * Its waits between tries pass through `pace` (10 ms by default). */
+  async function agentPairs(
+    meetingPoint: MemoryMeetingPoint,
+    extension: FakeExtension,
+    pace: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10))),
+  ) {
+    const folder = mkdtempSync(join(tmpdir(), 'tabrika-pair-'));
+    const tokenFile = join(folder, 'token.json');
+    const lines: string[] = [];
+    const errors: string[] = [];
+    const run = pairRemote(
+      { agent: 'my-agent', tokenFile, forMs: FOR_MS, remote: meetingPoint.host },
+      {
+        meetingPoint,
+        sleep: pace,
+        now: Date.now,
+        out: (line) => lines.push(line),
+        err: (line) => errors.push(line),
+        signals: () => () => {},
+      },
+    );
+    const link = new URL(await eventually(() => lines.find((line) => line.startsWith('https://')), 'the link', 3000));
+    const id = link.pathname.split('/').at(-1) ?? '';
+    const code = remoteFragment(link.hash.slice(1))?.code ?? '';
+    const prompt = (state: string) =>
+      eventually(
+        () => extension.sent('pairPrompt').find((request) => request.link === id && request.state === state),
+        `the ${state} page`,
+        3000,
+      );
+    extension.send({
+      event: 'pairOpened',
+      tabId: 7,
+      id,
+      code,
+      remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+    });
+    await prompt('ask');
+    const cleanUp = () => rmSync(folder, { recursive: true, force: true });
+    return { run, lines, errors, id, code, tokenFile, prompt, cleanUp };
+  }
+
+  it('never offers a link whose room is gone: the page says expired, nothing waits, and an Allow does nothing', () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay);
+      const gone = { id: randomId(), code: randomSecret(), tabId: 7 }; // no room: 404
+      const other = { id: randomId(), code: randomSecret(), tabId: 8 }; // a room whose browser seat is another: 403
+      await meetingPoint.create(other.id, seatHash(randomSecret()), seatHash(linkBrowserSeat(randomSecret())));
+      for (const link of [gone, other]) {
+        extension.send({
+          event: 'pairOpened',
+          tabId: link.tabId,
+          id: link.id,
+          code: link.code,
+          remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+        });
+        const shown = await eventually(
+          () => extension.sent('pairPrompt').find((request) => request.link === link.id),
+          'the page',
+          3000,
+        );
+        assert.equal(shown.state, 'expired');
+        assert.equal(shown.agent, 'my-agent');
+        extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const pages = extension.sent('pairPrompt').map(({ state }) => state);
+      assert.deepEqual(pages, ['expired', 'expired'], 'never ask, never connecting');
+      const listed = (await (
+        await fetch(`http://127.0.0.1:${relay.config.port}/pairings`, { headers: AUTH })
+      ).json()) as { pairings: unknown[] };
+      assert.deepEqual(listed.pairings, [], 'no pairing waits, none was allowed');
+    }));
+
+  it('ends an allowed pairing whose agent stopped connecting for 60 s, with its room', async () => {
+    let now = Date.now();
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = await startRelay({ meetingPoint, clock: () => now });
+    try {
+      const extension = await browserFor(meetingPoint, relay);
+      const id = randomId();
+      const code = randomSecret();
+      const agentSeat = randomSecret();
+      await meetingPoint.create(id, seatHash(agentSeat), seatHash(linkBrowserSeat(code)));
+      extension.send({
+        event: 'pairOpened',
+        tabId: 7,
+        id,
+        code,
+        remote: { agent: 'my-agent', forMs: FOR_MS, host: meetingPoint.host },
+      });
+      const page = (state: string) => () =>
+        extension.sent('pairPrompt').find((request) => request.link === id && request.state === state);
+      await eventually(page('ask'), 'the ask', 3000);
+      extension.send({ event: 'pairAnswer', id, code, allow: true });
+      await eventually(page('connecting'), 'connecting', 3000);
+      now += 59_000;
+      await new Promise((resolve) => setTimeout(resolve, 1300)); // a sweep of the relay's
+      assert.equal(page('stopped')(), undefined, 'at 59 s it still waits');
+      now += 1_000;
+      await eventually(page('stopped'), 'the stopped page', 3000);
+      await eventually(
+        () =>
+          agentConnection(meetingPoint, id, agentSeat, 'link', linkKey(code, 'my-agent', FOR_MS)).then(
+            (socket) => {
+              socket.destroy();
+              return undefined;
+            },
+            (error: unknown) => ((error as { status?: number }).status === 404 ? true : undefined),
+          ),
+        'the room ending',
+        3000,
+      );
+    } finally {
+      for (const extension of extensions.splice(0)) extension.close();
+      await relay.stop();
+    }
+  });
+
+  it("ends the pairing and its room on Cancel while it waits for the agent, and the agent's tabrika pair exits 3", () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay);
+      // The agent's tries wait until the test lets them go: the page stays at connecting.
+      let letGo: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      const agentEnd = await agentPairs(meetingPoint, extension, async (ms) => {
+        await held;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10)));
+      });
+      try {
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: true });
+        await agentEnd.prompt('connecting');
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: false }); // Cancel
+        await agentEnd.prompt('refused');
+        letGo();
+        assert.equal(await agentEnd.run, 3);
+        assert.ok(agentEnd.errors.some((line) => line.startsWith('tabrika: the person refused')));
+        assert.equal(existsSync(agentEnd.tokenFile), false);
+        assert.equal(existsSync(checkFileOf(agentEnd.tokenFile)), false);
+        const listed = (await (
+          await fetch(`http://127.0.0.1:${relay.config.port}/pairings`, { headers: AUTH })
+        ).json()) as { pairings: unknown[] };
+        assert.deepEqual(listed.pairings, [], 'the pairing ended');
+      } finally {
+        letGo();
+        agentEnd.cleanUp();
+      }
+    }));
+
+  it("tells the agent's tabrika pair at once when the person refuses a remote link, and ends its room", () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay);
+      const agentEnd = await agentPairs(meetingPoint, extension);
+      try {
+        const started = Date.now();
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: false });
+        await agentEnd.prompt('refused');
+        assert.equal(await agentEnd.run, 3);
+        assert.ok(Date.now() - started < 5000, 'within 5 s, not after 10 minutes');
+        assert.ok(agentEnd.errors.some((line) => line.startsWith('tabrika: the person refused')));
+        await assert.rejects(
+          meetingPoint.end(agentEnd.id, linkBrowserSeat(agentEnd.code)),
+          (error: unknown) => (error as { status?: number }).status === 404,
+          'the room is gone',
+        );
+      } finally {
+        agentEnd.cleanUp();
+      }
+    }));
 
   it('ends the pairing when the person says the numbers differ', () =>
     withRelay(async (meetingPoint, relay) => {

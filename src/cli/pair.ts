@@ -2,8 +2,9 @@
 // relay token; the person opens the link in the browser profile the agent may use and clicks Allow; the pairing's
 // token goes to the file, and TABRIKA_TOKEN_FILE=<path> then makes `tabrika` and `tabrika mcp` work with it alone.
 // With --remote the agent is on another computer and pairs through the meeting point (src/cli/tunnel.ts); its token
-// file holds its seat there and the pairing's key, and is replaced only by a rename under a lock. A token file is the
-// person's alone: mode 600 on macOS, an access list of the person and SYSTEM on Windows (./windows.ts).
+// file holds its seat there and the pairing's key, and is replaced only by a rename under a lock; `<path>.check` holds
+// the number while the person compares it. A token file is the person's alone: mode 600 on macOS and Linux, an access
+// list of the person and SYSTEM on Windows (./windows.ts).
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { type System, systemOf } from '../platform/system.ts';

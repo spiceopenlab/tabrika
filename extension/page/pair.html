@@ -99,6 +99,9 @@
         letter-spacing: 0.08em;
         margin: 16px 0;
       }
+      .why {
+        overflow-wrap: anywhere;
+      }
       [hidden],
       .buttons[hidden] {
         display: none;
@@ -110,9 +113,11 @@
       <p class="brand">Tabrika</p>
       <h1 id="title" tabindex="-1">Checking this link…</h1>
       <p id="grant" hidden></p>
+      <p id="why" class="why" hidden></p>
       <p id="number" class="number" hidden></p>
       <p id="detail" class="muted"></p>
       <div id="buttons" class="buttons" hidden>
+        <button id="cancel" type="button" hidden>Cancel</button>
         <button id="refuse" type="button">Refuse</button>
         <button id="allow" type="button" class="allow">Allow</button>
       </div>

@@ -3,7 +3,19 @@
 import { BUILD } from './build.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
-import { endedBy, endItems, newInstallId, pairingLinkIn } from './pairing.js';
+import {
+  askText,
+  endedBy,
+  forgotBy,
+  isAgentName,
+  type LocalAgents,
+  localAgentsIn,
+  localAllowed,
+  menuItems,
+  newInstallId,
+  pairingLinkIn,
+} from './pairing.js';
+import { leavesAgentsGroup, marksOpened, mayShowConsent, NO_GROUP } from './person-tabs.js';
 import type { Command, ExtensionMessage, PairingItem, PairPrompt, Request, SavedFile, Target } from './protocol.js';
 import { AgentDownloads, bubbleQuiet } from './quiet.js';
 
@@ -40,6 +52,7 @@ function connect(): void {
     port = undefined;
     relayPort = undefined;
     meetingPoint = undefined;
+    lostPairPages();
     void showPairings([]);
     void detachAll();
     setTimeout(connect, retryMs);
@@ -134,6 +147,8 @@ async function perform(request: Request): Promise<unknown> {
       meetingPoint = request.meetingPoint;
       await showPairings(request.list);
       return null;
+    case 'localAsk':
+      return localAsk(request.agent, request.all, request.ask !== false);
   }
 }
 
@@ -240,6 +255,7 @@ function ownerOf(tab: chrome.tabs.Tab, owners: Owners): string | undefined {
 
 /** Gives the tab to the agent and puts it in the agents' group of its window, which it creates when there is none. */
 function adopt(agent: string, tab: chrome.tabs.Tab): Promise<void> {
+  markAgentTab(idOf(tab)).catch(markFailed); // the attach marks it again, and fails without it
   return inOwnersTurn(async (owners) => {
     const tabId = idOf(tab);
     const ours = new Set(Object.values(owners).map(({ groupId }) => groupId));
@@ -336,6 +352,8 @@ async function attach(tabId: number): Promise<Target> {
       if (left.page === (await pageOf(tabId))) throw new Error(`tabrika: ${givenUpMessage(left.extensions)}`);
       givenUp.delete(tabId); // the tab holds another page now: Tabrika works in it again
     }
+    // Before the debugger is on it: no consent page shows there from then on. A mark that cannot be kept stops the attach.
+    await markAgentTab(tabId);
     await firstPage(tabId);
     if (await isAgentTab(tabId)) await clearForeignFrames(tabId);
     await attachWithin(chrome.debugger, tabId, endLateAttach(tabId));
@@ -668,10 +686,38 @@ chrome.windows.onRemoved.addListener((windowId) => activeTabs.delete(windowId));
 // Read the active tab now: by the time the handler has awaited anything, the new tab may be the active one.
 chrome.tabs.onCreated.addListener((tab) => void tabCreated(tab, activeTabs.get(tab.windowId)));
 
+/** Tabs created in the last moments, for a group Chrome reports only after the tab's creation. */
+const justCreated = new Set<number>();
+/** How long a new tab counts as new for its group. */
+const JUST_CREATED_MS = 2000;
+
+/** A new tab of the person's (the browser's new-tab page, or the consent page a local agent's ask opens) that Chrome
+ * put in the agents' group, because an agent's tab was the active one, goes out of the group and stays the active tab:
+ * the agents' group holds agents' tabs only. */
+async function keepPersonsTab(tab: chrome.tabs.Tab): Promise<boolean> {
+  if (tab.id === undefined || !leavesAgentsGroup({ ...tab, id: tab.id }, await readOwners(), PAIR_PAGE)) return false;
+  await chrome.tabs
+    .ungroup(tab.id)
+    .catch((error: unknown) => console.warn('tabrika: a new tab kept its group:', error));
+  return true;
+}
+
 /** A page in an agent tab opened a tab: the new tab is the agent's too, and if it came to the front, the tab the
- * person was on comes back. */
+ * person was on comes back. A new tab of the person's own leaves the agents' group. */
 async function tabCreated(tab: chrome.tabs.Tab, personsTab: number | undefined): Promise<void> {
   try {
+    if (tab.id !== undefined) {
+      const id = tab.id;
+      justCreated.add(id);
+      setTimeout(() => justCreated.delete(id), JUST_CREATED_MS);
+    }
+    // A tab an agent's tab opened, a popup included, never shows a consent page, even once its opener closed; while the
+    // marks cannot be read, no tab shows one.
+    const marked = await markedTabs();
+    if (tab.id !== undefined && marked !== undefined && marksOpened(tab.openerTabId, marked)) {
+      await markAgentTab(tab.id).catch(markFailed);
+    }
+    if (await keepPersonsTab(tab)) return;
     const opener = tab.openerTabId === undefined ? undefined : await chrome.tabs.get(tab.openerTabId);
     const agent = opener && ownerOf(opener, await readOwners());
     if (agent !== undefined) {
@@ -687,6 +733,11 @@ async function tabCreated(tab: chrome.tabs.Tab, personsTab: number | undefined):
 }
 
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  // Chrome may put a new tab in its group just after creating it.
+  if (change.groupId !== undefined && change.groupId !== NO_GROUP && justCreated.has(tabId)) {
+    justCreated.delete(tabId);
+    void keepPersonsTab(tab);
+  }
   if (change.url === undefined && change.title === undefined && change.groupId === undefined) return;
   if (!DEBUGGABLE.test(urlOf(tab))) return;
   report('tabUpdated', tabId).catch((error: unknown) => console.warn('tabrika: tab change not reported:', error));
@@ -722,16 +773,79 @@ const PAIR_PAGE = chrome.runtime.getURL('page/pair.html');
 /** The tabs showing a pairing link's consent page: the link's id and code, and what the relay last said for it. */
 const pairTabs = new Map<number, { id: string; code: string; prompt?: PairPrompt }>();
 
+/** The states of a link's page that the relay still moves on; past them the page says how it ended. */
+const OPEN_STATES: readonly PairPrompt['state'][] = ['ask', 'connecting', 'check', 'meeting-point-down'];
+
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url === undefined) return;
   if (change.url.split('#')[0] === PAIR_PAGE) return;
   pairTabs.delete(tabId);
+  localTabs.get(tabId)?.answer(false); // the person went elsewhere: no answer is an Allow
   void pairLinkOpened(tabId, change.url).catch((error: unknown) =>
     console.warn('tabrika: pairing link not read:', error),
   );
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => pairTabs.delete(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  pairTabs.delete(tabId);
+  localTabs.get(tabId)?.answer(false); // closing the tab gives nothing
+});
+
+/** The relay's link closed (it restarted, or Tabrika stopped): every page still waiting on it loses its link, and says
+ * so (`restarted`) instead of waiting for good; a local ask the relay will not hear the answer of says so too. */
+function lostPairPages(): void {
+  for (const [tabId, tab] of pairTabs) {
+    if (tab.prompt !== undefined && !OPEN_STATES.includes(tab.prompt.state)) continue;
+    pairTabs.delete(tabId);
+    void chrome.tabs.sendMessage(tabId, { kind: 'pairPrompt', prompt: null }).catch(() => {});
+  }
+  for (const local of localTabs.values()) local.answer(false, 'restarted');
+}
+
+// ---- tabs an agent had ---------------------------------------------------------------------------------------------
+// Every tab an agent owned, attached to or opened (a popup included) is kept for the browser's session, so that no
+// consent page shows there, also after the agent's pairing ended or the tab that opened it closed.
+
+/** chrome.storage.session key: the ids of the tabs an agent ever had, this browser session. */
+const MARKED_KEY = 'agentTabs';
+let markTurn: Promise<void> = Promise.resolve();
+
+/** The tabs an agent had; undefined when they cannot be read, which counts as every tab: no consent page shows then. */
+async function markedTabs(): Promise<Set<number> | undefined> {
+  try {
+    const stored: Record<string, unknown> = await chrome.storage.session.get(MARKED_KEY);
+    const ids = stored[MARKED_KEY];
+    return new Set(Array.isArray(ids) ? ids.filter((id): id is number => Number.isInteger(id)) : []);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Marks a tab an agent had, one change at a time. Rejects when the mark cannot be kept: an attach then fails, since a
+ * tab the debugger drives unmarked could show a consent page. */
+function markAgentTab(tabId: number): Promise<void> {
+  const next = markTurn.then(async () => {
+    const marked = await markedTabs();
+    if (marked === undefined) throw new Error('tabrika: the tabs agents had cannot be read');
+    if (marked.has(tabId)) return;
+    marked.add(tabId);
+    await chrome.storage.session.set({ [MARKED_KEY]: [...marked] });
+  });
+  markTurn = next.catch(() => {});
+  return next;
+}
+
+/** A mark that could not be kept, where nothing waits on it. */
+function markFailed(error: unknown): void {
+  console.warn('tabrika: a tab an agent had was not kept:', error);
+}
+
+/** Whether a consent page may show in this tab: never in one an agent had, or that such a tab opened, nor while the
+ * tabs agents had cannot be read. */
+async function consentAllowedIn(tabId: number): Promise<boolean> {
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  return tab !== undefined && mayShowConsent(tabId, tab.openerTabId, await markedTabs());
+}
 
 /** A tab went to an address: if it is a pairing link of the relay, in the person's own tab, the consent page takes it. */
 async function pairLinkOpened(tabId: number, url: string): Promise<void> {
@@ -740,7 +854,7 @@ async function pairLinkOpened(tabId: number, url: string): Promise<void> {
     url,
     port: relayPort,
     meetingPoint,
-    agentTab: await isAgentsOwn(tabId),
+    agentTab: (await isAgentsOwn(tabId)) || !(await consentAllowedIn(tabId)),
     attached: await isDebugged(tabId),
   });
   if (link === undefined) return;
@@ -767,11 +881,18 @@ async function isDebugged(tabId: number): Promise<boolean> {
   return targets.some((target) => target.tabId === tabId && target.attached);
 }
 
-/** What the relay says a consent page shows: kept for the page to read, and passed to it at once. */
+/** What the relay says a consent page shows: kept for the page to read, and passed to it at once, with the ask's words
+ * (pairing.ts, `askText`). */
 async function showPrompt(prompt: PairPrompt): Promise<void> {
   const tab = pairTabs.get(prompt.tabId);
-  if (tab === undefined || tab.id !== prompt.id) return;
-  tab.prompt = prompt;
+  if (tab === undefined || tab.id !== prompt.link) return;
+  tab.prompt =
+    prompt.state === 'ask' ? { ...prompt, grant: askText(prompt.agent ?? 'The agent', prompt.until) } : prompt;
+  await tellPage(tab.prompt);
+}
+
+/** Passes a page what it shows. */
+async function tellPage(prompt: PairPrompt): Promise<void> {
   await chrome.tabs.sendMessage(prompt.tabId, { kind: 'pairPrompt', prompt }).catch(() => {
     // the page is still loading: it reads the prompt when it is ready
   });
@@ -787,11 +908,16 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
     same?: unknown;
   };
   if (kind === 'pairPrompt') {
-    reply(pairTabs.get(tabId)?.prompt ?? null);
+    reply(pairTabs.get(tabId)?.prompt ?? localTabs.get(tabId)?.prompt ?? null);
     return false;
   }
   if (kind === 'pairAnswer' && typeof allow === 'boolean') {
-    void pairAnswer(tabId, allow).then(reply, () => reply(false));
+    const answered = localTabs.has(tabId) ? localAnswer(tabId, allow) : pairAnswer(tabId, allow);
+    void answered.then(reply, () => reply(false));
+    return true;
+  }
+  if (kind === 'pairCancel') {
+    void pairCancel(tabId).then(reply, () => reply(false));
     return true;
   }
   if (kind === 'pairConfirm' && typeof same === 'boolean') {
@@ -805,9 +931,26 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
 async function pairAnswer(tabId: number, allow: boolean): Promise<boolean> {
   const tab = pairTabs.get(tabId);
   if (tab?.prompt?.state !== 'ask' || port === undefined) return false;
-  if ((await isAgentsOwn(tabId)) || (await isDebugged(tabId))) return false;
+  if (!(await mayAnswerIn(tabId))) return false;
   send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
   return true;
+}
+
+/** The person clicked Cancel on a remote link's page while it waits for the agent or for the number check: the relay
+ * ends the pairing and its room (a no, sent with the link's code). */
+async function pairCancel(tabId: number): Promise<boolean> {
+  const tab = pairTabs.get(tabId);
+  const state = tab?.prompt?.state;
+  if (tab === undefined || port === undefined) return false;
+  if (state !== 'connecting' && state !== 'check' && state !== 'meeting-point-down') return false;
+  if (!(await mayAnswerIn(tabId))) return false;
+  send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow: false });
+  return true;
+}
+
+/** Checked again at each click: no agent owns, had or debugs the tab of the page. */
+async function mayAnswerIn(tabId: number): Promise<boolean> {
+  return !(await isAgentsOwn(tabId)) && !(await isDebugged(tabId)) && (await consentAllowedIn(tabId));
 }
 
 /** The person compared a remote pairing's number with the agent's on the page of `tabId`: the relay gets the answer
@@ -815,21 +958,117 @@ async function pairAnswer(tabId: number, allow: boolean): Promise<boolean> {
 async function pairConfirm(tabId: number, same: boolean): Promise<boolean> {
   const tab = pairTabs.get(tabId);
   if (tab?.prompt?.state !== 'check' || port === undefined) return false;
-  if ((await isAgentsOwn(tabId)) || (await isDebugged(tabId))) return false;
+  if (!(await mayAnswerIn(tabId))) return false;
   send({ event: 'pairConfirm', id: tab.id, code: tab.code, same });
   return true;
 }
 
-// ---- the icon's menu: End a pairing --------------------------------------------------------------------------------
+// ---- local agents: one click before a new name ---------------------------------------------------------------------
+// A program on this computer that holds the relay token connects under a name; the first time a name connects (and the
+// first time it asks for every tab), the person allows it here, on the extension's own page in a tab of its own. The
+// names allowed stay in this profile's storage, each with Forget in the icon's menu.
+
+/** chrome.storage.local key: the local agent names the person allowed (pairing.ts, `LocalAgents`). */
+const LOCAL_KEY = 'localAgents';
+/** How long the person has to answer: no answer refuses. */
+const LOCAL_ASK_MS = 2 * 60_000;
+
+/** The tabs showing a local agent's ask: what the page shows, and the answer the relay waits for. */
+const localTabs = new Map<number, { agent: string; all: boolean; prompt: PairPrompt; answer: LocalAnswer }>();
+/** The ask open for each name (and `all`): a second connection meanwhile waits for the same answer. */
+const localAsks = new Map<string, Promise<boolean>>();
+
+/** Gives the relay the answer once, and the page what it shows then. */
+type LocalAnswer = (allow: boolean, shown?: PairPrompt['state']) => void;
+
+async function readLocal(): Promise<LocalAgents> {
+  const stored: Record<string, unknown> = await chrome.storage.local.get(LOCAL_KEY);
+  return localAgentsIn(stored[LOCAL_KEY]);
+}
+
+/** Whether the person allows a local agent name: at once when they did before, else once they click on the page this
+ * opens in a new tab; never asked (`ask` false), a name they did not allow before is a no. */
+async function localAsk(agent: string, all: boolean, ask: boolean): Promise<boolean> {
+  if (!isAgentName(agent)) return false;
+  if (localAllowed(await readLocal(), agent, all)) return true;
+  if (!ask) return false;
+  const key = all ? `${agent} all` : agent;
+  const open = localAsks.get(key);
+  if (open !== undefined) return open;
+  const asked = askPerson(agent, all).finally(() => localAsks.delete(key));
+  localAsks.set(key, asked);
+  return asked;
+}
+
+/** Opens the extension's own page in a new tab of its own, in the last window the person used, and waits for their
+ * click, or `LOCAL_ASK_MS`. */
+async function askPerson(agent: string, all: boolean): Promise<boolean> {
+  const focused = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
+  const where = focused?.id === undefined ? {} : { windowId: focused.id };
+  const tab = await chrome.tabs.create({ url: PAIR_PAGE, active: true, ...where });
+  const tabId = idOf(tab);
+  // Chrome may put it in the agents' group, which hides it, and may say so only after it answered: it is the person's.
+  // Read again now; a group it gets a moment later is taken off too, as for any new tab (tabs.onUpdated).
+  await keepPersonsTab(await chrome.tabs.get(tabId).catch(() => tab)).catch(() => false);
+  const profile = await profileName();
+  const browser = profile === '' ? browserName() : `${browserName()} (${profile})`;
+  return new Promise<boolean>((resolve) => {
+    let answered = false;
+    const prompt: PairPrompt = { tabId, link: '', state: all ? 'local-all' : 'local', agent, browser, local: true };
+    const answer: LocalAnswer = (allow, shown) => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(timer);
+      const entry = localTabs.get(tabId);
+      if (entry !== undefined) {
+        entry.prompt = { ...entry.prompt, state: shown ?? (allow ? 'allowed' : 'refused') };
+        void tellPage(entry.prompt);
+      }
+      resolve(allow);
+    };
+    const timer = setTimeout(() => answer(false, 'expired'), LOCAL_ASK_MS);
+    localTabs.set(tabId, { agent, all, prompt, answer });
+    void tellPage(prompt);
+  });
+}
+
+/** The person clicked Allow or Refuse on a local agent's page: an Allow keeps the name (with every tab, when asked). */
+async function localAnswer(tabId: number, allow: boolean): Promise<boolean> {
+  const local = localTabs.get(tabId);
+  if (local === undefined || (local.prompt.state !== 'local' && local.prompt.state !== 'local-all')) return false;
+  if (!(await mayAnswerIn(tabId))) return false;
+  if (allow) {
+    const kept = await readLocal();
+    const before = Object.hasOwn(kept, local.agent) ? kept[local.agent] : undefined;
+    await chrome.storage.local.set({
+      [LOCAL_KEY]: { ...kept, [local.agent]: { all: local.all || before?.all === true } },
+    });
+  }
+  local.answer(allow);
+  return true;
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => localTabs.delete(tabId));
+
+// ---- the icon's menu: End a pairing, Forget a local agent ----------------------------------------------------------
 
 let menuTurn: Promise<void> = Promise.resolve();
+/** The relay's last list of this profile's live pairings. */
+let livePairings: readonly PairingItem[] = [];
 
 /** Rebuilds the icon's menu from the relay's list of this profile's live pairings. */
 function showPairings(list: readonly PairingItem[]): Promise<void> {
+  livePairings = list;
+  return showMenu();
+}
+
+/** Rebuilds the icon's menu: an End item per live pairing, a Forget item per local agent the person allowed. */
+function showMenu(): Promise<void> {
   menuTurn = menuTurn.then(async () => {
     try {
+      const local = await readLocal().catch((): LocalAgents => ({}));
       await chrome.contextMenus.removeAll();
-      for (const { id, title, parentId } of endItems(list)) {
+      for (const { id, title, parentId } of menuItems(livePairings, local)) {
         chrome.contextMenus.create({
           id,
           title,
@@ -838,16 +1077,32 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
         });
       }
     } catch (error) {
-      console.warn('tabrika: the End items were not shown:', error);
+      console.warn('tabrika: the End and Forget items were not shown:', error);
     }
   });
   return menuTurn;
 }
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && LOCAL_KEY in changes) void showMenu();
+});
+
 chrome.contextMenus.onClicked.addListener(({ menuItemId }) => {
   const id = endedBy(menuItemId);
   if (id !== undefined) send({ event: 'pairEnd', id });
+  const agent = forgotBy(menuItemId);
+  if (agent !== undefined) void forgetLocal(agent);
 });
+
+/** Forgets a local agent name: the relay ends its live connections to this profile, and its next connection asks the
+ * person again. */
+async function forgetLocal(agent: string): Promise<void> {
+  const kept = await readLocal();
+  if (!Object.hasOwn(kept, agent)) return;
+  delete kept[agent];
+  await chrome.storage.local.set({ [LOCAL_KEY]: kept });
+  send({ event: 'forgetLocal', agent });
+}
 
 // ---- start --------------------------------------------------------------------------------------------------------
 

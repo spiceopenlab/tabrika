@@ -78,6 +78,15 @@ export class FakeExtension {
   readonly failures = new Map<Operation, string>();
   /** Operations whose answers wait until the test lets them go. */
   private readonly held = new Map<Operation, Promise<void>>();
+  /** The local agent names the person allowed in this profile, as the extension keeps them, each with its `all`. */
+  readonly localAllowed = new Map<string, { all: boolean }>();
+  /** What the person clicks when a local agent's page asks them: Allow (true), Refuse (false), or nothing yet
+   * (undefined: the ask waits for `answerLocal`). Allow by default, so that tests about something else connect. */
+  localAnswer: boolean | undefined = true;
+  /** Each time the person was asked about a local agent (an allowed name is not asked again). */
+  readonly personAsked: { agent: string; all: boolean }[] = [];
+  /** The asks waiting for the person's click. */
+  private readonly localWaiting: ((allow: boolean) => void)[] = [];
   private readonly socket: Socket;
   private readonly reader = new FrameReader();
   private lastTab = 0;
@@ -150,11 +159,32 @@ export class FakeExtension {
     };
   }
 
+  /** The person clicks on every local agent's page that waits: an Allow keeps the name. */
+  answerLocal(allow: boolean): void {
+    for (const answer of this.localWaiting.splice(0)) answer(allow);
+  }
+
   private async handle(request: Request): Promise<void> {
     this.requests.push(request);
     if (request.op === 'command' && this.unanswered.has(request.method)) return;
     await this.held.get(request.op);
+    if (request.op === 'localAsk' && !this.failures.has('localAsk')) {
+      this.send({ id: request.id, result: await this.localAsk(request.agent, request.all, request.ask !== false) });
+      return;
+    }
     this.send({ id: request.id, ...this.perform(request) });
+  }
+
+  /** As the extension does: an allowed name (with every tab, when asked) at once, else the person's click; never asked
+   * (`ask` false), any other name is a no. */
+  private async localAsk(agent: string, all: boolean, ask: boolean): Promise<boolean> {
+    const kept = this.localAllowed.get(agent);
+    if (kept !== undefined && (!all || kept.all)) return true;
+    if (!ask) return false;
+    this.personAsked.push({ agent, all });
+    const allow = this.localAnswer ?? (await new Promise<boolean>((resolve) => this.localWaiting.push(resolve)));
+    if (allow) this.localAllowed.set(agent, { all: all || kept?.all === true });
+    return allow;
   }
 
   private perform(request: Request): { result: unknown } | { error: string } {
@@ -189,6 +219,8 @@ export class FakeExtension {
       case 'pairPrompt':
       case 'pairings':
         return { result: null };
+      case 'localAsk':
+        return { result: false }; // answered in `handle`
     }
   }
 }

@@ -1,4 +1,5 @@
-// Pairing links and the End items of the icon's menu. No browser call here, so the tests run it in Node.
+// Pairing links, the words of the consent page, the local agents the person allowed, and the End and Forget items of
+// the icon's menu. No browser call here, so the tests run it in Node.
 import type { PairingItem } from './protocol.ts';
 
 /** A pairing link of a relay on this computer: `http://127.0.0.1:<port>/pair/<id>#<code>`. */
@@ -81,15 +82,99 @@ export interface MenuItem {
 
 /** The icon menu's items: one End per pairing, soonest end first; past Chrome's limit they go under one parent item. */
 export function endItems(list: readonly PairingItem[], now = new Date()): MenuItem[] {
-  const items = [...list]
+  const items = flatEnds(list, now);
+  if (items.length <= TOP_LEVEL_LIMIT) return items;
+  const parentId = `${END_ITEM}all`;
+  return [{ id: parentId, title: "End an agent's access" }, ...items.map((item) => ({ ...item, parentId }))];
+}
+
+/** The menu id of a local agent's Forget item. */
+export const FORGET_ITEM = 'tabrika-forget:';
+/** The menu id of the parent of the Forget items, past Chrome's limit: no agent's Forget item has it. */
+const FORGET_PARENT = 'tabrika-forget-all';
+
+/** The local agent names the person allowed in this profile, each with whether it may see every tab (`tabs=all`). */
+export type LocalAgents = Record<string, { all: boolean }>;
+
+const AGENT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** Names an object already answers to: never an agent's (the relay refuses them too). */
+const RESERVED = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProperty', 'toString', 'valueOf']);
+
+/** Whether a name is one an agent may have. */
+export const isAgentName = (name: string): boolean => AGENT_NAME.test(name) && !RESERVED.has(name);
+
+/** The local agents kept in storage, each name and flag checked; anything else is dropped. */
+export function localAgentsIn(stored: unknown): LocalAgents {
+  const kept: LocalAgents = {};
+  if (typeof stored !== 'object' || stored === null) return kept;
+  for (const [agent, value] of Object.entries(stored)) {
+    if (!isAgentName(agent) || typeof value !== 'object' || value === null) continue;
+    kept[agent] = { all: (value as { all?: unknown }).all === true };
+  }
+  return kept;
+}
+
+/** Whether the person allowed this local agent name already, with every tab when `all` asks for it. */
+export function localAllowed(local: LocalAgents, agent: string, all: boolean): boolean {
+  const kept = Object.hasOwn(local, agent) ? local[agent] : undefined;
+  return kept !== undefined && (!all || kept.all);
+}
+
+/** The icon menu's items: one End per pairing, soonest end first, then one Forget per local agent the person allowed,
+ * by name. Past Chrome's limit of 6 at the top, a kind goes under one parent item. */
+export function menuItems(list: readonly PairingItem[], local: LocalAgents, now = new Date()): MenuItem[] {
+  const ends = flatEnds(list, now);
+  const forgets = Object.keys(local)
+    .sort()
+    .map((agent) => ({
+      id: `${FORGET_ITEM}${agent}`,
+      title: `Forget ${agent}${local[agent]?.all ? ' (all tabs)' : ''}: it asks again before it uses this browser`,
+    }));
+  const under = (items: MenuItem[], parentId: string, title: string): MenuItem[] =>
+    items.length === 0 ? [] : [{ id: parentId, title }, ...items.map((item) => ({ ...item, parentId }))];
+  const endParent = (): MenuItem[] => under(ends, `${END_ITEM}all`, "End an agent's access");
+  const forgetParent = (): MenuItem[] => under(forgets, FORGET_PARENT, 'Forget an agent on this computer');
+  if (ends.length + forgets.length <= TOP_LEVEL_LIMIT) return [...ends, ...forgets];
+  if (forgets.length === 0) return endParent();
+  if (ends.length + 1 <= TOP_LEVEL_LIMIT) return [...ends, ...forgetParent()];
+  if (forgets.length + 1 <= TOP_LEVEL_LIMIT) return [...endParent(), ...forgets];
+  return [...endParent(), ...forgetParent()];
+}
+
+/** The End items, soonest end first, none under a parent. */
+function flatEnds(list: readonly PairingItem[], now: Date): MenuItem[] {
+  return [...list]
     .sort((a, b) => a.until.localeCompare(b.until))
     .map(({ id, agent, until }) => ({
       id: `${END_ITEM}${id}`,
       title: `End ${agent}'s access and close its tabs (until ${whenText(until, now)})`,
     }));
-  if (items.length <= TOP_LEVEL_LIMIT) return items;
-  const parentId = `${END_ITEM}all`;
-  return [{ id: parentId, title: "End an agent's access" }, ...items.map((item) => ({ ...item, parentId }))];
+}
+
+/** The local agent of a clicked Forget item, or undefined for any other item. */
+export function forgotBy(menuItemId: string | number): string | undefined {
+  const id = String(menuItemId);
+  if (!id.startsWith(FORGET_ITEM)) return undefined;
+  const agent = id.slice(FORGET_ITEM.length);
+  return isAgentName(agent) ? agent : undefined;
+}
+
+/** What Allow gives a paired agent, as the consent page says it: never a product's name, whatever the browser and the
+ * length. */
+export function askText(agent: string, until: string | undefined, now = new Date()): string {
+  const end = until === undefined ? 'its end' : whenText(until, now);
+  return (
+    `If you allow it, ${agent} can do in this profile what you can, on every site you are signed in to, until ${end}. ` +
+    'What it does shows as yours. It works in background tabs, in the 🪟 group, and its tabs close when its access ends.'
+  );
+}
+
+/** Whether the consent page, sending the person's click, keeps saying so when it hears a state of its tab: only while
+ * the state is the one the page showed at the click (`sentFrom`), which the click has not moved on yet. Any other state,
+ * the next step (`connecting` or `check` after Allow) or how it ended, shows at once. The page runs this very code
+ * (extension/page/pairing.d.ts). */
+export function keepsSending(sentFrom: string | undefined, next: string): boolean {
+  return sentFrom !== undefined && next === sentFrom;
 }
 
 /** The pairing id of a clicked End item, or undefined for any other item. */

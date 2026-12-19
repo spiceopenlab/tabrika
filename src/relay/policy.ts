@@ -172,6 +172,90 @@ export function pairingRefusal(method: string, params: Record<string, unknown>):
   return refused ? 'tabrika: agents never open an extension page or a pairing link' : undefined;
 }
 
+/** An IPv4 address the browser reads as this computer's, a private network's or a link-local one: 0/8 (0.0.0.0 reaches
+ * this computer), 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16 and 100.64/10 (a carrier's or a private overlay
+ * network's shared space). */
+function localIpv4(parts: readonly number[]): boolean {
+  const [a = -1, b = -1] = parts;
+  return (
+    a === 0 ||
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+/** Names only this computer or a local network answers to: these, and any name under one of `LOCAL_SUFFIXES`. */
+const LOCAL_NAMES = new Set(['localhost', 'localhost.localdomain', 'home.arpa']);
+const LOCAL_SUFFIXES = ['.localhost', '.local', '.lan', '.internal', '.home.arpa'];
+
+/** The 8 groups of an IPv6 address as the URL parser writes it (`::1`, `fe80::1`, `::ffff:7f00:1`); undefined when it
+ * is not one. */
+function ipv6Groups(text: string): number[] | undefined {
+  const halves = text.split('::');
+  if (halves.length > 2) return undefined;
+  const read = (half: string | undefined) => (half === undefined || half === '' ? [] : half.split(':'));
+  const head = read(halves[0]);
+  const tail = read(halves[1]);
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return undefined;
+  const groups = [...head, ...Array<string>(halves.length === 1 ? 0 : missing).fill('0'), ...tail];
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))) return undefined;
+  return groups.map((group) => Number.parseInt(group, 16));
+}
+
+/** Whether a host, as the URL parser gives it, names this computer, a private network or a link-local address:
+ * `localhost`, `localhost.localdomain`, a name with no dot (`router`, `ip6-localhost`), a `.localhost`, `.local`,
+ * `.lan`, `.internal` or `.home.arpa` name, an IPv4 address above, or the IPv6 loopback, unspecified, fc00::/7,
+ * fe80::/10 and an IPv4 address mapped into IPv6. It reads the name only: a public name that resolves to a local address
+ * is not caught. */
+export function isLocalNetworkHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  if (LOCAL_NAMES.has(host) || LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return localIpv4(host.split('.').map(Number));
+  // a name with no dot is one of the local network's (the browser and the network complete it), never a public site
+  if (!host.startsWith('[') || !host.endsWith(']')) return host !== '' && !host.includes('.');
+  const groups = ipv6Groups(host.slice(1, -1));
+  if (groups === undefined) return true; // an IPv6 form the parser would not write: never let it through
+  const [first = 0] = groups;
+  const allZero = (from: number, to: number) => groups.slice(from, to).every((group) => group === 0);
+  if (allZero(0, 7) && (groups[7] === 0 || groups[7] === 1)) return true; // :: and ::1
+  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return true;
+  if (allZero(0, 5) && groups[5] === 0xffff) {
+    const [high = 0, low = 0] = groups.slice(6);
+    return localIpv4([high >> 8, high & 0xff, low >> 8, low & 0xff]);
+  }
+  return false;
+}
+
+/** For a paired agent: why the command is refused, or undefined. It opens no page on this computer, on a private
+ * network or on a link-local address (the person's own and the office's web services, the relay's own pages), by
+ * `Page.navigate` or `Target.createTarget`. A guard on the addresses the agent names, not a sandbox: a public name that
+ * resolves to a local address, or a site that redirects to one, is not caught. An agent with the relay token is not
+ * held to this. */
+export function localNetworkRefusal(
+  agent: string,
+  method: string,
+  params: Record<string, unknown>,
+): string | undefined {
+  if (method !== 'Target.createTarget' && method !== 'Page.navigate') return undefined;
+  if (typeof params.url !== 'string' || params.url === '') return undefined;
+  let url: URL;
+  try {
+    url = new URL(params.url); // read as the browser reads it: short IPv4 forms and hex come out as 127.0.0.1
+  } catch {
+    return undefined; // not an address the browser opens; the other checks refuse what it is
+  }
+  // a paired agent opens web addresses only: the web-only check refuses every other scheme, in its own words
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+  return isLocalNetworkHost(url.hostname)
+    ? `tabrika: ${agent} may not open local or private network addresses`
+    : undefined;
+}
+
 /** A path on another computer's shared folder: `\\host\share`, `//host/share`, and the `\\?\` and `\\.\` device forms. */
 const SHARE_PATH = /^[\\/]{2}/;
 

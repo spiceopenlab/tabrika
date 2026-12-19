@@ -4,7 +4,20 @@ import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { endedBy, endItems, newInstallId, pairingLinkIn, whenText } from '../extension/src/pairing.ts';
+import type * as PageCode from '../extension/page/pairing.d.ts';
+import {
+  askText,
+  endedBy,
+  endItems,
+  forgotBy,
+  keepsSending,
+  localAgentsIn,
+  localAllowed,
+  menuItems,
+  newInstallId,
+  pairingLinkIn,
+  whenText,
+} from '../extension/src/pairing.ts';
 import { type PairIo, pair, parsePairArgs, readTokenFile, tokenFileProblem } from '../src/cli/pair.ts';
 import {
   CLAIM_MS,
@@ -232,6 +245,108 @@ describe("the extension's link check and menu", () => {
   it('makes 128-bit install ids', () => {
     const made = newInstallId((bytes) => bytes.fill(255));
     assert.match(made, /^[A-Za-z0-9_-]{22}$/);
+  });
+
+  it('writes the ask with no product name, whatever the agent and the length', () => {
+    const now = new Date(2026, 11, 19, 9, 0);
+    const ends = [undefined, new Date(2026, 11, 19, 17, 0).toISOString(), new Date(2026, 11, 26, 8, 0).toISOString()];
+    for (const agent of ['my-agent', 'claude-1', 'A']) {
+      for (const until of ends) {
+        const text = askText(agent, until, now);
+        const end = until === undefined ? 'its end' : whenText(until, now);
+        assert.ok(text.startsWith(`If you allow it, ${agent} can do in this profile what you can`));
+        assert.ok(text.includes(`until ${end}`));
+        // a name would be a capitalised word: past the agent's name and the time, only the sentences' first words
+        const names =
+          text
+            .split(agent)
+            .join('')
+            .split(end)
+            .join('')
+            .match(/\b[A-Z][A-Za-z]*\b/g) ?? [];
+        assert.deepEqual([...new Set(names)].sort(), ['If', 'It', 'What'], 'it names nothing but the agent');
+      }
+    }
+  });
+
+  it('lists a Forget item per local agent the person allowed, after the End items, and reads a click on one', () => {
+    const now = new Date(2026, 11, 19, 9, 0);
+    const until = new Date(2026, 11, 19, 17, 0).toISOString();
+    const items = menuItems(
+      [{ id: 'P'.repeat(22), agent: 'helper', until }],
+      { 'claude-1': { all: true }, 'b-agent': { all: false } },
+      now,
+    );
+    assert.deepEqual(
+      items.map(({ title }) => title),
+      [
+        `End helper's access and close its tabs (until ${whenText(until, now)})`,
+        'Forget b-agent: it asks again before it uses this browser',
+        'Forget claude-1 (all tabs): it asks again before it uses this browser',
+      ],
+    );
+    assert.equal(forgotBy(items[1]?.id ?? ''), 'b-agent');
+    assert.equal(forgotBy(items[0]?.id ?? ''), undefined, 'an End item forgets nothing');
+    assert.equal(endedBy(items[1]?.id ?? ''), undefined, 'a Forget item ends nothing');
+    assert.deepEqual(menuItems([], {}, now), []);
+  });
+
+  it("keeps the menu within Chrome's limit of 6 at the top, each kind under a parent of its own when it must", () => {
+    const pairings = (count: number) =>
+      Array.from({ length: count }, (_, at) => ({ id: String(at).repeat(22), agent: `a${at}`, until: '' }));
+    const local = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, at) => [`l${at}`, { all: false }]));
+    for (const [ends, forgets] of [
+      [3, 3],
+      [5, 4],
+      [2, 8],
+      [7, 0],
+      [8, 9],
+    ] as const) {
+      const items = menuItems(pairings(ends), local(forgets));
+      const top = items.filter((item) => item.parentId === undefined);
+      assert.ok(top.length <= 6, `${ends} End and ${forgets} Forget items`);
+      assert.equal(items.filter((item) => endedBy(item.id) !== undefined).length, ends);
+      assert.equal(items.filter((item) => forgotBy(item.id) !== undefined).length, forgets);
+      for (const parent of top.filter((item) => items.some((each) => each.parentId === item.id))) {
+        assert.equal(endedBy(parent.id) ?? forgotBy(parent.id), undefined, 'a parent ends and forgets nothing');
+      }
+    }
+  });
+
+  it('shows the next step after a click on the consent page, and ignores only the state the click was sent from', () => {
+    // The page loads pairing.ts's own code by the declaration it holds: each function declared there is this one.
+    const page: typeof PageCode = { keepsSending };
+    // Allow on a remote link's ask: the page shows the wait for the agent, then the number, as they come.
+    assert.equal(page.keepsSending('ask', 'ask'), true, 'the ask again: the Allow is still on its way');
+    assert.equal(page.keepsSending('ask', 'connecting'), false, 'connecting shows');
+    assert.equal(page.keepsSending('ask', 'check'), false, 'the number shows');
+    assert.equal(page.keepsSending('ask', 'meeting-point-down'), false);
+    // Cancel while it waits for the agent: the same state again is the Cancel on its way; how it ended shows.
+    assert.equal(page.keepsSending('connecting', 'connecting'), true, 'connecting again is ignored');
+    assert.equal(page.keepsSending('connecting', 'refused'), false);
+    // Same number, and a local agent's Allow.
+    assert.equal(page.keepsSending('check', 'check'), true);
+    assert.equal(page.keepsSending('check', 'allowed'), false);
+    assert.equal(page.keepsSending('local', 'allowed'), false);
+    assert.equal(page.keepsSending(undefined, 'ask'), false, 'nothing was sent');
+  });
+
+  it('reads the local agents kept in storage, and whether a name is allowed, with every tab or not', () => {
+    const kept = localAgentsIn({
+      'claude-1': { all: true },
+      helper: { all: 'yes' },
+      'not a name': { all: true },
+      constructor: { all: true },
+      other: 3,
+    });
+    assert.deepEqual(kept, { 'claude-1': { all: true }, helper: { all: false } });
+    assert.deepEqual(localAgentsIn(undefined), {});
+    assert.equal(localAllowed(kept, 'claude-1', true), true);
+    assert.equal(localAllowed(kept, 'helper', false), true);
+    assert.equal(localAllowed(kept, 'helper', true), false, 'all tabs asks once more');
+    assert.equal(localAllowed(kept, 'toString', false), false);
+    assert.equal(localAllowed(kept, 'new-one', false), false);
   });
 });
 

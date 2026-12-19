@@ -58,9 +58,13 @@ export interface RemoteKept {
 
 /** Why a remote pairing ended when the person said the numbers differ. */
 export const MISMATCH = 'the person saw another number than the agent';
+/** Why a remote pairing ended when its agent stopped connecting before the number was confirmed. */
+export const STOPPED = 'the agent stopped before the number was confirmed';
+/** Why a remote pairing ended when the person clicked Cancel on its page before the number was confirmed. */
+export const CANCELLED = 'the person cancelled it before the number was confirmed';
 
 /** What a link's page shows: `state` is `ask` while it can be answered. A remote link's page also shows the steps after
- * Allow (`connecting`, `check`) and its ends (`mismatch`, `meeting-point-down`). */
+ * Allow (`connecting`, `check`) and its ends (`mismatch`, `meeting-point-down`, `stopped`). */
 export type PromptState =
   | 'ask'
   | 'allowed'
@@ -71,7 +75,8 @@ export type PromptState =
   | 'connecting'
   | 'check'
   | 'mismatch'
-  | 'meeting-point-down';
+  | 'meeting-point-down'
+  | 'stopped';
 
 /** What the asker reads with its claim. The token comes with every read once allowed, until the asker's `ack`. */
 export interface ClaimView {
@@ -220,6 +225,17 @@ export class Pairings {
     pairing.acked = true;
     this.save();
     return 'confirmed';
+  }
+
+  /** The person clicked Cancel on the page of a remote pairing they allowed, in the browser profile `install`, before
+   * the number was confirmed: it ends. Undefined when the id, the code, the profile or the state does not fit. */
+  cancel(id: string, code: string, install: string): Pairing | undefined {
+    const pairing = this.live(id);
+    if (pairing?.remote === undefined || pairing.acked || install === '' || pairing.install !== install)
+      return undefined;
+    if (!SECRET.test(code) || !sameHash(code, pairing.codeHash)) return undefined;
+    this.finish(pairing, 'ended', CANCELLED);
+    return pairing;
   }
 
   /** Keeps a change the relay made to a pairing's `remote`. */

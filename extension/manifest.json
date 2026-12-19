@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tabrika",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Lets AI agents on this computer use this browser in background tabs, through the local Tabrika relay.",
   "minimum_chrome_version": "125",
   "icons": {

@@ -5,6 +5,44 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.10.2 (2026-12-19)
+
+- **A new agent on this computer waits for one click.** The first time a program with the relay token connects under a
+  name, and the first time that name asks for every tab, the extension opens its own page in a new tab: "A program on
+  this computer wants to use your browser as claude-1", Allow or Refuse. Until then the agent is answered 503
+  (`tabrika: allow claude-1 in the browser`); Refuse, or no answer in 2 minutes, answers 403, and that name gets 403
+  with no new page for 10 minutes. Allow and Refuse answer 1.5 s after the page shows, the browser asks about one name
+  at a time (the others wait their turn), the page never stays hidden in the agents' group, and a click in its last
+  seconds still counts. Each browser profile keeps the names you allowed, listed in the Tabrika icon's menu with
+  Forget, which also ends that name's live connections. Commands that do not drive the browser ask nothing;
+  `tabrika done` and `tabrika downloads` work only for a name you allowed or a live pairing's, and say why otherwise.
+- **Pairing pages answer at once.** A pairing page's request lost its id to the link's own, so every page update waited
+  30 s and was logged as unanswered; the relay now keeps its request id, and refuses arguments that carry one.
+- **A remote link whose room is gone is never offered.** The relay asks the meeting point first: an ended or foreign
+  link says "This link expired" with nothing to allow. A link Tabrika cannot take says why ("This link can't be used":
+  `tabrika: my-agent already has a pairing`, tabs of that name still open, another meeting point).
+- **A remote pairing that stalls ends.** After Allow, an agent silent for 60 s ends the pairing and its room ("my-agent
+  stopped. Nothing was shared."), the page has Cancel while it waits and during the number check, and a page whose
+  relay or extension restarted says so instead of loading for good.
+- **The agent hears the person.** A Refuse ends the link's room, and `tabrika pair --remote` exits 3 with `tabrika: the
+  person refused` at once, not after 10 minutes. It writes the number to `<token file>.check` (mode 600) while the
+  person compares it, removes it at every exit and a stale one at its start, and ends its room when it gets SIGTERM,
+  SIGINT or SIGHUP.
+- **A paired agent keeps off addresses that name your own network.** It may not open `localhost`,
+  `localhost.localdomain`, a name with no dot (`router`, `ip6-localhost`), `.localhost`, `.local`, `.lan`, `.internal`
+  or `.home.arpa` names, loopback, private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) or link-local
+  (169.254/16, fe80::/10) addresses, by navigation, a new tab or a page's new-tab request. It is a guard on the
+  addresses the agent names, not a sandbox: a public name that resolves to a local address, or a redirect to one, is
+  not caught. An agent with the relay token is unchanged.
+- **An ended pairing stops at once.** Its connections are cut instead of closing over up to 30 s, and the relay checks
+  the pairing before every command.
+- **No consent page in a tab an agent ever had.** The extension remembers, for the browser session, every tab an agent
+  owned, attached to or opened, popups included, and never shows a pairing page there, also after its opener closed.
+  While it cannot read that list it shows no pairing page anywhere, and a tab it cannot add to it is not debugged.
+- **A new tab of yours stays yours.** A new tab at the browser's new-tab page that Chrome puts in the agents' group
+  leaves the group at once and stays in front.
+- The pairing page names no product but Tabrika.
+
 ## 0.10.1 (2026-12-18)
 
 - **An AI agent knows exactly how to install Tabrika.** `npx --yes tabrika@latest guide` prints the steps for the

@@ -11,7 +11,8 @@ Windows 10 and 11.
 - **Your environment:** your cookies and sessions, in your own browser profile. Nothing is copied.
 - **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled 🪟 per window, one
   emoji's width in your tab strip. Nothing comes to the front, and links a page opens in a new tab open behind your work.
-  Drag a tab out of the group and it is yours again: no agent sees it.
+  Drag a tab out of the group and it is yours again: no agent sees it. A new tab you open (Cmd+T, Ctrl+T or +) while
+  an agent's tab is the active one opens outside the group.
 - **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
   Chrome gives a hidden tab. The page believes it has focus; your own tabs are never touched.
 - **No prompt per run:** you load the extension once. Agents on your own computer never need you to click Allow; an agent
@@ -269,9 +270,23 @@ the browser to the front for a second or two (see the known limits below).
 - **Pace:** fast or polite (above). Every agent leaves a site alone when it answers "too many requests" (429, or 503 with
   Retry-After), for the time it gives or 30 s doubling; a load in that time fails with how long is left.
 
+### A new agent on this computer: one click
+
+Agents on your own computer need no pairing, but the first time a name connects with the relay token, the browser asks
+you once: the extension opens its own page in a new tab, "A program on this computer wants to use your browser as
+claude-1", with **Allow** and **Refuse**, which answer a moment after the page shows. Until you click, the agent is
+answered `tabrika: allow claude-1 in the browser` and tries again; Refuse, or no answer in 2 minutes, refuses it, and
+that name is refused for 10 minutes with no new page. The browser asks about one name at a time: others wait their
+turn. A name that asks for every tab (`TABRIKA_TABS=all`) asks once more. Each browser profile keeps the names you
+allowed; the Tabrika icon's menu (right click) lists them with **Forget**, which also ends that name's connections at
+once, and a forgotten name asks again. Commands that do not drive the browser (`tabrika status`, `tabrika pairings`,
+`tabrika unpair`, `tabrika stop`, `tabrika meeting-point`) ask nothing. `tabrika done` and `tabrika downloads` ask
+nothing either, and work only for a name you allowed (or a live pairing's); for any other name they are refused, with
+the reason.
+
 ### Pairing: one browser profile for one agent, on your click
 
-Agents on your own computer need no pairing: they use Tabrika as above. Pair an agent when it should not get that much:
+Pair an agent when it should not get as much as an agent with the relay token:
 
 - **an agent on another computer** (a server, a cloud machine, a colleague's laptop), or
 - **an agent on this computer in a sandbox**, which cannot read `~/.tabrika`.
@@ -281,14 +296,22 @@ It works like adding a device to a VPN by a link:
 1. The agent runs `tabrika pair <its name> …` and sends you the link it prints.
 2. You open the link in the browser profile the agent may use. Tabrika's own page says which agent asks, for how long,
    and what Allow grants. Nothing happens until you click **Allow**; **Refuse**, or closing the tab, gives it nothing.
+   A link Tabrika cannot take says why (`tabrika: my-agent already has a pairing`, tabs of that name still open, the
+   link's meeting point is not yours).
 3. From another computer only: your page and the agent each show a 6-digit number. Click **Same number** only if the
-   agent shows the same one. Different numbers mean something sits between you, and nothing is shared.
+   agent shows the same one. Different numbers mean something sits between you, and nothing is shared. Until then
+   **Cancel** ends it, and an agent that stops connecting for a minute ends it too ("my-agent stopped").
 4. The agent works in that profile, in its own background tabs, until the time runs out or you end it.
 
 What a pairing gives the agent:
 
 - **One profile, on the web, in its own tabs.** It can do in that profile what you can, on every site you are signed in
   to, and what it does shows as yours. It never sees your tabs, a `file:` page or a file of your computer.
+- **Kept off addresses that name your own network.** It may not open an address that names this computer, a private
+  network or a link-local one: `localhost`, a name with no dot (`router`), `.local`, `.lan`, `.internal` and
+  `.home.arpa` names, `127.0.0.1`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `100.64.x.x` to
+  `100.127.x.x`, `169.254.x.x` and their IPv6 kin. This is a guard on the addresses the agent names, not a sandbox: a
+  public name that resolves to a local address, or a site that redirects to one, is not caught.
 - **For a set time.** 8 hours by default; the agent can ask for another length with `--for` (from 1 minute to 7 days).
 - **Seen and ended by you.** Your computer shows a notification at every Allow and every end. End it from the Tabrika icon's
   menu (right click, End), with `tabrika unpair <name>`, or with `tabrika uninstall`; its tabs close when it ends.
@@ -320,6 +343,11 @@ TABRIKA_TOKEN_FILE=~/my-agent/tabrika.json tabrika open https://example.com
 private message, never a shared channel: someone who reads it first could answer it in your place, and the number check
 is what catches that. On the agent's computer, `tabrika tunnel` runs by itself while the agent works and needs nothing
 but the token file.
+
+`tabrika pair --remote` waits up to 22 minutes in all. An agent that cannot read a command's output while it runs
+starts it in the background, sends the link, then reads the number from `<token file>.check` (mode 600, removed when
+the command ends) and tells it to you. A Refuse reaches it at once (`tabrika: the person refused`, exit 3); stopped by
+SIGTERM, SIGINT or SIGHUP, it ends the link at the meeting point before it exits.
 
 #### A meeting point of your own
 
@@ -362,7 +390,10 @@ relay each prove they hold the token on before any message passes; [SECURITY.md]
 **What an agent can do:** whatever a script on the page can do, in the tabs it sees. By default that is only the tabs it
 opened; with `TABRIKA_TABS=all`, every tab. That includes reading the page, and any cookie a page script can read.
 These defaults are kept by the `tabrika` command and the MCP server, not against a program that holds the token: it
-can connect under any agent name and ask for every tab. Through the `tabrika` command an agent may open local `file:`
+can ask for every tab. What it cannot do without you is use a name the browser profile has not allowed: a new name, and
+a name's first ask for every tab, wait for your click on the extension's own page (above). A name you allowed is
+answered at once, so a program that can read the token could still use a name you allowed for another; Forget it from
+the Tabrika icon's menu. Through the `tabrika` command an agent may open local `file:`
 pages and upload any file you can read, as an agent with a shell could; the MCP server's agents reach only the web.
 
 **What the relay runs, refuses or ignores**, whatever the agent asks:
@@ -381,9 +412,11 @@ These are guardrails against a confused or misled agent, not a security boundary
 still run JavaScript in the tabs it sees.
 
 **A paired agent** (above) holds no relay token: its pairing's token works only for its own agent name, in the browser
-profile where you clicked Allow, on its own tabs, on the web only, until the pairing ends. Anyone on the computer may ask for a link; only a
+profile where you clicked Allow, on its own tabs, on the web only and off your own computer's and network's addresses,
+until the pairing ends; once it ends, its connection is cut and nothing more it sends runs. Anyone on the computer may ask for a link; only a
 trusted click on the extension's page answers it, never a click sent by a script, and no agent may open that page or a
-pairing link. An agent that can click for you (macOS automation such as System Events) could still allow its own link:
+pairing link: the page never shows in a tab an agent owned, attached to or opened, nor in one such a tab opened, and the
+relay refuses the browser's WebAuthn methods to every agent. An agent that can click for you (macOS automation such as System Events) could still allow its own link:
 the notification at every Allow shows a pairing you did not make. The relay keeps only hashes of the link's code, the
 asker's claim and the token, in `~/.tabrika/pairings.json`.
 

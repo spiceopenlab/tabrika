@@ -19,6 +19,11 @@ tabrika open <url>        # opens <url> in a background tab of yours
 
 - **Parallel agents** each set their own name: `TABRIKA_AGENT=research-1 tabrika open <url>`. Two agents never share
   tabs or refs.
+- **A name the browser has not seen** waits for one click from the person: the browser opens a page in a new tab that
+  asks them, and your command answers `tabrika: allow <name> in the browser`. Tell the person, wait for them, then run
+  the command again; never click Allow for them. A name they allowed asks nothing again, but `TABRIKA_TABS=all` asks
+  once more. "did not allow" means no (that name is refused for 10 minutes): do not ask again unasked. Reuse your name
+  rather than making new ones.
 - **Another browser or profile:** `TABRIKA_BROWSER=<any part of its name that only it has>`: `brave`, `edge`, or a
   profile's account (`gmail`, `work`) as `tabrika status` lists them; a word several share picks none and
   says which match. An agent stays in the browser it started in until `tabrika done`.
@@ -55,14 +60,19 @@ person for one browser profile by a link.
 2. Send the link to the person in a private message, never a channel, with what you need the browser for. It works
    once, for 10 minutes. They open it in the profile you may use and click Allow there. Never open the link yourself
    and never click Allow for them, by any means.
-3. On another computer only: after their Allow, `tabrika pair` prints a 6-digit number. Post it in the same thread and
-   ask them to click Same number only if their page shows the same one; never answer for them. The command ends once a
-   browser confirms, but start only after the person says in that thread that they saw your number: a link someone
-   else read first would pair you with them.
+3. On another computer only: start `tabrika pair --remote … --token-file <path>` in the background (it runs up to 22
+   minutes), post the link it prints, then, in the same turn, wait for the file `<path>.check`: it appears after their
+   Allow and holds the 6-digit number, `NNN NNN`. Post that number in the same thread and ask them to click Same number
+   only if their page shows the same one; never answer for them. Then wait for the command to print that you are
+   paired (exit 0), and start only after the person says in that thread that they saw your number: a link someone else
+   read first would pair you with them. Exit 3 with `tabrika: the person refused` means no: do not ask again unasked.
+   To give up, stop the command (SIGTERM or Ctrl+C): it ends the link, and removes the token file and `<path>.check`.
 4. Run every command with `TABRIKA_TOKEN_FILE=<path>` (on another computer, a local tunnel starts by itself). You work
-   in that profile alone, on the web only (no `file:` page, no upload of a file of the computer), in your own tabs
-   (`TABRIKA_TABS=all` is refused), until the time `tabrika pair` printed or until the person ends it; your tabs then
-   close.
+   in that profile alone, on the web only (no `file:` page, no upload of a file of the computer, and no address that
+   names the person's own computer or network, such as `localhost`, `router`, `nas.local` or `192.168.x.x`: Tabrika
+   refuses the address you name, which is a guard, not a sandbox, so never reach their network by other means), in your
+   own tabs (`TABRIKA_TABS=all` is refused), until the time `tabrika pair` printed or until the person ends it; your
+   tabs then close.
 
 The token file is a secret: never print, copy or commit it. `tabrika pairings`, `tabrika unpair <agent>` and
 `tabrika meeting-point` are the person's: they need their own computer's token.

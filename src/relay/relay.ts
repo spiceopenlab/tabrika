@@ -19,6 +19,7 @@ import { log } from './log.ts';
 import { Memory } from './memory.ts';
 import { type Pace, Pacer } from './pace.ts';
 import {
+  CANCELLED,
   DEFAULT_FOR_MS,
   isPairingId,
   MISMATCH,
@@ -26,12 +27,15 @@ import {
   PairingError,
   Pairings,
   type PromptState,
+  STOPPED,
 } from './pairing.ts';
+import { localNetworkRefusal } from './policy.ts';
 import { reloadAsk } from './reload-ask.ts';
 import {
   BrowserEnd,
   linkBrowserSeat,
   type MeetingPoint,
+  MeetingPointError,
   type MeetingPointSource,
   meetingPointFrom,
   UNCONFIRMED,
@@ -137,6 +141,10 @@ export interface RelayOptions {
   ownCommandMs?: number;
   /** Where remote pairings meet (tests pass one in memory); else the meeting point at each pairing's own host. */
   meetingPoint?: MeetingPointSource;
+  /** How long the relay waits for the browser's answer to an ask about a new local agent name (`LOCAL_ANSWER_MS`). */
+  localAskMs?: number;
+  /** How long a local agent's connection waits for the browser's answer before it is answered 503 (`LOCAL_HOLD_MS`). */
+  localHoldMs?: number;
 }
 
 /** One command of an agent connects several times in a row: newer code waits until none has been connected this long,
@@ -153,6 +161,26 @@ const CLOSE_GRACE_MS = 2_000;
 
 /** How often the person is told again about one browser. */
 const NOTIFY_EVERY_MS = 60 * 60_000;
+
+/** How long the person has to allow a new local agent name, on the extension's page: past it the name is refused (403). */
+export const LOCAL_ASK_MS = 2 * 60_000;
+/** How long the relay waits for the browser's answer to an ask it sent: the person's 2 minutes on the page, and 10 s
+ * more, so that a click near their end is not lost on the way. */
+export const LOCAL_ANSWER_MS = LOCAL_ASK_MS + 10_000;
+/** How long a connection under a name the browser has not allowed waits for its answer, which comes at once for a name
+ * the person allowed before, before it is answered 503 while the person is asked. */
+export const LOCAL_HOLD_MS = 2_000;
+/** How long a name the person refused, or did not answer, is answered 403 before the browser asks again. */
+export const LOCAL_REFUSED_MS = 10 * 60_000;
+/** How long the browser may take to say whether it keeps a name the person allowed, asking nobody. */
+const LOCAL_KEPT_MS = 5_000;
+
+/** How long a remote pairing the person allowed may hear nothing from its agent, before the number is confirmed, before
+ * it ends: the agent tries every 2 seconds while it waits, so this silence means it stopped. */
+export const AGENT_SILENT_MS = 60_000;
+
+/** How long the relay waits for the meeting point to say whether a remote link's room is still there. */
+const ROOM_CHECK_MS = 3_000;
 
 export class Relay {
   private readonly config: Config;
@@ -196,6 +224,15 @@ export class Relay {
   private readonly remotes = new Map<string, BrowserEnd>();
   /** Where each remote pairing that is not confirmed yet stands, for its page; and the number it shows. */
   private readonly remoteSteps = new Map<string, { state: PromptState; check?: string }>();
+  /** When the relay last heard from the agent of each remote pairing that is not confirmed yet (the pairings' clock). */
+  private readonly remoteHeard = new Map<string, number>();
+  /** The browser's answer to each local agent name it was asked for and has not given yet, by name (`all` apart). */
+  private readonly localAsks = new WeakMap<Browser, Map<string, Promise<boolean | 'old'>>>();
+  /** Until when each local agent name the person refused, or did not answer, is answered 403 (the pairings' clock). */
+  private readonly localRefused = new WeakMap<Browser, Map<string, number>>();
+  /** The last of each browser's asks about local agent names: the person is asked one name at a time, the others wait
+   * their turn behind it. */
+  private readonly localTurns = new WeakMap<Browser, Promise<void>>();
   /** The connections that came through the meeting point, and the pairing each belongs to. */
   private readonly tunnelled = new WeakMap<object, string>();
   private readonly browsers: Browser[] = [];
@@ -234,7 +271,10 @@ export class Relay {
     const idleMs = this.options.idleMs ?? IDLE_MS;
     this.idle = setInterval(() => this.takeNewerCodeUnderIdleAgents(idleMs), Math.min(60_000, idleMs / 2));
     this.idle.unref();
-    this.sweeper = setInterval(() => this.pairings.sweep(), 1000);
+    this.sweeper = setInterval(() => {
+      this.pairings.sweep();
+      this.endSilentRemotes();
+    }, 1000);
     this.sweeper.unref();
     // Confirmed remote pairings meet their agents again through the meeting point.
     for (const pairing of this.pairings.allowed()) if (pairing.remote !== undefined) this.startRemote(pairing);
@@ -432,6 +472,10 @@ export class Relay {
     }
     const browser = new Browser(link, this.memory, this.pacer, this.options.ownCommandMs);
     browser.onPairing = (event) => this.pairingEvent(browser, event);
+    browser.onForgetLocal = (agent) => this.forgotLocal(browser, agent);
+    // A paired agent's page opens no local or private network address through the new-tab guard either.
+    browser.guardRefusal = (agent, url) =>
+      this.pairings.holding(agent) === undefined ? undefined : localNetworkRefusal(agent, 'Page.navigate', { url });
     this.browsers.push(browser);
     log(`${browser.name} connected, extension ${browser.version || 'older than 0.2.0'}`);
     this.askToReload(browser);
@@ -483,6 +527,168 @@ export class Relay {
       socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\ntabrika is updating: try again in a few seconds\n');
       return;
     }
+    if (pairing === undefined) {
+      // A program with the relay token, under a name this browser has not allowed: the person clicks first.
+      void this.admitLocal(req, socket, head, route, browser);
+      return;
+    }
+    this.accept(req, socket, head, route, browser, pairing);
+  }
+
+  /** A local agent's connection, once the browser it works in says the person allowed its name (and its `tabs=all`):
+   * at once for a name allowed before; else 503 while the browser asks the person, and 403 once they refuse or do not
+   * answer in `LOCAL_ASK_MS`. */
+  private async admitLocal(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    route: Extract<Route, { kind: 'connect' }>,
+    browser: Browser,
+  ): Promise<void> {
+    const dropped = () => socket.destroy();
+    socket.on('error', dropped);
+    // An agent connects: newer code waits while the browser answers, and from the moment it is served (accept).
+    clearTimeout(this.quiet);
+    let served = false;
+    try {
+      const answer = await this.localAllowed(browser, route.agent, route.allTabs);
+      if (socket.destroyed) return;
+      if (answer === 'waiting') {
+        socket.end(`HTTP/1.1 503 Service Unavailable\r\n\r\ntabrika: allow ${route.agent} in the browser\n`);
+        return;
+      }
+      if (answer === 'old') {
+        socket.end(
+          `HTTP/1.1 503 Service Unavailable\r\n\r\ntabrika: Tabrika in ${browser.name} must update before it can ask the person about ${route.agent}: try again in a minute, or reload Tabrika on the browser's extensions page\n`,
+        );
+        return;
+      }
+      if (answer === 'refused') {
+        socket.end(
+          `HTTP/1.1 403 Forbidden\r\n\r\ntabrika: the person did not allow ${route.agent} in the browser${route.allTabs ? ' with all tabs' : ''}\n`,
+        );
+        return;
+      }
+      // The browser may have left, or newer code come, while it was asked.
+      if (this.closing || !this.browsers.includes(browser) || this.updating) {
+        socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\ntabrika: try again in a few seconds\n');
+        return;
+      }
+      socket.removeListener('error', dropped);
+      served = true;
+      this.accept(req, socket, head, route, browser, undefined);
+    } catch (error) {
+      log(`${route.agent}: refused a connection:`, error);
+      socket.destroy();
+    } finally {
+      if (!served && !this.closing) this.armQuiet();
+    }
+  }
+
+  /** Whether the browser allows a local agent name, with every tab when `all`: `waiting` while the person is asked, or
+   * while another name's ask is with them; `old` from an extension older than 0.10.2, which cannot ask (it answers
+   * nothing), and so allows nothing. A name the person refused, or did not answer, is refused with no new ask for
+   * `LOCAL_REFUSED_MS`, with every tab too. */
+  private async localAllowed(
+    browser: Browser,
+    agent: string,
+    all: boolean,
+  ): Promise<'allowed' | 'waiting' | 'refused' | 'old'> {
+    const key = all ? `${agent} all` : agent;
+    const now = this.options.clock ?? Date.now;
+    const refused = this.localRefused.get(browser) ?? new Map<string, number>();
+    this.localRefused.set(browser, refused);
+    for (const each of all ? [key, agent] : [key]) {
+      const until = refused.get(each);
+      if (until !== undefined && now() < until) return 'refused';
+      if (until !== undefined) refused.delete(each);
+    }
+    const asks = this.localAsks.get(browser) ?? new Map<string, Promise<boolean | 'old'>>();
+    this.localAsks.set(browser, asks);
+    let asked = asks.get(key);
+    if (asked === undefined) {
+      asked = this.askInTurn(browser, agent, all).then((allowed) => {
+        asks.delete(key);
+        if (allowed === false) refused.set(key, now() + LOCAL_REFUSED_MS);
+        if (allowed !== 'old') {
+          log(`${agent}: ${allowed ? 'allowed' : 'not allowed'} in ${browser.name}${all ? ' with all tabs' : ''}`);
+        }
+        return allowed;
+      });
+      asks.set(key, asked);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const held = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), this.options.localHoldMs ?? LOCAL_HOLD_MS);
+    });
+    const answer = await Promise.race([asked, held]);
+    clearTimeout(timer);
+    if (answer === undefined) return 'waiting';
+    if (answer === 'old') return 'old';
+    return answer ? 'allowed' : 'refused';
+  }
+
+  /** The browser's answer about a local agent name, the person being asked one name at a time in each browser: a name
+   * that comes while another's ask is open is answered at once when the browser keeps it, else it waits its turn. A
+   * timeout, or a browser that leaves, is no answer, and no answer is an Allow. */
+  private async askInTurn(browser: Browser, agent: string, all: boolean): Promise<boolean | 'old'> {
+    if (this.localTurns.has(browser) && (await this.keptBy(browser, agent, all))) return true;
+    const asked = (this.localTurns.get(browser) ?? Promise.resolve()).then(() =>
+      browser.link.request('localAsk', { agent, all }, this.options.localAskMs ?? LOCAL_ANSWER_MS).then(
+        (allowed): boolean | 'old' => (typeof allowed === 'boolean' ? allowed : 'old'),
+        () => false,
+      ),
+    );
+    const turn = asked.then(() => {});
+    this.localTurns.set(browser, turn);
+    void turn.then(() => {
+      if (this.localTurns.get(browser) === turn) this.localTurns.delete(browser);
+    });
+    return asked;
+  }
+
+  /** Whether the browser keeps a local agent name the person allowed (with every tab, when `all`), asking nobody: an
+   * extension that does not answer keeps none. */
+  private async keptBy(browser: Browser, agent: string, all: boolean): Promise<boolean> {
+    const kept = await browser.link.request('localAsk', { agent, all, ask: false }, LOCAL_KEPT_MS).catch(() => false);
+    return kept === true;
+  }
+
+  /** The browsers `/done` and `/downloads` reach for a name: a paired agent's own browser (asked with the relay token
+   * too, under the name of a live pairing), else each browser that keeps the name the person allowed, asking nobody;
+   * undefined when none does. */
+  private async servedFor(agent: string, pairing: Pairing | undefined): Promise<Browser[] | undefined> {
+    const paired = pairing ?? this.pairings.holding(agent);
+    if (paired?.state === 'allowed') return [this.pairedBrowser(paired)].filter((browser) => browser !== undefined);
+    const kept = await Promise.all(
+      this.browsers.map(async (browser) => ((await this.keptBy(browser, agent, false)) ? browser : undefined)),
+    );
+    const browsers = kept.filter((browser) => browser !== undefined);
+    return browsers.length > 0 ? browsers : undefined;
+  }
+
+  /** The person forgot a local agent name in a browser: its connections there with the relay token end now, and its
+   * next connection asks them again. */
+  private forgotLocal(browser: Browser, agent: string): void {
+    if (!isAgentName(agent)) return;
+    const live = [...this.agents].filter(
+      (each) => each.name === agent && each.browser === browser && !this.isPaired(each),
+    );
+    for (const each of live) {
+      each.end(`tabrika: the person forgot ${agent} in ${browser.name}; it asks again when it next connects`);
+    }
+    log(`${agent}: forgotten in ${browser.name}${live.length > 0 ? `; its ${live.length} connection(s) end` : ''}`);
+  }
+
+  /** Serves an agent's connection. */
+  private accept(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    route: Extract<Route, { kind: 'connect' }>,
+    browser: Browser,
+    pairing: Pairing | undefined,
+  ): void {
     this.memory.setHome(route.agent, browser.name);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       clearTimeout(this.quiet); // someone works again: newer code waits
@@ -490,7 +696,15 @@ export class Relay {
       ws.on('message', () => {
         this.heard = performance.now();
       });
-      const connected = new Agent(route.agent, route.allTabs, ws, browser, route.pace, route.webOnly);
+      const connected = new Agent(
+        route.agent,
+        route.allTabs,
+        ws,
+        browser,
+        route.pace,
+        route.webOnly,
+        pairing === undefined ? undefined : { ended: () => this.pairingGone(pairing) },
+      );
       this.agents.add(connected);
       if (pairing !== undefined) {
         const live = this.pairedAgents.get(pairing.id) ?? new Set<Agent>();
@@ -504,17 +718,21 @@ export class Relay {
       ws.on('close', () => {
         this.agents.delete(connected);
         log(`${route.agent} left`);
-        if (this.wss.clients.size > 0) return;
-        // Once nobody has worked for a while: the moment to take newer code, in this relay first (the new one asks the
-        // extensions as they connect again), else in the extensions.
-        clearTimeout(this.quiet);
-        this.quiet = setTimeout(() => {
-          this.updating = false; // agents may connect again: to this relay, or to the new one it restarts as
-          if (this.wss.clients.size > 0 || this.closing || this.restartIfStale()) return;
-          for (const browser of this.browsers) this.askToReload(browser);
-        }, this.options.quietMs ?? QUIET_MS);
+        this.armQuiet();
       });
     });
+  }
+
+  /** Once nobody has worked for a while: the moment to take newer code, in this relay first (the new one asks the
+   * extensions as they connect again), else in the extensions. */
+  private armQuiet(): void {
+    if (this.wss.clients.size > 0) return;
+    clearTimeout(this.quiet);
+    this.quiet = setTimeout(() => {
+      this.updating = false; // agents may connect again: to this relay, or to the new one it restarts as
+      if (this.wss.clients.size > 0 || this.closing || this.restartIfStale()) return;
+      for (const browser of this.browsers) this.askToReload(browser);
+    }, this.options.quietMs ?? QUIET_MS);
   }
 
   private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -546,13 +764,15 @@ export class Relay {
         [status, body] = proof === undefined ? [404, { error: 'no such pairing' }] : [200, { proof }];
       } else if (route?.kind === 'status' && req.method === 'GET') {
         body = this.status(route.agent, route.browser, only(route.auth));
-      } else if (route?.kind === 'done' && req.method === 'POST') {
-        body = { closed: await this.done(route.agent, only(route.auth)) };
-      } else if (route?.kind === 'downloads' && req.method === 'GET') {
-        const pairing = only(route.auth);
-        const browsers =
-          pairing === undefined ? this.browsers : [this.pairedBrowser(pairing)].filter((b) => b !== undefined);
-        body = { downloads: browsers.flatMap((browser) => browser.downloadsOf(route.agent)) };
+      } else if (
+        (route?.kind === 'done' && req.method === 'POST') ||
+        (route?.kind === 'downloads' && req.method === 'GET')
+      ) {
+        // Only for a name the person allowed, or a live pairing's: never a way around the click.
+        const browsers = await this.servedFor(route.agent, only(route.auth));
+        if (browsers === undefined) [status, body] = [403, { error: notAllowedText(route.agent) }];
+        else if (route.kind === 'done') body = { closed: await this.done(route.agent, browsers) };
+        else body = { downloads: browsers.flatMap((browser) => browser.downloadsOf(route.agent)) };
       } else if (route?.kind === 'pair' && req.method === 'POST') [status, body] = await this.ask(await readBody(req));
       else if (route?.kind === 'pairState' && req.method === 'GET') {
         const view = isPairingId(route.id) ? this.pairings.claimView(route.id, route.claim) : undefined;
@@ -672,6 +892,13 @@ export class Relay {
       log(`${browser.name}: a pairing answer from an extension older than 0.7.0 is ignored`);
       return;
     }
+    // Cancel on a remote link's page, after Allow and before the number is confirmed: it ends, with its room.
+    const cancelled = event.allow ? undefined : this.pairings.cancel(event.id, event.code, browser.install);
+    if (cancelled !== undefined) {
+      log(`${cancelled.agent}: cancelled in ${browser.name} before the number was confirmed`);
+      void this.pairingEnded(cancelled);
+      return;
+    }
     const result = this.pairings.answer(event.id, event.code, event.allow, browser.install, browser.name);
     const pairing = result.pairing;
     if (pairing === undefined) return;
@@ -699,6 +926,7 @@ export class Relay {
     if (result.state === 'allowed' && pairing.remote !== undefined) {
       log(`${pairing.agent}: allowed in ${browser.name}; waiting for the agent at ${pairing.remote.host}`);
       this.remoteSteps.set(pairing.id, { state: 'connecting' });
+      this.remoteHeard.set(pairing.id, (this.options.clock ?? Date.now)());
       this.startRemote(pairing, event.code);
       this.sendPairings(browser);
     } else if (result.state === 'allowed') {
@@ -707,25 +935,37 @@ export class Relay {
         `Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`,
       );
       this.sendPairings(browser);
-    } else if (result.state === 'refused') log(`${pairing.agent}: no pairing with ${browser.name} (${pairing.why})`);
+    } else if (result.state === 'refused') {
+      log(`${pairing.agent}: no pairing with ${browser.name} (${pairing.why})`);
+      // A remote agent hears a Refuse at once: its room ends, and its next try finds none.
+      if (pairing.remote !== undefined) {
+        this.meetingPointAt(pairing.remote.host)
+          .end(pairing.id, linkBrowserSeat(event.code))
+          .catch((error: unknown) => log(`${pairing.agent}: the room of a refused link did not end:`, error));
+      }
+    }
   }
 
-  /** Shows a pairing link's page in a tab, in its state. */
+  /** Shows a pairing link's page in a tab, in its state; `why`: the reason a remote link cannot be used, said with
+   * `unknown` (a check's own message, which holds no token, code or seat). */
   private sendPrompt(
     browser: Browser,
     tabId: number,
     id: string,
     state: PromptState,
     pairing: Pairing | undefined,
+    shown: { agent?: string; why?: string } = {},
   ): void {
     const until =
       pairing?.until ?? (pairing === undefined ? undefined : new Date(Date.now() + pairing.forMs).toISOString());
+    const agent = pairing?.agent ?? shown.agent;
     browser.link
       .request('pairPrompt', {
         tabId,
-        id,
+        link: id,
         state,
-        ...(pairing === undefined ? {} : { agent: pairing.agent }),
+        ...(agent === undefined ? {} : { agent }),
+        ...(shown.why === undefined ? {} : { why: shown.why }),
         ...(until === undefined ? {} : { until }),
         browser: browser.name,
         ...(pairing?.remote === undefined ? {} : { host: pairing.remote.host }),
@@ -763,11 +1003,19 @@ export class Relay {
     }
     if (pairing.remote !== undefined && pairing.state !== 'expired') {
       // A remote pairing that ends before the person confirmed it: its page says so.
-      const shown: PromptState = pairing.why === MISMATCH ? 'mismatch' : 'expired';
+      const shown: PromptState =
+        pairing.why === MISMATCH
+          ? 'mismatch'
+          : pairing.why === STOPPED
+            ? 'stopped'
+            : pairing.why === CANCELLED
+              ? 'refused'
+              : 'expired';
       for (const tab of this.prompts.get(pairing.id) ?? [])
         this.sendPrompt(tab.browser, tab.tabId, pairing.id, shown, pairing);
       this.prompts.delete(pairing.id);
       this.remoteSteps.delete(pairing.id);
+      this.remoteHeard.delete(pairing.id);
     }
     if (pairing.state === 'expired') {
       for (const tab of this.prompts.get(pairing.id) ?? [])
@@ -776,8 +1024,8 @@ export class Relay {
       log(`${pairing.agent}: the pairing link ${pairing.id} expired`);
       return;
     }
-    for (const agent of this.pairedAgents.get(pairing.id) ?? [])
-      agent.close(`tabrika: this pairing ended: ${pairing.why}`);
+    // Cut at once: a closing handshake would leave the connection up to 30 seconds (each command checks too, agent.ts).
+    for (const agent of this.pairedAgents.get(pairing.id) ?? []) agent.end(endedText(pairing));
     this.pairedAgents.delete(pairing.id);
     log(`${pairing.agent}: pairing ended (${pairing.why})`);
     if (pairing.install === undefined) return;
@@ -788,11 +1036,14 @@ export class Relay {
     if (browser === undefined) return;
     this.sendPairings(browser);
     if (!granted) return;
-    await this.done(pairing.agent, pairing).catch((error: unknown) => log(`${pairing.agent}: tabs not closed:`, error));
+    await this.done(pairing.agent, [browser]).catch((error: unknown) =>
+      log(`${pairing.agent}: tabs not closed:`, error),
+    );
   }
 
   /** A remote link the relay had not seen opened in a browser: a new pairing waiting for the person, with the checks a
-   * local `POST /pair` makes; a link that fails them shows as unknown. */
+   * local `POST /pair` makes, once the meeting point says its room is still there. A link whose room is gone shows as
+   * expired, with nothing to allow; one that fails a check shows as unknown, with the check's message. */
   private async remoteOpened(
     browser: Browser,
     event: { tabId: number; id: string; code: string; remote: { agent: string; forMs: number; host: string } },
@@ -807,17 +1058,52 @@ export class Relay {
       if ([...this.agents].some((each) => each.name === agent && !this.isPaired(each))) {
         throw new PairingError(409, `tabrika: an agent named ${agent} is connected with the relay token`);
       }
+      if (this.pairings.holding(agent) !== undefined) {
+        throw new PairingError(409, `tabrika: ${agent} already has a pairing`);
+      }
       const leftIn = await this.browsersWithTabsOf(agent);
       if (leftIn.length > 0)
         throw new PairingError(409, `tabrika: tabs of ${agent} are still open in ${leftIn.join(', ')}`);
+      if (await this.roomGone(host, event.id, event.code)) {
+        log(`${agent}: a remote pairing link opened whose room is gone (${event.id}); nothing to allow`);
+        this.sendPrompt(browser, event.tabId, event.id, 'expired', undefined, { agent });
+        return;
+      }
       const remote = { host, seat: linkBrowserSeat(event.code) };
       this.pairings.remoteAsk(event.id, event.code, agent, forMs, remote);
       log(`${agent}: a remote pairing link opened (${event.id}), waiting 10 minutes for the person`);
     } catch (error) {
-      // the page then shows the link as unknown
-      log(`${browser.name}: a remote pairing link was not taken: ${error instanceof Error ? error.message : error}`);
+      const why = error instanceof Error ? error.message : String(error);
+      log(`${browser.name}: a remote pairing link was not taken: ${why}`);
+      // The page says why: only a check's own message, never an error that could hold anything else.
+      const shown = error instanceof PairingError ? { why } : {};
+      if (!this.pairings.has(event.id)) this.sendPrompt(browser, event.tabId, event.id, 'unknown', undefined, shown);
+      else this.pairingEvent(browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
+      return;
     }
     this.pairingEvent(browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
+  }
+
+  /** Whether the meeting point no longer holds a remote link's room: its 404 (ended, or never made) or 403 (the link's
+   * seat opens nothing: not this link's room), asked with a control socket opened and closed at once. A meeting point
+   * that does not answer in `ROOM_CHECK_MS` says nothing: the link is asked, and its page says when the meeting point
+   * cannot be reached, as before. */
+  private async roomGone(host: string, id: string, code: string): Promise<boolean> {
+    const opening = this.meetingPointAt(host).control(id, linkBrowserSeat(code));
+    const gone = opening.then(
+      (socket) => {
+        socket.close(1000, 'checked');
+        return false;
+      },
+      (error: unknown) => error instanceof MeetingPointError && (error.status === 404 || error.status === 403),
+    );
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), ROOM_CHECK_MS);
+    });
+    const answer = await Promise.race([gone, late]);
+    clearTimeout(timer);
+    return answer;
   }
 
   /** The meeting point at a host: a pairing keeps the host it was made on, whatever the person saves later. */
@@ -843,6 +1129,7 @@ export class Relay {
       },
       {
         first: (check) => {
+          this.heardFrom(pairing);
           if (end.state.key !== undefined) remote.key = end.state.key;
           this.pairings.changed(); // K first, then the seat's new secret (saved)
           log(`${pairing.agent}: the agent connected through the meeting point; the person compares the numbers`);
@@ -857,6 +1144,7 @@ export class Relay {
             socket.destroy();
             return;
           }
+          this.heardFrom(pairing);
           this.tunnelled.set(socket, pairing.id);
           this.http.emit('connection', socket);
         },
@@ -878,8 +1166,35 @@ export class Relay {
     if (pairing.acked === true && pairing.until !== undefined) end.confirm(Date.parse(pairing.until));
   }
 
+  /** The agent of a remote pairing that is not confirmed yet connected: it is still there. */
+  private heardFrom(pairing: Pairing): void {
+    if (this.remoteSteps.has(pairing.id)) this.remoteHeard.set(pairing.id, (this.options.clock ?? Date.now)());
+  }
+
+  /** Ends each remote pairing, allowed and waiting for its agent or for the number check, whose agent has not connected
+   * for `AGENT_SILENT_MS`: its page says the agent stopped, and its room ends. A meeting point the relay cannot reach
+   * stops the count, since no agent could connect then. */
+  private endSilentRemotes(): void {
+    const now = (this.options.clock ?? Date.now)();
+    for (const [id, step] of this.remoteSteps) {
+      if (step.state !== 'connecting' && step.state !== 'check') continue;
+      const heard = this.remoteHeard.get(id);
+      if (heard === undefined) {
+        this.remoteHeard.set(id, now);
+        continue;
+      }
+      if (now - heard < AGENT_SILENT_MS) continue;
+      const pairing = this.pairings.live(id);
+      if (pairing === undefined) continue;
+      log(`${pairing.agent}: the agent has not connected for ${AGENT_SILENT_MS / 1000} s; the pairing ends`);
+      void this.endPairing(pairing, STOPPED);
+    }
+  }
+
   /** A remote pairing's page moves to its next step. */
   private remoteStep(pairing: Pairing, state: PromptState, check?: string): void {
+    // back from the meeting point being out of reach: the agent's silence counts from now
+    if (state === 'connecting') this.remoteHeard.set(pairing.id, (this.options.clock ?? Date.now)());
     this.remoteSteps.set(pairing.id, { state, ...(check === undefined ? {} : { check }) });
     for (const tab of this.prompts.get(pairing.id) ?? [])
       this.sendPrompt(tab.browser, tab.tabId, pairing.id, state, pairing);
@@ -903,6 +1218,7 @@ export class Relay {
     for (const tab of this.prompts.get(id) ?? []) this.sendPrompt(tab.browser, tab.tabId, id, 'allowed', pairing);
     this.prompts.delete(id);
     this.remoteSteps.delete(id);
+    this.remoteHeard.delete(id);
     log(`${pairing.agent}: paired with ${browser.name} through ${pairing.remote?.host} until ${pairing.until}`);
     this.options.notify?.(
       `Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`,
@@ -910,12 +1226,10 @@ export class Relay {
     this.sendPairings(browser);
   }
 
-  /** The agent is done: its tabs close, in every browser (in its own only, for a paired agent). A browser that fails is
-   * skipped. */
-  private async done(agent: string, pairing?: Pairing): Promise<number> {
+  /** The agent is done: its tabs close in the browsers given (servedFor; its own only, for a paired agent). A browser
+   * that fails is skipped. */
+  private async done(agent: string, browsers: readonly Browser[]): Promise<number> {
     this.memory.forgetAgent(agent);
-    const browsers =
-      pairing === undefined ? this.browsers : [this.pairedBrowser(pairing)].filter((browser) => browser !== undefined);
     const closed = await Promise.allSettled(
       browsers.map(async (browser) => {
         const tabs = await browser.tabsOf(agent);
@@ -1011,6 +1325,11 @@ export class Relay {
     return { kind: 'connect', agent: value, browser, allTabs, pace, webOnly, auth };
   }
 
+  /** Why a paired agent's pairing no longer holds, as the agent reads it; undefined while it is live. */
+  private pairingGone(pairing: Pairing): string | undefined {
+    return this.pairings.live(pairing.id) === undefined ? endedText(pairing) : undefined;
+  }
+
   /** A tunnelled connection's pairing: served once the person confirmed the number, refused before, none once ended. */
   private tunnelAuth(id: string): Auth | 'unconfirmed' | undefined {
     const pairing = this.pairings.live(id);
@@ -1026,6 +1345,15 @@ export class Relay {
     return pairing === undefined ? undefined : { by: 'pairing', pairing };
   }
 }
+
+/** Why `/done` or `/downloads` is refused for a name. */
+const notAllowedText = (agent: string): string =>
+  `tabrika: ${agent} is not a name the person allowed in a connected browser, nor a live pairing's; it connects first, ` +
+  'and the person allows it';
+
+/** What a paired agent reads once its pairing ended. */
+const endedText = (pairing: Pairing): string =>
+  `tabrika: ${pairing.agent}'s pairing ended (${pairing.why ?? 'it ended'}): ask the person again`;
 
 /** A request's JSON body, at most MAX_BODY bytes; undefined when it is empty or not JSON. */
 async function readBody(req: IncomingMessage): Promise<unknown> {

@@ -58,9 +58,12 @@ export class ExtensionLink {
     args: Operations[O]['request'],
     limitMs: number | undefined = op === 'command' ? undefined : TAB_OPERATION_TIMEOUT_MS,
   ): Promise<Operations[O]['result']> {
+    // A field named `id` in the arguments would take the request id's place, and the answer would never be matched.
+    if ('id' in args) throw new Error(`tabrika: the arguments of ${op} carry an id of their own`);
     if (this.socket.destroyed) throw new Error(`${this.browser} disconnected`);
     const id = this.nextId++;
-    const frame = encodeFrame({ id, op, ...args });
+    // the request id last: nothing in the arguments can replace it
+    const frame = encodeFrame({ op, ...args, id });
     return new Promise((resolve, reject) => {
       const timer =
         limitMs === undefined
@@ -92,7 +95,7 @@ export class ExtensionLink {
   }
 
   private dispatch(message: ExtensionMessage): void {
-    // An event names itself; a reply has no `event` (pairing events carry an `id` of their own, a string).
+    // An event names itself; a reply has no `event` (pairing events carry an `id` of their own, the link's, a string).
     if (!('event' in message)) {
       if ('error' in message) this.settle(message.id, new Error(message.error));
       else this.settle(message.id, undefined, message.result);

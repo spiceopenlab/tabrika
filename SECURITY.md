@@ -55,15 +55,19 @@ public issue for it.
 
 ## What it does not promise
 
-**The token is the boundary, not the agent's name.** Any program that can read `~/.tabrika/token` can connect under
-any agent name, ask for all your tabs, and run JavaScript in any tab it sees, and so read what that page shows.
-Keeping agents apart and away from your tabs is what the `tabrika` command and the MCP server do for agents that use
-them, not a wall against a program that holds the token. Give it only to agents you trust with the sites open in your
-browser. The command filter guards against a confused or misled agent; it is not a sandbox.
+**The token is the boundary, not the agent's name.** Any program that can read `~/.tabrika/token` can ask for all your
+tabs and run JavaScript in any tab it sees, and so read what that page shows. Since 0.10.2 it does so only under a name
+the browser profile allowed: a new name, and a name's first ask for every tab, wait for your click on the extension's
+own page, in a tab the extension opens itself. A name you allowed is answered at once with no click, so such a program
+can use any name you allowed for another agent; Forget a name you no longer use from the Tabrika icon's menu. Keeping
+agents apart and away from your tabs is what the `tabrika` command and the MCP server do for agents that use them, not a
+wall against a program that holds the token. Give it only to agents you trust with the sites open in your browser. The
+command filter guards against a confused or misled agent; it is not a sandbox.
 
-**A click is the only check of a pairing.** The extension's page answers only a trusted click, and no agent may open it
-or a pairing link, but an agent on this Mac that can click for you (macOS automation, System Events) could allow a
-link it asked for. The notification at every Allow is how you see a pairing you did not make; end it from the
+**A click is the only check of a pairing.** The extension's page answers only a trusted click, no agent may open it or a
+pairing link, it never shows in a tab an agent owned, attached to or opened (nor in one such a tab opened), and the relay
+refuses the browser's WebAuthn methods to every agent. An agent on this Mac that can click for you (macOS automation,
+System Events) could still allow a link it asked for, or a new local name. The notification at every Allow is how you see a pairing you did not make; end it from the
 Tabrika icon's menu or with `tabrika unpair`.
 
 **A remote link is a secret until its agent connects.** Anyone who reads it first can pose as your browser to the agent

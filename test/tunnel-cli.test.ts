@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   utimesSync,
@@ -30,6 +31,7 @@ import {
   writeNewTokenFile,
 } from '../src/cli/pair.ts';
 import {
+  checkFileOf,
   PAIRING_ENDED,
   pairRemote,
   readTunnelInfo,
@@ -117,10 +119,19 @@ function fakeRelay() {
 type Relay = ReturnType<typeof fakeRelay>;
 
 /** `tabrika pair --remote` against the meeting point in memory, and the relay's end that the link the agent printed
- * starts in the person's browser. */
-async function startPairing(meetingPoint: MemoryMeetingPoint, relay: Relay, tokenFile: string, expect?: string) {
+ * starts in the person's browser once the person clicks Allow (`allow: false`: the person has not clicked yet).
+ * `signal` stands for SIGTERM, SIGINT or SIGHUP sent to the command. */
+async function startPairing(
+  meetingPoint: MemoryMeetingPoint,
+  relay: Relay,
+  tokenFile: string,
+  expect?: string,
+  allow = true,
+) {
   const lines: string[] = [];
   const errors: string[] = [];
+  let stop: (signal: NodeJS.Signals) => void = () => assert.fail('no signal handler');
+  let listening = false;
   const run = pairRemote(
     {
       agent: 'my-agent',
@@ -135,6 +146,13 @@ async function startPairing(meetingPoint: MemoryMeetingPoint, relay: Relay, toke
       now: Date.now,
       out: (line) => lines.push(line),
       err: (line) => errors.push(line),
+      signals: (handler) => {
+        stop = handler;
+        listening = true;
+        return () => {
+          listening = false;
+        };
+      },
     },
   );
   let settled: number | undefined;
@@ -171,8 +189,30 @@ async function startPairing(meetingPoint: MemoryMeetingPoint, relay: Relay, toke
   });
   // The person clicks Allow a moment after the link went out: the agent tried in the meantime.
   await new Promise((resolve) => setTimeout(resolve, 30));
-  end.start();
-  return { run, settled: () => settled, lines, errors, end, state, seen, id, code: parts.code };
+  if (allow) end.start();
+  return {
+    run,
+    settled: () => settled,
+    lines,
+    errors,
+    end,
+    state,
+    seen,
+    id,
+    code: parts.code,
+    signal: (name: NodeJS.Signals) => stop(name),
+    listening: () => listening,
+  };
+}
+
+/** Whether the meeting point still holds a pairing's room: its browser seat opens a control socket. */
+async function roomHeld(meetingPoint: MemoryMeetingPoint, id: string, code: string): Promise<boolean> {
+  try {
+    (await meetingPoint.control(id, linkBrowserSeat(code))).close();
+    return true;
+  } catch (error) {
+    return (error as { status?: number }).status !== 404;
+  }
 }
 
 /** A pairing the person confirmed: the token file holds K. */
@@ -281,6 +321,10 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     );
     await until(() => pairing.seen.number !== undefined, 'the number the browser shows');
     assert.ok(numberLine === `The number is ${pairing.seen.number}.`, 'both ends show the same number');
+    const check = checkFileOf(tokenFile);
+    assert.ok(readFileSync(check, 'utf8') === `${pairing.seen.number}\n`, 'the check file holds the same number');
+    assert.match(readFileSync(check, 'utf8'), /^\d{3} \d{3}\n$/);
+    if (process.platform !== 'win32') assert.equal(statSync(check).mode & 0o777, 0o600);
 
     // It waits: the relay answers unconfirmed until the person confirms.
     await until(() => relay.seen.asks >= 2, 'the agent asking again');
@@ -296,6 +340,8 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     pairing.end.confirm(Date.now() + HOUR);
     assert.equal(await pairing.run, 0);
     assert.deepEqual(pairing.errors, []);
+    assert.equal(existsSync(check), false, 'paired: the check file is gone');
+    assert.equal(pairing.listening(), false, 'no signal handler is left');
     const said = pairing.lines.join('\n');
     assert.ok(said.includes(`my-agent is paired with ${BROWSER}`));
     assert.ok(said.includes(`TABRIKA_TOKEN_FILE='${tokenFile}'`));
@@ -351,6 +397,71 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     await pairing.end.end();
     assert.equal(await pairing.run, 3);
     assert.equal(existsSync(tokenFile), false, 'the token file is removed');
+    assert.equal(existsSync(checkFileOf(tokenFile)), false, 'and the check file');
+    relay.stop();
+  });
+
+  for (const [signal, status] of [
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+  ] as const) {
+    it(`ends its room when it gets ${signal} before Allow, and exits`, async () => {
+      const meetingPoint = new MemoryMeetingPoint();
+      const relay = fakeRelay();
+      const tokenFile = newPath();
+      const pairing = await startPairing(meetingPoint, relay, tokenFile, undefined, false);
+      assert.equal(await roomHeld(meetingPoint, pairing.id, pairing.code), true);
+      const started = Date.now();
+      pairing.signal(signal);
+      assert.equal(await pairing.run, status);
+      assert.equal(await roomHeld(meetingPoint, pairing.id, pairing.code), false, 'the room ended');
+      assert.ok(Date.now() - started < 2000, 'within 2 s');
+      assert.equal(existsSync(tokenFile), false, 'the token file is removed');
+      assert.ok(pairing.errors.some((line) => line.includes(`stopped by ${signal}`)));
+      assert.equal(pairing.listening(), false);
+      relay.stop();
+    });
+  }
+
+  it('removes the check file when it gets a signal after the number', async () => {
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const tokenFile = newPath();
+    const pairing = await startPairing(meetingPoint, relay, tokenFile);
+    await until(() => pairing.lines.some((line) => line.startsWith('The number is')), 'the number');
+    assert.equal(existsSync(checkFileOf(tokenFile)), true);
+    pairing.signal('SIGHUP');
+    assert.equal(await pairing.run, 129);
+    assert.equal(existsSync(checkFileOf(tokenFile)), false, 'interrupted: the check file is gone');
+    assert.equal(existsSync(tokenFile), false);
+    assert.equal(await roomHeld(meetingPoint, pairing.id, pairing.code), false, 'the room ended');
+    pairing.end.stop();
+    relay.stop();
+  });
+
+  it('removes a check file a run before left, before this run prints its link', async () => {
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const tokenFile = newPath();
+    writeFileSync(checkFileOf(tokenFile), '123 456\n', { mode: 0o600 }); // a run killed outright left its number
+    const pairing = await startPairing(meetingPoint, relay, tokenFile, undefined, false);
+    assert.equal(existsSync(checkFileOf(tokenFile)), false, 'no number before this run knows its own');
+    pairing.signal('SIGTERM');
+    assert.equal(await pairing.run, 143);
+    relay.stop();
+  });
+
+  it('says the person refused when the room ends before Allow, at once', async () => {
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const tokenFile = newPath();
+    const pairing = await startPairing(meetingPoint, relay, tokenFile, undefined, false);
+    // what the person's Tabrika does on Refuse: it ends the room with the link's browser seat
+    await meetingPoint.end(pairing.id, linkBrowserSeat(pairing.code));
+    assert.equal(await pairing.run, 3);
+    assert.ok(pairing.errors.some((line) => line.startsWith('tabrika: the person refused')));
+    assert.equal(existsSync(tokenFile), false);
+    assert.equal(existsSync(checkFileOf(tokenFile)), false);
     relay.stop();
   });
 

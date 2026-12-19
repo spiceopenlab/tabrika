@@ -43,19 +43,31 @@ export interface Operations {
   /** What a pairing link's page shows in tab `tabId` (0.7.0): sent when the extension reports the link, and again at
    * each change of its state. */
   pairPrompt: { request: PairPrompt; result: null };
+  /** A program on this computer connects with the relay token under a name this profile has not allowed (0.10.2): the
+   * extension answers at once from the names it keeps (`all`: it also asked to see every tab), else opens its own page
+   * in a new tab and answers once the person clicks Allow (true) or Refuse (false), or after 2 minutes with no answer
+   * (false). With `ask: false` it answers from the names it keeps alone and opens no page: the relay asks so for
+   * `/done` and `/downloads`, and for a name that connects while the person is asked about another, since the relay
+   * asks the person one name at a time. An extension older than 0.10.2 answers nothing useful, and the relay takes that
+   * as no. */
+  localAsk: { request: { agent: string; all: boolean; ask?: boolean }; result: boolean };
   /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items;
    * and the meeting point the person saved (0.9.0), the one host whose remote links the extension takes. */
   pairings: { request: { port: number; list: PairingItem[]; meetingPoint?: string }; result: null };
 }
 
-/** A pairing link's page. `state`: `ask` while it can be answered; `allowed`, `refused`, `used`, `expired` or
- * `unknown` after. A remote link (part 2, 0.8.0) adds `connecting` (allowed, waiting for the agent through the meeting
- * point), `check` (the number to compare, in `check`), `mismatch` (the person said the numbers differ) and
- * `meeting-point-down`. `until`: when an allowed pairing would end, ISO 8601. `host`: the meeting point a remote link
- * goes through. */
+/** A pairing link's page. `link`: the link's own id (0.10.2; `id` before, which the request's id overwrote, so no
+ * answer was ever matched). `state`: `ask` while it can be answered; `allowed`, `refused`, `used`, `expired` or
+ * `unknown` after (`why`: the reason a remote link cannot be used, 0.10.2). A remote link (part 2, 0.8.0) adds
+ * `connecting` (allowed, waiting for the agent through the meeting point), `check` (the number to compare, in `check`),
+ * `mismatch` (the person said the numbers differ), `meeting-point-down` and `stopped` (the agent left before the
+ * number was confirmed, 0.10.2). `until`: when an allowed pairing would end, ISO 8601. `host`: the meeting point a
+ * remote link goes through. The extension adds states of its own for its page: `restarted` (it or the relay restarted
+ * and lost the link), and `local` and `local-all` with `local` set (its ask for a program on this computer, `localAsk`);
+ * `grant`: the words of the ask, which the extension writes (pairing.ts, `askText`). */
 export interface PairPrompt {
   tabId: number;
-  id: string;
+  link: string;
   state:
     | 'ask'
     | 'allowed'
@@ -66,12 +78,19 @@ export interface PairPrompt {
     | 'connecting'
     | 'check'
     | 'mismatch'
-    | 'meeting-point-down';
+    | 'meeting-point-down'
+    | 'stopped'
+    | 'restarted'
+    | 'local'
+    | 'local-all';
   agent?: string;
   until?: string;
   browser?: string;
   host?: string;
   check?: string;
+  why?: string;
+  local?: boolean;
+  grant?: string;
 }
 
 /** A live pairing of this browser profile, for its End item. */
@@ -134,11 +153,15 @@ export type Event =
       code: string;
       remote?: { agent: string; forMs: number; host: string };
     }
-  /** The person clicked Allow or Refuse on a pairing link's page. */
+  /** The person clicked Allow or Refuse on a pairing link's page; or, `allow: false` (0.10.2), Cancel on a remote
+   * link's page while it waits for the agent or for the number check. */
   | { event: 'pairAnswer'; id: string; code: string; allow: boolean }
   /** The person compared a remote pairing's number with the agent's: the same, or not (0.8.0). */
   | { event: 'pairConfirm'; id: string; code: string; same: boolean }
   /** The person ended a pairing from the icon's menu. */
-  | { event: 'pairEnd'; id: string };
+  | { event: 'pairEnd'; id: string }
+  /** The person chose Forget for a local agent name in the icon's menu (0.10.2): the relay ends that name's live
+   * connections to this browser profile, and its next connection asks the person again. */
+  | { event: 'forgetLocal'; agent: string };
 
 export type ExtensionMessage = Reply | Event;

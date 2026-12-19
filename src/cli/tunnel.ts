@@ -14,6 +14,7 @@ import {
   STATUS_CODES,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { constants as osConstants } from 'node:os';
 import type { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
 import { remoteLinkText } from '../../extension/src/pairing.ts';
@@ -79,7 +80,21 @@ export interface RemotePairIo {
   out: (line: string) => void;
   /** Why it failed. */
   err: (line: string) => void;
+  /** Calls `stop` when the command is asked to stop, and gives back what stops listening (default: SIGTERM, SIGINT and
+   * SIGHUP; tests pass their own). */
+  signals?: (stop: (signal: NodeJS.Signals) => void) => () => void;
 }
+
+/** How long a stopping `tabrika pair --remote` waits for the meeting point to end its room. */
+export const STOP_END_MS = 2000;
+/** How long after a stop signal the process exits, whatever still runs. */
+const STOP_EXIT_MS = 3000;
+/** How long before the link's 10 minutes run out a room's end still means the person refused (or cancelled): past it,
+ * the link's time ran out. */
+const REFUSED_BEFORE_MS = 30_000;
+
+/** The command was asked to stop: what still runs ends quietly. */
+class Stopped extends Error {}
 
 /** How long the link can be answered (the meeting point ends an unconfirmed room after 10 minutes). */
 export const LINK_WAIT_MS = 10 * 60_000;
@@ -110,6 +125,7 @@ async function untilDone<T>(
       failures = 0;
       await io.sleep(RETRY_MS);
     } catch (error) {
+      if (error instanceof Stopped) throw error;
       const status = error instanceof MeetingPointError ? error.status : undefined;
       if (status === 404 || status === 4001) return 'gone';
       if (status === 503 || status === 504 || status === 4004) {
@@ -124,18 +140,131 @@ async function untilDone<T>(
   }
 }
 
+/** Calls `stop` on SIGTERM, SIGINT or SIGHUP, and exits STOP_EXIT_MS later whatever still runs. */
+function processSignals(stop: (signal: NodeJS.Signals) => void): () => void {
+  const signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+  const handle = (signal: NodeJS.Signals) => {
+    stop(signal);
+    setTimeout(() => process.exit(), STOP_EXIT_MS).unref();
+  };
+  for (const signal of signals) process.on(signal, handle);
+  return () => {
+    for (const signal of signals) process.removeListener(signal, handle);
+  };
+}
+
+/** Where `tabrika pair --remote --token-file <p>` writes the number while the person compares it: `<p>.check`. */
+export const checkFileOf = (tokenFile: string): string => `${tokenFile}.check`;
+
+/** A remote pairing in the making: its room, the agent seat's secret now, and whether the command was asked to stop. */
+interface Making {
+  readonly id: string;
+  seat: string;
+  /** The room exists at the meeting point. */
+  made: boolean;
+  stopped: boolean;
+}
+
 /** `tabrika pair <agent> --remote`: the exit status, 0 once the person confirmed the number and the token file holds
- * the pairing's key. */
+ * the pairing's key. Asked to stop (SIGTERM, SIGINT, SIGHUP), it ends its room, so the link no longer works, removes
+ * the token file and exits 128 plus the signal's number. While the person compares the number, `<token file>.check`
+ * holds it; it is removed at every exit. */
 export async function pairRemote(options: PairOptions, io: RemotePairIo): Promise<number> {
-  const { agent, tokenFile: path } = options;
+  const { tokenFile: path } = options;
   const forMs = options.forMs ?? DEFAULT_FOR_MS;
   if (!validLength(forMs)) return failed(io, 2, 'tabrika: a pairing lasts from 1 minute to 7 days');
   const problem = tokenFileProblem(path);
   if (problem !== undefined) return failed(io, 2, problem);
+  // A number a run before left (one killed outright, with no time to remove it) is never read as this run's.
+  rmSync(checkFileOf(path), { force: true });
+  const making: Making = { id: randomId(), seat: randomSecret(), made: false, stopped: false };
+  let interrupt: (status: number) => void = () => {};
+  const interrupted = new Promise<number>((resolve) => {
+    interrupt = resolve;
+  });
+  /** Nothing of a stopped run is left: its files hold nothing that works. */
+  const removeFiles = (): void => {
+    rmSync(path, { force: true });
+    rmSync(checkFileOf(path), { force: true });
+  };
+  const stop = (signal: NodeJS.Signals): void => {
+    if (making.stopped) return;
+    making.stopped = true;
+    void (async () => {
+      if (making.made) await within(io.meetingPoint.end(making.id, making.seat), STOP_END_MS).catch(() => {});
+      removeFiles();
+      io.err(`tabrika: stopped by ${signal}; the link no longer works and no pairing was made`);
+      interrupt(128 + (osConstants.signals[signal] ?? 0));
+    })();
+  };
+  // Once stopped, what still runs says nothing more and waits no more.
+  const quiet: RemotePairIo = {
+    meetingPoint: io.meetingPoint,
+    now: io.now,
+    sleep: async (ms) => {
+      await io.sleep(ms);
+      if (making.stopped) throw new Stopped();
+    },
+    out: (line) => {
+      if (!making.stopped) io.out(line);
+    },
+    err: (line) => {
+      if (!making.stopped) io.err(line);
+    },
+  };
+  const unlisten = (io.signals ?? processSignals)(stop);
+  // Once stopped, the stop's status is the answer, whatever the steps still give; a file a step still wrote goes too.
+  const flow = makeRemotePairing(options, forMs, quiet, making).then(
+    (status) => {
+      if (!making.stopped) return status;
+      removeFiles();
+      return interrupted;
+    },
+    (error: unknown) => {
+      if (!making.stopped) throw error;
+      removeFiles();
+      return interrupted;
+    },
+  );
+  try {
+    return await Promise.race([flow, interrupted]);
+  } finally {
+    unlisten();
+    rmSync(checkFileOf(path), { force: true });
+  }
+}
+
+/** A promise, or a rejection after `ms`. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('it took too long')), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Writes the number for the agent to read while the person compares it: the file of a run before is replaced. */
+function writeCheckFile(path: string, number: string): void {
+  rmSync(path, { force: true });
+  writeSecretFile(path, `${number}\n`);
+}
+
+/** The steps of `tabrika pair --remote`, from the token file to the person's confirmation. */
+async function makeRemotePairing(
+  options: PairOptions,
+  forMs: number,
+  io: RemotePairIo,
+  making: Making,
+): Promise<number> {
+  const { agent, tokenFile: path } = options;
   const meetingPoint = io.meetingPoint;
-  const id = randomId();
+  const id = making.id;
   const code = randomSecret();
-  let seat = randomSecret();
+  let seat = making.seat;
   try {
     writeNewTokenFile(path, { v: 1, remote: meetingPoint.host, pairing: id, agentSeat: seat, agent });
   } catch (error) {
@@ -153,8 +282,14 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   };
   try {
     await meetingPoint.create(id, seatHash(seat), seatHash(linkBrowserSeat(code)));
+    making.made = true;
   } catch (error) {
     return drop(4, `tabrika: ${(error as Error).message}; no pairing was made`);
+  }
+  if (making.stopped) {
+    // stopped while the room was being made: the stop could not end it
+    await meetingPoint.end(id, seat).catch(() => {});
+    throw new Stopped();
   }
   io.out(
     `Send this link to the person. They open it in the browser ${agent} may use and click Allow; both of you will then see a number. It works once, for 10 minutes:`,
@@ -162,10 +297,16 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   io.out(remoteLinkText({ id, code, agent, forMs }, meetingPoint.host));
 
   // The first connection, with the link's key: it goes through once the person clicked Allow.
-  const first = await untilDone(io, io.now() + LINK_WAIT_MS, () =>
+  const linkUntil = io.now() + LINK_WAIT_MS;
+  const first = await untilDone(io, linkUntil, () =>
     agentConnection(meetingPoint, id, seat, 'link', linkKey(code, agent, forMs)),
   );
-  if (first === 'gone') return drop(3, 'tabrika: the link expired or the person refused it; no pairing was made');
+  if (first === 'gone') {
+    // The person's Tabrika ends the room at once on Refuse, and on Cancel after Allow.
+    return io.now() < linkUntil - REFUSED_BEFORE_MS
+      ? drop(3, 'tabrika: the person refused, or cancelled, in the browser; no pairing was made')
+      : drop(3, 'tabrika: the link expired or the person refused it; no pairing was made');
+  }
   if (first === 'late') {
     return abandon(3, 'tabrika: nobody opened the link and clicked Allow in 10 minutes; no pairing was made');
   }
@@ -175,6 +316,13 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   const key = pairingKey(first);
   const number = checkNumber(first);
   first.destroy();
+  // The person's page shows the number from now: the agent can read it in a file as well as on stdout.
+  if (making.stopped) throw new Stopped();
+  try {
+    writeCheckFile(checkFileOf(path), number);
+  } catch (error) {
+    return abandon(2, `tabrika: cannot write ${checkFileOf(path)}: ${(error as Error).message}; no pairing was made`);
+  }
 
   // K first, then the seat's new secret at the meeting point, then in the file: a run that stops between two steps
   // leaves a file the tunnel finishes (it registers the seat again from K).
@@ -200,6 +348,7 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   }
   // The room knows the new secret now: an end from here on needs it.
   seat = next;
+  making.seat = next;
   try {
     await updateTokenFile(path, (file) => ({ ...file, agentSeat: next }));
   } catch (error) {
