@@ -4,7 +4,8 @@
 //   pnpm run setup [--port 9340] [--keep-relay]
 // --keep-relay (the automatic update's): a relay whose job is unchanged keeps running; it restarts itself on the new
 // code once no agent is at work (Relay's `onStale`: none connected, or all silent for 10 minutes with no command
-// waiting), so an update never cuts a command off.
+// waiting), so an update never cuts a command off. A relay older than 0.11.0, which cannot prove itself to this code,
+// restarts at once: its agents cannot reach it through this code anyway.
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -40,7 +41,7 @@ import {
   RELAY_LABEL,
   SKILL_FOLDERS,
 } from './files.ts';
-import { agentsAtWork } from './relay-busy.ts';
+import { agentsAtWork, relayAtWork, relayBusy } from './relay-busy.ts';
 import { isTabrikaSkill, linksTo, windowsSetup } from './windows.ts';
 
 const ROOT = resolve(import.meta.dirname, '../..');
@@ -76,7 +77,8 @@ for (const [, folder] of browsers) {
 }
 
 // The relay, restarted so that it runs this code on this port: at once, or, with --keep-relay, an unchanged job and agents
-// at work, by itself once none is connected (an idle relay restarts at once: nobody is cut off).
+// at work (or no answer in time), by itself once none is connected. An idle relay restarts at once, as does one that
+// answers but proves nothing (`relayBusy`).
 const plist = join(LIBRARY, 'LaunchAgents', `${RELAY_LABEL}.plist`);
 const job = {
   node,
@@ -88,7 +90,7 @@ const domain = `gui/${process.getuid?.()}`;
 const jobText = launchAgent(job);
 const running = spawnSync('launchctl', ['print', `${domain}/${RELAY_LABEL}`]).status === 0;
 const unchanged = existsSync(plist) && readFileSync(plist, 'utf8') === jobText;
-const busy = running && (await agentsAtWork(config)) !== 0;
+const busy = running && relayBusy(await relayAtWork(config));
 if (!(values['keep-relay'] === true && running && unchanged && busy)) {
   writeFileSync(plist, jobText);
   spawnSync('launchctl', ['bootout', `${domain}/${RELAY_LABEL}`]);

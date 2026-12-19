@@ -18,7 +18,7 @@ import { localNetworkRefusal } from '../src/relay/policy.ts';
 import type { RelayStatus } from '../src/relay/relay.ts';
 import { Relay } from '../src/relay/relay.ts';
 import { linkBrowserSeat, randomId, randomSecret } from '../src/relay/remote.ts';
-import { agentsAtWork } from '../src/setup/relay-busy.ts';
+import { agentsAtWork, relayAtWork, relayBusy } from '../src/setup/relay-busy.ts';
 import { VERSION } from '../src/version/version.ts';
 import {
   AgentClient,
@@ -86,12 +86,23 @@ describe('who may connect', () => {
     assert.ok(await client.run('Target.getTargets'));
   });
 
+  it('lets an update wait for a relay at work or silent, and restart one that answers but proves nothing', () => {
+    assert.equal(relayBusy(2), true);
+    assert.equal(relayBusy(0), false);
+    // a relay older than 0.11.0: its agents cannot reach it through this code anyway
+    assert.equal(relayBusy('unproven'), false);
+    // no answer in time: a relay at work may answer late, so it is kept
+    assert.equal(relayBusy(undefined), true);
+  });
+
   it('tells an update how many agents work now, and only a relay that proves it holds the token', async () => {
     assert.equal(await agentsAtWork(relay.config), 0);
     await agent('a');
     assert.equal(await agentsAtWork(relay.config), 1);
     assert.equal(await agentsAtWork({ ...relay.config, token: Buffer.from('b'.repeat(64)) }), undefined);
     assert.equal(await agentsAtWork({ ...relay.config, port: 1 }), undefined);
+    assert.equal(await relayAtWork({ ...relay.config, token: Buffer.from('b'.repeat(64)) }), 'unproven');
+    assert.equal(await relayAtWork({ ...relay.config, port: 1 }), undefined);
     // A program that signs the bare nonce with the token (a relay older than 0.11.0, or any other HMAC) is refused.
     const bare = createHttpServer((req, res) => {
       const nonce = /^\/proof\/([0-9a-f]+)$/.exec(req.url ?? '')?.[1];
@@ -108,6 +119,7 @@ describe('who may connect', () => {
     try {
       const port = (bare.address() as AddressInfo).port;
       assert.equal(await agentsAtWork({ ...relay.config, port }), undefined);
+      assert.equal(await relayAtWork({ ...relay.config, port }), 'unproven');
     } finally {
       await new Promise((resolve) => bare.close(resolve));
     }

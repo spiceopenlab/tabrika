@@ -56,18 +56,36 @@ const LOADS: readonly ResourceType[] = ['script', 'stylesheet', 'image', 'font',
 const READ_METHODS = ['get', 'head', 'options'] as const;
 
 /** The host of any address that only this computer or a local network answers to, as the relay's policy reads one: a
- * name with no dot, `localhost.localdomain`, `home.arpa` or a name under `.localhost`, `.local`, `.lan`, `.internal` or
+ * name with no dot; `localhost.localdomain`, `home.arpa` or a name under `.localhost`, `.local`, `.lan`, `.internal` or
  * `.home.arpa`; an IPv4 address in 0/8, 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16 or 100.64/10; the IPv6 loopback,
  * unspecified, fc00::/7 and fe80::/10 addresses, and every IPv4-mapped one. RE2, Chrome's syntax for `regexFilter`: no
- * lookaround, no backreference, and short (Chrome refuses a regex that compiles too large). Chrome writes a host in
- * lower case, an IPv4 address in dotted decimal and an IPv6 address compressed, before a rule reads it. */
-export const LOCAL_ADDRESS =
-  '^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(?:' +
-  '[^/?#:@.\\[]+|(?:[^/?#:@]*\\.)?(?:localhost|local|lan|internal|home\\.arpa|localhost\\.localdomain)|' +
-  '(?:0|10|127)\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9.]+|169\\.254\\.[0-9.]+|' +
-  '100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9.]+|' +
-  '\\[(?:::1?|::ffff:[0-9a-f:.]+|f[cd][0-9a-f]{2}:[0-9a-f:.]*|fe[89ab][0-9a-f]:[0-9a-f:.]*)\\]' +
-  ')\\.?(?::[0-9]+)?(?:[/?#]|$)';
+ * lookaround and no backreference. Four patterns, one rule each, since Chrome refuses a regex that compiles past its
+ * memory limit, and with it the whole change of rules: the one pattern of 0.11.0 to 0.13.1 was refused
+ * (`memoryLimitExceeded`), so a pairing opened no tab at all. Each of the four passes `isRegexSupported`. Chrome writes
+ * a host in lower case, an IPv4 address in dotted decimal and an IPv6 address compressed, before a rule reads it. */
+const SCHEME = '^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?';
+const PORT_AND_END = '\\.?(?::[0-9]+)?(?:[/?#]|$)';
+const hostOf = (host: string): string => `${SCHEME}(?:${host})${PORT_AND_END}`;
+/** Each pattern's rule id in a pairing's block, from its `firstId` (`+8` is the file rule). */
+const LOCAL_RULES: readonly { offset: number; regexFilter: string }[] = [
+  { offset: 7, regexFilter: hostOf('[^/?#:@.\\[]+') },
+  {
+    offset: 9,
+    regexFilter: hostOf('(?:[^/?#:@]*\\.)?(?:localhost|local|lan|internal|home\\.arpa|localhost\\.localdomain)'),
+  },
+  {
+    offset: 10,
+    regexFilter: hostOf(
+      '(?:0|10|127)\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9.]+|169\\.254\\.[0-9.]+|' +
+        '100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9.]+',
+    ),
+  },
+  {
+    offset: 11,
+    regexFilter: hostOf('\\[(?:::1?|::ffff:[0-9a-f:.]+|f[cd][0-9a-f]{2}:[0-9a-f:.]*|fe[89ab][0-9a-f]:[0-9a-f:.]*)\\]'),
+  },
+];
+export const LOCAL_ADDRESSES: readonly string[] = LOCAL_RULES.map(({ regexFilter }) => regexFilter);
 
 /** A response that asks the browser to save it as a file: its `content-disposition` starts with `attachment`, in any
  * case (Chrome matches a header's values without case). */
@@ -148,10 +166,11 @@ const sortedHosts = (sites: readonly Site[]): string[] => sites.map(({ host }) =
  * `firstId`: blocks pages, frames and plugins off its sites; `+1`: requests and sockets off its sites; `+2`: scripts,
  * styles, images, fonts and media off its sites lose the request's `cookie` and `authorization` and the answer's
  * `set-cookie`; `+3` and `+4` (with a Read site): anything but GET, HEAD and OPTIONS to and from a Read site; `+5` and
- * `+6`: sockets to and from a Read site, which a method does not hold; `+7`: anything to a local or private address;
- * `+8`: a page or frame a site sends as a file to save, since Chrome may refuse the relay's download ban to an
- * extension's debugger. A Write site the person has not allowed its first change on (`writeAllowed`, 0.13.0; none
- * when not given) gets the Read rules, `+3` to `+6`: a missed signal leaves a site Read, never Write. */
+ * `+6`: sockets to and from a Read site, which a method does not hold; `+7` and `+9` to `+11`: anything to a local or
+ * private address (`LOCAL_ADDRESSES`, one rule per pattern); `+8`: a page or frame a site sends as a file to save,
+ * since Chrome may refuse the relay's download ban to an extension's debugger. A Write site the person has not allowed
+ * its first change on (`writeAllowed`, 0.13.0; none when not given) gets the Read rules, `+3` to `+6`: a missed signal
+ * leaves a site Read, never Write. */
 export function rulesFor(
   grant: { sites: readonly Site[] },
   at: { firstId: number; tabIds: readonly number[]; writeAllowed?: readonly string[] | undefined },
@@ -199,12 +218,15 @@ export function rulesFor(
     );
   }
   rules.push(
-    block(firstId + 7, { resourceTypes: [...ALL_TYPES], regexFilter: LOCAL_ADDRESS }),
+    ...LOCAL_RULES.map(({ offset, regexFilter }) =>
+      block(firstId + offset, { resourceTypes: [...ALL_TYPES], regexFilter }),
+    ),
     block(firstId + 8, {
       resourceTypes: ['main_frame', 'sub_frame'],
       responseHeaders: ATTACHMENT.map(({ header, values }) => ({ header, values: [...values] })),
     }),
   );
+  rules.sort((a, b) => a.id - b.id);
   return rules;
 }
 

@@ -118,8 +118,8 @@ function update(): number {
     if (!pnpm(['install', '--frozen-lockfile'])) return 1;
   }
   // Builds the extension and sets up the new code. The relay keeps running while agents work and restarts on the new
-  // code once none is connected, or at once when none is; each browser's extension then reloads itself (relay.ts,
-  // `restartIfStale`).
+  // code once none is connected, or at once when none is, or when it is too old to prove itself to this code; each
+  // browser's extension then reloads itself (relay.ts, `restartIfStale`).
   if (!pnpm(['run', '--silent', 'setup', '--keep-relay'])) return 1;
   console.log(`${stamp()} tabrika update: ${from} → ${version()}.`);
   return 0;

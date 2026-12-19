@@ -5,6 +5,15 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.13.2 (2026-12-20)
+
+- **A paired agent opens tabs again.** Since 0.11.0 Chrome refused the rule that keeps a paired agent off local and
+  private addresses, as its pattern compiled past Chrome's limit, and with it every rule of the pairing: the agent could
+  open no tab at all. Nothing was let through. The rule is now four smaller ones, which Chrome takes.
+- **An update restarts a relay older than 0.11.0.** Such a relay cannot prove itself to newer code, which took it as
+  busy and left it on its old code until an agent left, and then refused it as "another program". An update now
+  restarts it at once.
+
 ## 0.13.1 (2026-12-20)
 
 - **Optional: Touch ID or Windows Hello at Allow.** Right-click the Tabrika icon and tick "Ask Touch ID or Windows Hello

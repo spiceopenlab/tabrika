@@ -23,7 +23,7 @@ import {
   heldPlan,
   inSites,
   isScoped,
-  LOCAL_ADDRESS,
+  LOCAL_ADDRESSES,
   mayReload,
   NEW_TAB,
   nextFirstId,
@@ -82,10 +82,10 @@ describe("the rules of a pairing's tabs (AT9)", () => {
   const rules = rulesFor(grant(), { firstId: 1000, tabIds: [7, 9], writeAllowed: ['crm.example.com'] });
   const sites = ['crm.example.com', 'mail.example.com'];
 
-  it('builds 1000 to 1007 as the Scope lists them, then 1008, each on the open tabs alone', () => {
+  it('builds 1000 to 1011 as the Scope lists them, each on the open tabs alone', () => {
     assert.deepEqual(
       rules.map(({ id }) => id),
-      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
+      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011],
     );
     for (const rule of rules) assert.deepEqual(rule.condition.tabIds, [7, 9], `rule ${rule.id}`);
     for (const rule of rules) assert.ok(rule.condition.resourceTypes.length > 0, `rule ${rule.id} names its types`);
@@ -150,11 +150,15 @@ describe("the rules of a pairing's tabs (AT9)", () => {
   });
 
   it('blocks every local and private address, and no public one', () => {
-    const local = byId(rules, 1007);
-    assert.deepEqual(local.action, { type: 'block' });
-    assert.equal(local.condition.resourceTypes.length, 15);
-    assert.equal(local.condition.regexFilter, LOCAL_ADDRESS);
-    const matches = new RegExp(LOCAL_ADDRESS);
+    const local = [1007, 1009, 1010, 1011].map((id) => byId(rules, id));
+    for (const [at, rule] of local.entries()) {
+      assert.deepEqual(rule.action, { type: 'block' });
+      assert.equal(rule.condition.resourceTypes.length, 15);
+      assert.equal(rule.condition.regexFilter, LOCAL_ADDRESSES[at]);
+    }
+    // a URL is blocked when any one of the four rules matches it
+    const patterns = LOCAL_ADDRESSES.map((pattern) => new RegExp(pattern));
+    const matches = { test: (url: string): boolean => patterns.some((pattern) => pattern.test(url)) };
     for (const url of [
       'http://192.168.1.1/x',
       'http://127.0.0.1:9222/',
@@ -212,13 +216,15 @@ describe("the rules of a pairing's tabs (AT9)", () => {
     ]) {
       assert.ok(!matches.test(url), url);
     }
-    // Chrome reads it as RE2: no lookaround and no backreference.
-    assert.doesNotMatch(LOCAL_ADDRESS, /\(\?[=!<]|\\[1-9]/);
+    // Chrome reads them as RE2: no lookaround and no backreference.
+    for (const pattern of LOCAL_ADDRESSES) assert.doesNotMatch(pattern, /\(\?[=!<]|\\[1-9]/);
   });
 
-  it('keeps the local address regex short, as Chrome refuses a regex that compiles too large', () => {
-    // Whether Chrome takes it (isRegexSupported) is a person-run check in a browser; its size is held here.
-    assert.ok(LOCAL_ADDRESS.length < 1000, `${LOCAL_ADDRESS.length} characters`);
+  it('keeps each local address regex short, as Chrome refuses one that compiles past its memory limit', () => {
+    // One pattern of 400 characters was refused (memoryLimitExceeded) and four of up to 214 pass isRegexSupported in
+    // Chromium: a browser check, run by hand; the size that passed is held here.
+    assert.equal(LOCAL_ADDRESSES.length, 4);
+    for (const pattern of LOCAL_ADDRESSES) assert.ok(pattern.length <= 240, `${pattern.length} characters`);
   });
 
   it('blocks a page or frame a site sends as a file to save, on the open tabs alone', () => {
@@ -238,7 +244,7 @@ describe("the rules of a pairing's tabs (AT9)", () => {
     const writeOnly = rulesFor(grant({ sites: [CRM] }), { firstId: 1000, tabIds: [7], writeAllowed: [CRM.host] });
     assert.deepEqual(
       writeOnly.map(({ id }) => id),
-      [1000, 1001, 1002, 1007, 1008],
+      [1000, 1001, 1002, 1007, 1008, 1009, 1010, 1011],
     );
     assert.deepEqual(rulesFor(grant(), { firstId: 1000, tabIds: [] }), []);
   });
@@ -388,11 +394,11 @@ describe('several pairings in one profile (AT13)', () => {
     const other = rulesFor(theirs, { firstId: theirs.firstId, tabIds: theirs.tabIds, writeAllowed: [] });
     assert.deepEqual(
       my.map(({ id }) => id),
-      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
+      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011],
     );
     assert.deepEqual(
       other.map(({ id }) => id),
-      [1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024],
+      [1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1026, 1027],
     );
     for (const rule of my) assert.deepEqual(rule.condition.tabIds, [7]);
     for (const rule of other) assert.deepEqual(rule.condition.tabIds, [8]);
@@ -733,7 +739,7 @@ describe('the first change on each Write site (AT11)', () => {
     const writeOnly = rulesFor(grant({ sites: [CRM] }), { firstId: 1000, tabIds: [7] });
     assert.deepEqual(
       writeOnly.map(({ id }) => id),
-      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
+      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011],
       "the pairing's block, as in 0.11.0",
     );
   });
