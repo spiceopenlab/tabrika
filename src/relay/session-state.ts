@@ -102,6 +102,11 @@ export class SessionState {
     return this.settings.has(`${domain}.enable`);
   }
 
+  /** How the agent last asked the browser to attach the tab's frames and workers (`Target.setAutoAttach`), if it did. */
+  autoAttach(): Params | undefined {
+    return this.settings.get('Target.setAutoAttach')?.params;
+  }
+
   /** Sets everything again in a new debugger session, in the order the agent set it. A setting Chrome now refuses is
    * left out, and returned with its error. */
   async replay(run: Run): Promise<{ method: string; error: unknown }[]> {

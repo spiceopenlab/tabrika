@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.16.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.17.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.16.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.17.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -99,10 +99,13 @@ person for the sites you need in one browser profile, by a link.
    From 0.16.0, `cookies` and `storage` read your sites' cookies and storage (a sign-in cookie's value comes empty,
    with `valueWithheld`: you stay signed in through the browser), and change them on a Write site once the person
    allowed its first change there, never another site's or a parent domain's (a cookie you set names its `domain` or
-   `url`, one you delete its exact `domain`). A pairing made before 0.16.0 is refused them until it ends. Not yet:
-   frames' own sessions; traces, site permissions and the clipboard stay refused. No `file:` page, and no address that
-   names the person's own computer or network, such as `localhost`, `router`,
-   `nas.local` or `192.168.x.x`: Tabrika refuses the address you name, which is a guard, not a sandbox, so never reach
+   `url`, one you delete its exact `domain`). A pairing made before 0.16.0 is refused them until it ends. From 0.17.0
+   you work in the frames of your sites (a frame whose own address is on one of them) and the dedicated workers of
+   your pages from your sites too; another site's frame or worker, a frame with no address yet, and a service or
+   shared worker are never yours, and a frame that goes to another site is taken from you. Where another agent
+   intercepts a frame's requests, your Fetch.enable there is refused. Traces, site permissions and the clipboard stay
+   refused. No `file:` page, and no address that names the person's own computer or network, such as `localhost`,
+   `router`, `nas.local` or `192.168.x.x`: Tabrika refuses the address you name, which is a guard, not a sandbox, so never reach
    their network by other means. Your own tabs only (`TABRIKA_TABS=all` is refused), until the time `tabrika pair`
    printed or until the person ends it; your tabs then close. The browser holds you to the list: a page outside it
    shows a blocked page, a Read site's forms and saves are blocked (a mocked request to it keeps its GET, with no body),

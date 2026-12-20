@@ -5,6 +5,29 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.17.0 (2026-12-20)
+
+- **A paired agent, local or remote, works in the frames and workers of its sites.** Tabrika attaches the frames and
+  workers of the agent's tabs itself, each held before it starts while Tabrika readies it: a frame whose own address is
+  on a site you kept on the card, and a dedicated worker of its pages whose own address is on one too (for a `blob:`
+  worker, the site that made it), reach the agent as sessions of their own. The agent's own ask to attach them is
+  answered without reaching the browser.
+- **A kept frame starts without its service worker.** Tabrika turns a kept frame's service worker off before the frame
+  runs, as it does for the agent's tabs, so each of its requests stays under the card's rules.
+- **Another site's frame stays out of reach.** A frame or a worker of a site not on the card, a frame with no address
+  yet, a service or shared worker, one Tabrika could not ready within 5 seconds, and one the browser would not let run
+  run as the page wants and are detached; the agent never hears of them. A frame that moves to another site, even while
+  it is held, is never shown or is taken from the agent at once.
+- **A frame holds to its own address.** Its commands are checked against the frame's own site, its events reach the
+  agent without their cookie and sign-in headers, and its paused requests of other sites go on unseen.
+- **An agent with the relay token keeps its own frames.** On a tab it shares with a paired agent, it hears of the frames
+  and workers it asked for, those attached before it asked too, also after the browser attaches to the tab again; one
+  Tabrika does not keep for the pairing waits for it when it asked to hold each one at its start, and runs if it leaves
+  first. One Tabrika keeps for the paired agent runs even then, though the agent hears of it as waiting. The paired
+  agent may not turn on Fetch in a frame where it already intercepts requests, and its Fetch off there leaves it on.
+  Once the paired agent is off the tab, the tab gets back its own way of attaching them, or none, so no new frame stays
+  held.
+
 ## 0.16.0 (2026-12-20)
 
 - **A paired agent, local or remote, reads and changes cookies and site data on its sites.** It reads the cookies the

@@ -63,9 +63,20 @@ code, a console line), never a person's data. `tabrika done` for each agent at t
 A paired agent (`tabrika pair`, with or without `--remote`) runs the same pass on the sites the person kept on the card,
 as a local agent does (0.14.0): screenshots, PDFs, network mocks (`network route`), extra headers, downloads into the
 person's downloads folder, and WebMCP. Its limit is the card: the sites it lists, each Read or Write, and a Write site's
-first change, which waits for the person's Allow (a mocked request to a Read site keeps its GET, with no body). What
-waits: frames' own sessions; a trace is refused, as it records the person's other tabs, and so are site permissions and
-the clipboard. Check each refusal names a site the card did not list, never one it did.
+first change, which waits for the person's Allow (a mocked request to a Read site keeps its GET, with no body). A trace
+is refused, as it records the person's other tabs, and so are site permissions and the clipboard. Check each refusal
+names a site the card did not list, never one it did.
+
+Frames and workers (0.17.0):
+
+- A frame of a card site inside a card site's page, the two sites apart (a page that embeds a form or a player of
+  another site the card lists), reads, clicks and fills as the page does; check its text shows in `snapshot` and a
+  click in it lands.
+- A frame of a site off the card, and a service or shared worker, stay out of reach: check nothing of an ad or another
+  site's embed shows, and that the page still works around it.
+- A dedicated worker of a card site's page runs; its requests show in `network requests` as the page's do.
+- End the pairing while an agent with the relay token works in the same tab: the page's new frames still load, none
+  stays held.
 
 Cookies and storage (0.16.0), on a pairing made on 0.16.0 or later:
 

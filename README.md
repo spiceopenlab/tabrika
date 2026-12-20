@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.16.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.17.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.16.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.17.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -180,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.16.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.17.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -344,8 +344,10 @@ What a pairing gives the agent:
   there: network mocks and rewrites, extra headers, PDFs as streams, downloads (into your downloads folder, their bytes
   to the agent from 0.15.0), uploads of files it sends (`tabrika upload`, 0.15.0) and WebMCP. Its limit is what you
   allow: its sites, Read or Write each, and a Write site's first change. From 0.16.0 it reads its sites' cookies, never
-  a sign-in cookie's value, and changes cookies and site storage on a Write site once you allowed its first change. A
-  tab's frames get no session of their own yet, and a trace is refused to it, as one records your other tabs.
+  a sign-in cookie's value, and changes cookies and site storage on a Write site once you allowed its first change.
+  From 0.17.0 it works in the frames and workers of its sites too: a frame whose own address is on one of its sites,
+  its service worker off, and a dedicated worker of its pages from one of its sites, never another site's frame or
+  worker nor a service or shared worker. A trace is refused to it, as one records your other tabs.
 - **Kept off addresses that name your own network.** It may not open an address that names this computer, a private
   network or a link-local one: `localhost`, a name with no dot (`router`), `.local`, `.lan`, `.internal` and
   `.home.arpa` names, `127.0.0.1`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `100.64.x.x` to

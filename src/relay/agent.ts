@@ -146,7 +146,8 @@ export class Agent implements Client {
     socket.on('error', () => socket.terminate());
   }
 
-  /** Its pairing names its sites: no frame or worker session of a tab reaches it (browser.ts). */
+  /** Its pairing names its sites: of its tabs' frames and workers, only those the relay keeps for it reach it
+   * (browser.ts, children.ts). */
   get scoped(): boolean {
     return this.scope !== undefined;
   }
@@ -279,18 +280,25 @@ export class Agent implements Client {
     const session = sessionId ?? (siteData ? this.browser.newestSession(this) : undefined);
     if (this.scope !== undefined) this.checkScoped(method, params, session);
     if (judged === 'drop') return {};
-    // Its tabs' frames and workers get no session of their own: the relay could not turn off their service worker
-    // before they run, so it never asks the browser to attach them.
+    // The relay attaches its tabs' frames and workers itself, each held until the relay has turned off a frame's service
+    // worker and lets it run (browser.ts, children.ts): its own auto-attach is answered as done.
     if (this.scope !== undefined && method === 'Target.setAutoAttach') return {};
     if (siteData && session === undefined) {
       throw new CdpError(`tabrika: ${method} runs in a tab: attach to one of your tabs first`);
     }
     if (session === undefined) return this.browserCommand(method, params);
-    // before it runs: a request the browser pauses at once, ahead of the answer, finds Fetch on for it
-    if (this.scope !== undefined && method === 'Fetch.enable') this.fetching.add(session);
+    // before it runs: a request the browser pauses at once, ahead of the answer, finds Fetch on for it; one refused
+    // (another agent's Fetch in a frame, browser.ts) leaves it off
+    const fetchOn = this.scope !== undefined && method === 'Fetch.enable' && !this.fetching.has(session);
+    if (fetchOn) this.fetching.add(session);
     const read = this.siteData === undefined ? undefined : COOKIE_CLEARS.get(method);
     if (read !== undefined && this.siteData !== undefined) return this.clearCookies(session, read, this.siteData);
-    const result = await this.browser.command(this, session, method, commandWithoutCookies(method, params));
+    const result = await this.browser
+      .command(this, session, method, commandWithoutCookies(method, params))
+      .catch((error: unknown) => {
+        if (fetchOn) this.fetching.delete(session);
+        throw error;
+      });
     if (method === 'Page.createIsolatedWorld') {
       this.worlds.madeContext(session, (result as { executionContextId?: unknown } | undefined)?.executionContextId);
     }
@@ -348,7 +356,8 @@ export class Agent implements Client {
     }
   }
 
-  /** Whether the tab of a session is on one of a scoped pairing's sites, or on about:blank (or not known yet). */
+  /** Whether the tab of a session, or the frame or worker the relay kept for it (children.ts), is on one of a scoped
+   * pairing's sites, or on about:blank (or not known yet). */
   private onSite(sessionId: string | undefined): boolean {
     const url = sessionId === undefined ? undefined : this.browser.tabUrl(this, sessionId);
     const host = url === undefined ? '' : tabHostOf(url);

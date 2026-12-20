@@ -913,16 +913,22 @@ describe("a scoped pairing's tabs and events", () => {
       mine.close();
     }));
 
-  it("gives its tabs no frame or worker session, nor another agent's", () =>
+  it("gives it no frame or worker session the relay did not keep for it, nor another agent's (0.17.0)", () =>
     withRelay({}, async (ctx) => {
       const { token } = await scoped(ctx);
       const mine = await connected(ctx, token);
       const { sessionId, tab } = await tabOf(ctx, mine);
       const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+      assert.deepEqual(
+        sentWith(ctx.brave, 'Target.setAutoAttach').map(({ params }) => params),
+        [autoAttach],
+        "the relay's own, in its tab (frames.test.ts)",
+      );
       assert.deepEqual(await mine.run('Target.setAutoAttach', autoAttach, sessionId), {});
       assert.deepEqual(await mine.run('Target.setAutoAttach', autoAttach), {});
-      assert.deepEqual(sentWith(ctx.brave, 'Target.setAutoAttach'), [], 'never asked of the browser');
-      // A local agent that sees every tab works in the same tab and has its frames attached: none reaches my-agent.
+      assert.equal(sentWith(ctx.brave, 'Target.setAutoAttach').length, 1, 'its own is never asked of the browser');
+      // A local agent that sees every tab works in the same tab and has its frames attached, each held at its start: a
+      // frame with no address yet reaches it alone, and waits for it.
       const local = await AgentClient.connect(ctx.relay.url('/devtools/browser/local-agent?tabs=all'));
       await local.run('Target.setAutoAttach', autoAttach, await local.attach(tab.targetId));
       ctx.brave.event({
@@ -941,12 +947,18 @@ describe("a scoped pairing's tabs and events", () => {
         [],
         'nothing of the frame reaches my-agent',
       );
+      await local.run('Runtime.runIfWaitingForDebugger', {}, 'child-1');
+      assert.deepEqual(
+        ctx.brave
+          .sent('command')
+          .filter(({ sessionId: child }) => child === 'child-1')
+          .map(({ method }) => method),
+        ['Runtime.runIfWaitingForDebugger'],
+        "the local agent's alone: the relay leaves it held and attached for it",
+      );
       const commands = ctx.brave.sent('command').length;
       const reply = await mine.call('Runtime.runIfWaitingForDebugger', {}, 'child-1');
-      assert.equal(
-        reply.error?.message,
-        "tabrika: my-agent may not use a frame's or a worker's session in a pairing scoped to sites",
-      );
+      assert.equal(reply.error?.message, 'Session with given id not found.');
       assert.equal(ctx.brave.sent('command').length, commands, 'it reached no browser');
       local.close();
       mine.close();

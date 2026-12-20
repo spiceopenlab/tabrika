@@ -690,7 +690,7 @@ export class Relay {
           : (this.notHeld(pairing) ?? checkCommand({ agent, sites: pairing.sites }, 'Target.createTarget', { url })))
       );
     };
-    browser.scopedAgent = (agent) => this.pairings.holding(agent)?.sites !== undefined;
+    browser.sitesOf = (agent) => this.pairings.holding(agent)?.sites;
     browser.pairingOf = (agent) => {
       const pairing = this.pairings.holding(agent);
       return pairing?.state === 'allowed' ? pairing.id : undefined;

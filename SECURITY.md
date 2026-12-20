@@ -38,7 +38,24 @@ public issue for it.
   first change, which waits for your Allow. A tab that leaves its sites takes nothing but a way out. The relay still
   refuses it a sign-in: the value of a sign-in cookie, response bodies and paused requests of other sites, pasting from
   your clipboard, and a trace, which taken from a tab records your other tabs; the cookie and `Authorization` headers
-  are taken out of the network events it hears. A tab's frames and workers get no session of their own yet.
+  are taken out of the network events it hears.
+- **A paired agent reaches the frames and workers of its sites, never another site's (0.17.0).** The relay asks the
+  browser itself to attach each frame and worker of the agent's tabs, held before its first line runs, and the agent's
+  own ask is answered without reaching the browser. An iframe whose own address is on a kept site has its service worker
+  turned off, then runs, and only then does the agent get its session; a dedicated worker of a kept page whose own
+  address is on a kept site (for a `blob:` worker, the origin the blob names, so that another site's frame in the page
+  cannot hand one over) runs and the agent gets it. Any other one (another site's frame or worker, a frame on
+  `about:blank` or with no address yet, a service worker or a shared worker) runs as the page wants, is detached, and
+  the agent never hears of it; so does one the browser did not ready within 5 seconds, which is let run then (it may
+  also wait for the frame it was attached through, and for the relay's own command limit to let it run), and one the
+  browser did not let run, which is detached. Its address is read again just before it is shown, so a frame that went
+  off the sites while held is never shown, and one that goes off them later is taken from the agent at once. A frame's
+  commands are checked against its own address, as a tab's against the tab's, and its paused requests of other sites are
+  let go on unseen; while another agent intercepts a frame's requests, the paired agent may not turn Fetch on there, nor
+  off for it. An agent with the relay token on the same tab keeps the frames and workers it asked for, and those the
+  relay does not keep that it asked to hold wait for it, or run once it leaves; those the relay keeps run even then,
+  though that agent hears of them as waiting, as the browser told it. Once no paired agent is on the tab, the tab gets
+  back that agent's own auto-attach, or none, and a frame that still arrives held is let run, so the page never freezes.
 - **A paired agent's files cross through the relay, each pairing's apart (0.15.0).** Local or remote, it uploads only
   files it sent: the agent names its own files, and `tabrika upload` sends each one to the relay, which writes it on
   this computer in the pairing's own folder, `uploads/<pairing>/` in Tabrika's folder (mode 700, each file new with

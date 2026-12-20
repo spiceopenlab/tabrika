@@ -1,7 +1,8 @@
 // One connected browser: which tabs each agent sees, which agent sessions are attached to which tabs, and where each
 // event of a tab goes.
-import type { Event, Target } from '../../extension/src/protocol.ts';
+import type { Event, Site, Target } from '../../extension/src/protocol.ts';
 import { CdpError, type CdpMessage, type Params, SESSION_NOT_FOUND, targetInfo } from './cdp.ts';
+import { type ChildHost, Children, HOLD_MS } from './children.ts';
 import { GUARD_BINDING, GUARD_SCRIPT, guardedUrl } from './guard.ts';
 import type { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
@@ -46,8 +47,8 @@ export interface Client {
   readonly allTabs: boolean;
   /** How fast it loads the pages of one site (pace.ts). */
   readonly pace: Pace;
-  /** Its pairing names its sites: it gets no session of a tab's frames or workers, nor their events (the relay has
-   * not turned off their service worker). */
+  /** Its pairing names its sites: of a tab's frames and workers it hears of, uses and hears from only those the relay
+   * keeps for it (children.ts), never another site's frame nor a service or shared worker. */
   readonly scoped?: boolean;
   send(message: CdpMessage): void;
   close(reason: string): void;
@@ -62,11 +63,10 @@ interface Session {
   readonly state: SessionState;
 }
 
-/** A tab the debugger is attached to. Agents can share it, each with its own session. */
+/** A tab the debugger is attached to. Agents can share it, each with its own session; its out-of-process frames and its
+ * workers are `Children`. */
 interface Attachment {
   readonly sessions: Set<Session>;
-  /** The child CDP sessions of the tab: its out-of-process frames and its workers. */
-  readonly children: Set<string>;
 }
 
 /** A tab's address without its hash. */
@@ -101,8 +101,8 @@ export class Browser {
   /** The agents' sessions that turned Fetch on, from the moment each asked: the browser pauses the requests of its tab
    * for each session on the tab, and only these may answer them. */
   private readonly fetching = new Set<string>();
-  /** The tab of each child session. */
-  private readonly childTabs = new Map<string, number>();
+  /** The child sessions of the tabs: their frames and workers (children.ts). */
+  private readonly children: Children;
   /** When each agent's pages last opened tabs through the new-tab guard. */
   private readonly guardedOpens = new Map<string, number[]>();
   /** The tabs whose new debugger session is being given back the agents' settings: their commands wait for it. It
@@ -116,6 +116,16 @@ export class Browser {
     this.memory = memory;
     this.pacer = pacer;
     this.ownCommandMs = ownCommandMs;
+    const children: ChildHost = {
+      tab: (tabId) => this.tabs.get(tabId),
+      sitesOf: (agent) => this.sitesOf(agent),
+      sessions: (tabId) => this.attachments.get(tabId)?.sessions,
+      run: (tabId, method, params, sessionId, own) =>
+        own === true
+          ? this.ownCommand(tabId, method, params, sessionId)
+          : this.link.request('command', { tabId, ...(sessionId === undefined ? {} : { sessionId }), method, params }),
+    };
+    this.children = new Children(children, Math.min(HOLD_MS, ownCommandMs / 2));
     link.onEvent = (event) => this.receive(event);
   }
 
@@ -142,9 +152,9 @@ export class Browser {
   /** Where the relay hears of pairing links and answers in this browser, and of the pairings its rules hold (relay.ts). */
   onPairing: (event: PairingEvent) => void = () => {};
 
-  /** Whether this agent's pairing names its sites (relay.ts): its tabs then bypass the site's service worker, set again
-   * at every attach. */
-  scopedAgent: (agent: string) => boolean = () => false;
+  /** The sites of this agent's pairing, when it names them (relay.ts): its tabs then bypass the site's service worker,
+   * set again at every attach, and the relay attaches their frames and workers itself (children.ts). */
+  sitesOf: (agent: string) => readonly Site[] | undefined = () => undefined;
 
   /** The live pairing of this agent name, if it has one (relay.ts): a download its tab starts is that pairing's. */
   pairingOf: (agent: string) => string | undefined = () => undefined;
@@ -261,6 +271,8 @@ export class Browser {
       method: 'Target.attachedToTarget',
       params: { sessionId: session.id, targetInfo: this.tabInfo(tabId), waitingForDebugger: false },
     });
+    await this.children.hold(tabId); // a pairing's frames and workers (children.ts)
+    this.children.joined(client, tabId, session.id);
     return session.id;
   }
 
@@ -274,21 +286,14 @@ export class Browser {
     });
   }
 
-  /** Runs a command in an agent's session: its session on a tab, or a frame or worker of that tab. */
+  /** Runs a command in an agent's session: its session on a tab, or a frame or worker of that tab (for a pairing's
+   * agent, one the relay kept for it: its commands were checked against the frame's or worker's own address). */
   command(client: Client, sessionId: string, method: string, params: Params): Promise<unknown> {
     const session = this.sessions.get(sessionId);
     if (session?.client === client) return this.sessionCommand(session, method, params);
-    const tabId = this.childTabs.get(sessionId);
-    if (tabId !== undefined && this.isOn(client, tabId)) {
-      if (client.scoped === true) {
-        throw new CdpError(
-          `tabrika: ${client.name} may not use a frame's or a worker's session in a pairing scoped to sites`,
-          SESSION_NOT_FOUND,
-        );
-      }
-      return this.link.request('command', { tabId, sessionId, method, params });
-    }
-    throw new CdpError('Session with given id not found.', SESSION_NOT_FOUND);
+    const child = this.children.usable(client, sessionId);
+    if (child === undefined) throw new CdpError('Session with given id not found.', SESSION_NOT_FOUND);
+    return this.children.command(client, sessionId, child, method, params);
   }
 
   /** The agent's session on the tab it attached to last, if it has one: where a cookie or storage command it sends to
@@ -299,20 +304,23 @@ export class Browser {
     return newest;
   }
 
-  /** A command the relay sends itself in an agent's session on a tab, at once and recording nothing: a scoped pairing's
-   * Fetch turned off as it leaves (agent.ts), before the tab is let go. */
+  /** A command the relay sends itself in an agent's session on a tab, or in a frame or worker of it, at once and
+   * recording nothing: a scoped pairing's Fetch turned off as it leaves (agent.ts), before the tab is let go. */
   relayCommand(client: Client, sessionId: string, method: string, params: Params): Promise<unknown> {
     const session = this.sessions.get(sessionId);
+    const child = session?.client === client ? undefined : this.children.usable(client, sessionId);
+    if (child !== undefined) return this.children.command(client, sessionId, child, method, params, true);
     if (session?.client !== client) return Promise.reject(new CdpError('No session with given id', SESSION_NOT_FOUND));
     if (method === 'Fetch.disable') this.fetching.delete(sessionId);
     return this.link.request('command', { tabId: session.tabId, method, params }, this.ownCommandMs);
   }
 
   /** Whether another session on the tab of an agent's session turned Fetch on: of another agent alone (`othersOnly`),
-   * or any. The tab's paused requests are then that session's too, to answer, and its Fetch is not to be turned off. */
+   * or any; in a frame or a worker, whether another agent did. The paused requests are then that session's too, to
+   * answer, and its Fetch is not to be turned off. */
   fetchingBeside(client: Client, sessionId: string, othersOnly: boolean): boolean {
     const session = this.sessions.get(sessionId);
-    if (session?.client !== client) return false;
+    if (session?.client !== client) return this.children.fetchingBeside(client, sessionId);
     return [...(this.attachments.get(session.tabId)?.sessions ?? [])].some(
       (other) => other.id !== sessionId && (!othersOnly || other.client !== client) && this.fetching.has(other.id),
     );
@@ -328,8 +336,10 @@ export class Browser {
     // before it runs: a request the browser pauses at once, ahead of the answer, is the session's to answer
     if (method === 'Fetch.enable') this.fetching.add(session.id);
     else if (method === 'Fetch.disable') this.fetching.delete(session.id);
-    const result = await this.link.request('command', { tabId, method, params: state.translate(method, params) });
+    const sent = this.children.toTab(tabId, method, state.translate(method, params));
+    const result = await this.link.request('command', { tabId, method, params: sent });
     state.record(method, params, result);
+    if (method === 'Target.setAutoAttach' && session.client.scoped !== true) this.children.asked(tabId, undefined);
     if (method.startsWith('Emulation.') || isLook(method)) {
       this.memory.keep(this.name, session.client.name, tabId, state.look());
     }
@@ -376,10 +386,6 @@ export class Browser {
     return this.info(target);
   }
 
-  private isOn(client: Client, tabId: number): boolean {
-    return [...(this.attachments.get(tabId)?.sessions ?? [])].some((session) => session.client === client);
-  }
-
   /** The tab's attachment, made once even when agents ask at the same time. */
   private attachment(tabId: number): Promise<Attachment> {
     const attached = this.attachments.get(tabId);
@@ -406,7 +412,7 @@ export class Browser {
         throw error;
       }
     }
-    const attachment = { sessions: new Set<Session>(), children: new Set<string>() };
+    const attachment = { sessions: new Set<Session>() };
     this.attachments.set(tabId, attachment);
     return attachment;
   }
@@ -420,7 +426,7 @@ export class Browser {
    * - For a pairing that names its sites: the site's service worker is bypassed (its requests would carry no tab). It
    *   must answer within OWN_COMMAND_MS, or this throws a CdpError saying why: the tab is not the agent's to use then.
    *   Its downloads go on (0.14.0): they land in the person's downloads folder as a local agent's do, and each is the
-   *   pairing's that started it (`downloadsOf`).
+   *   pairing's that started it (`downloadsOf`). Its frames and workers are held and readied too (children.ts).
    */
   private async prepare(tabId: number, agent: string): Promise<void> {
     const run = (method: string, params: Params) => this.link.request('command', { tabId, method, params });
@@ -431,7 +437,7 @@ export class Browser {
       run('Emulation.setFocusEmulationEnabled', { enabled: true }),
     ]).catch((error: unknown) => log(`could not ready tab ${tabId} for its agent:`, error));
     const waited = this.waitAtMost(readied, `tab ${tabId}: readying it for its agent`);
-    if (!this.scopedAgent(agent)) return waited;
+    if (this.sitesOf(agent) === undefined) return waited;
     const held = (method: string, params: Params) =>
       this.within(run(method, params)).catch((error: unknown) => {
         throw new Error(`${method}: ${error instanceof Error ? error.message : String(error)}`);
@@ -463,6 +469,7 @@ export class Browser {
     this.sessions.delete(session.id);
     this.fetching.delete(session.id);
     this.attachments.get(session.tabId)?.sessions.delete(session);
+    this.children.left(session.client, session.tabId);
     this.detachIfUnused(session.tabId);
   }
 
@@ -476,15 +483,17 @@ export class Browser {
   private forget(tabId: number): Attachment | undefined {
     const attachment = this.attachments.get(tabId);
     this.attachments.delete(tabId);
-    for (const child of attachment?.children ?? []) this.childTabs.delete(child);
+    this.children.forgetTab(tabId);
     return attachment;
   }
 
-  /** The address of the tab an agent's session (on the tab, or on a frame or worker of it) works in, as last reported. */
+  /** The address an agent's session works in, as last reported: its tab's, or for a frame or a worker the relay kept for
+   * a pairing, the address its commands are checked against (children.ts); undefined for a session it may not use. */
   tabUrl(client: Client, sessionId: string): string | undefined {
     const session = this.sessions.get(sessionId);
-    const tabId = session?.client === client ? session.tabId : this.childTabs.get(sessionId);
-    return tabId === undefined ? undefined : this.tabs.get(tabId)?.url;
+    if (session?.client === client) return this.tabs.get(session.tabId)?.url;
+    const child = this.children.usable(client, sessionId);
+    return child === undefined ? undefined : (child.kept?.url ?? this.tabs.get(child.tabId)?.url);
   }
 
   /** Why tabs of the agent's were left to other extensions' frames, if any. */
@@ -492,10 +501,12 @@ export class Browser {
     return [...(this.notices.get(agent)?.values() ?? [])].map(({ text }) => text);
   }
 
-  /** A command the relay sends itself to set an agent's state again after a reattach: the state already holds it, so
-   * one that never answers is cut after OWN_COMMAND_MS and logged, never holding the agent's commands. */
-  private ownCommand(tabId: number, method: string, params: Params): Promise<unknown> {
-    return this.link.request('command', { tabId, method, params }, this.ownCommandMs);
+  /** A command the relay sends itself in a tab, or in a frame or worker of it (`sessionId`): to set an agent's state
+   * again after a reattach, to attach a pairing's frames and workers and let them run. One that never answers is cut
+   * after OWN_COMMAND_MS and logged, never holding the agent's commands. */
+  private ownCommand(tabId: number, method: string, params: Params, sessionId?: string): Promise<unknown> {
+    const where = sessionId === undefined ? { tabId } : { tabId, sessionId };
+    return this.link.request('command', { ...where, method, params }, this.ownCommandMs);
   }
 
   /** Waits for the relay's own work on a tab (readying it, giving an agent its look back) at most OWN_COMMAND_MS: past
@@ -586,27 +597,17 @@ export class Browser {
       this.openGuarded(tabId, params.payload);
       return;
     }
-    const child = params.sessionId;
-    if (method === 'Target.attachedToTarget' && typeof child === 'string') {
-      attachment.children.add(child);
-      this.childTabs.set(child, tabId);
-    } else if (method === 'Target.detachedFromTarget' && typeof child === 'string') {
-      attachment.children.delete(child);
-      this.childTabs.delete(child);
-    }
-    // A frame's or a worker's session (another agent on the tab asked for them) never reaches a scoped pairing's agent.
-    const childNews = method === 'Target.attachedToTarget' || method === 'Target.detachedFromTarget';
-    if (sessionId === undefined) {
-      for (const session of attachment.sessions) {
-        if (childNews && session.client.scoped === true) continue;
-        session.client.send({ sessionId: session.id, method, params });
-      }
+    if (method === 'Target.attachedToTarget') {
+      this.children.attached(tabId, sessionId, params);
       return;
     }
-    // A frame's or a worker's event: once for each agent on the tab.
-    for (const client of new Set([...attachment.sessions].map((session) => session.client))) {
-      if (client.scoped !== true) client.send({ sessionId, method, params });
+    if (method === 'Target.detachedFromTarget') {
+      this.children.detached(tabId, sessionId, params);
+      return;
     }
+    if (method === 'Target.targetInfoChanged' && this.children.changed(tabId, sessionId, params)) return;
+    // A frame's or a worker's event reaches the agents that heard of it; one of the tab, every agent on it.
+    this.children.tell(tabId, sessionId, { method, params }, (client) => this.children.hears(client, sessionId));
   }
 
   /** Follows a download that starts in an agent's own tab, from the tab's own events: a download in one of the person's
@@ -674,8 +675,9 @@ export class Browser {
 
   /**
    * The browser started a new debugger session on the tab (protocol.ts, `reattached`). Its frames' and workers' sessions
-   * ended with the old one: each agent on the tab hears so, and that its execution contexts are gone. Then the tab is
-   * readied for its agent again and each agent's settings are set again; the agents' commands wait until then.
+   * ended with the old one: each agent on the tab hears so of those it heard of, and that its execution contexts are
+   * gone. Then the tab is readied for its agent again, a pairing's frames and workers are attached again, and each
+   * agent's settings are set again; the agents' commands wait until then.
    */
   private tabReattached(tabId: number): void {
     const attachment = this.attachments.get(tabId);
@@ -684,28 +686,21 @@ export class Browser {
       return;
     }
     log(`tab ${tabId}: another extension's frame ended its debugging; attached again`);
+    this.children.reattached(tabId);
     for (const session of attachment.sessions) {
-      for (const child of attachment.children) {
-        session.client.send({
-          sessionId: session.id,
-          method: 'Target.detachedFromTarget',
-          params: { sessionId: child },
-        });
-      }
       if (session.state.enabled('Runtime')) {
         session.client.send({ sessionId: session.id, method: 'Runtime.executionContextsCleared', params: {} });
       }
     }
-    for (const child of attachment.children) this.childTabs.delete(child);
-    attachment.children.clear();
     const restored = this.restore(tabId, attachment).finally(() => {
       if (this.restoring.get(tabId) === restored) this.restoring.delete(tabId);
     });
     this.restoring.set(tabId, restored);
   }
 
-  /** Readies the tab again and sets each agent's settings again; why the tab was left instead, when it could not be
-   * readied as its agent's pairing needs: its sessions end, and the commands that waited hear why. */
+  /** Readies the tab again, attaches a pairing's frames and workers again, and sets each agent's settings again; why the
+   * tab was left instead, when it could not be readied as its agent's pairing needs: its sessions end, and the commands
+   * that waited hear why. */
   private async restore(tabId: number, attachment: Attachment): Promise<string | undefined> {
     const agent = this.tabs.get(tabId)?.agent;
     if (agent !== undefined) {
@@ -718,7 +713,9 @@ export class Browser {
         return why;
       }
     }
-    const run = (method: string, params: Params) => this.ownCommand(tabId, method, params);
+    await this.children.hold(tabId);
+    const run = (method: string, params: Params) =>
+      this.ownCommand(tabId, method, this.children.toTab(tabId, method, params));
     for (const session of attachment.sessions) {
       for (const { method, error } of await session.state.replay(run)) {
         log(`tab ${tabId}: could not set ${method} again for ${session.client.name}:`, error);

@@ -3,7 +3,8 @@
 // (the extension) are the boundary; these checks give the agent a clear refusal before them, and keep what the relay
 // itself runs and passes on (other sites' cookies and data, other extensions' worlds, the clipboard, other tabs'
 // traces) out of a scoped pairing. From 0.14.0 a pairing runs what an agent with the relay token runs, on its sites
-// alone; from 0.16.0 cookies and site data too (cookies.ts).
+// alone; from 0.16.0 cookies and site data too (cookies.ts); from 0.17.0 in the frames and workers of its sites
+// (children.ts).
 import type { PairGrant, Site } from '../../extension/src/protocol.ts';
 import { beforeSiteData, SITE_DATA_METHODS } from './cookies.ts';
 import { hasMethodOverride } from './fetch-guard.ts';
@@ -349,9 +350,9 @@ function clipboardKey(params: Record<string, unknown>): boolean {
   return (insert && (modifiers & (SHIFT | CTRL_OR_META)) !== 0) || (del && (modifiers & SHIFT) !== 0);
 }
 
-/** Why a scoped pairing's agent may not run this command, or undefined. `tabHost`: the host of the tab it goes to, when
- * it goes to one (empty for about:blank, the scheme for an address that is not a web one). Applied after the relay's
- * own checks (policy.ts), which every agent has. */
+/** Why a scoped pairing's agent may not run this command, or undefined. `tabHost`: the host of the tab it goes to, or of
+ * the frame or worker the relay kept for it there (children.ts), when it goes to one (empty for about:blank, the scheme
+ * for an address that is not a web one). Applied after the relay's own checks (policy.ts), which every agent has. */
 export function checkCommand(
   grant: ScopedGrant,
   method: string,

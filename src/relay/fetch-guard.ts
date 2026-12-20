@@ -1,9 +1,9 @@
 // A paired agent's network mocks (0.14.0): the Fetch domain on the sites the person kept on its card. The browser
-// pauses each request the agent asked to intercept. The agent hears only those to one of its sites, from a tab on one
-// of them; the relay itself lets every other one go on as it was, unseen, in the session it paused in. The agent's
-// answers run only on a request it was shown there, never send it to another host, and on a Read site (or a Write site
-// before the person allowed its first change) change no method, send no body and no method-override header, as the
-// browser's own rules hold the page there.
+// pauses each request the agent asked to intercept. The agent hears only those to one of its sites, from a tab, or a
+// frame or worker the relay kept (children.ts, 0.17.0), on one of them; the relay itself lets every other one go on as
+// it was, unseen, in the session it paused in. The agent's answers run only on a request it was shown there, never send
+// it to another host, and on a Read site (or a Write site before the person allowed its first change) change no method,
+// send no body and no method-override header, as the browser's own rules hold the page there.
 import type { Site } from '../../extension/src/protocol.ts';
 import type { Params } from './cdp.ts';
 
