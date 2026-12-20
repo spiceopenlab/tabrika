@@ -879,14 +879,14 @@ describe('sessions', () => {
     assert.deepEqual(reply.error, { code: -32000, message: 'Could not find node' });
   });
 
-  it('drops what would bring the browser forward and refuses cookies, without reaching the browser', async () => {
+  it('drops what would bring the browser forward and refuses the certificate checks, without reaching the browser', async () => {
     const tab = extension.addTab('https://mail.example');
     const client = await agent('a', '?tabs=all');
     const sessionId = await client.attach(tab.targetId);
     assert.deepEqual(await client.run('Page.bringToFront', {}, sessionId), {});
     assert.deepEqual(await client.run('Page.setDownloadBehavior', { behavior: 'allow' }, sessionId), {});
-    const refused = await client.call('Network.getAllCookies', {}, sessionId);
-    assert.match(refused.error?.message ?? '', /blocked/);
+    const refused = await client.call('Security.setIgnoreCertificateErrors', { ignore: true }, sessionId);
+    assert.match(refused.error?.message ?? '', /^tabrika: Security\.setIgnoreCertificateErrors is blocked: /);
     assert.deepEqual(extension.sent('command'), []);
   });
 

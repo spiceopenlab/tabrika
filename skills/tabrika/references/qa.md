@@ -64,8 +64,20 @@ A paired agent (`tabrika pair`, with or without `--remote`) runs the same pass o
 as a local agent does (0.14.0): screenshots, PDFs, network mocks (`network route`), extra headers, downloads into the
 person's downloads folder, and WebMCP. Its limit is the card: the sites it lists, each Read or Write, and a Write site's
 first change, which waits for the person's Allow (a mocked request to a Read site keeps its GET, with no body). What
-waits: cookies and storage, frames' own sessions; a trace is refused, as it records the person's other tabs. Check each
-refusal names a site the card did not list, never one it did.
+waits: frames' own sessions; a trace is refused, as it records the person's other tabs, and so are site permissions and
+the clipboard. Check each refusal names a site the card did not list, never one it did.
+
+Cookies and storage (0.16.0), on a pairing made on 0.16.0 or later:
+
+- `cookies` lists the cookies the browser sends to the card's sites alone (a parent domain's such as `.example.com`
+  included, never another site's); a sign-in (`HttpOnly`) cookie comes with an empty value and `valueWithheld`, for an
+  agent with the relay token too. Check no cookie of a site off the card shows, and never print a value.
+- `cookies set` on a Write site runs once the person allowed its first change there; before that, on a Read site, or on
+  a parent domain or another site, it is refused, and so is a cookie with neither `domain` nor `url`. `cookies clear`
+  deletes only the Write sites' own cookies.
+- `storage local` reads a card site's local storage, as page script there can; a change of storage through DevTools
+  (`DOMStorage`, `Storage.clearDataForOrigin` without cookies) runs on an allowed Write site alone.
+- A pairing made before 0.16.0 is refused cookies and storage as before, until it ends: pair again to check them.
 
 Files cross to the agent's own computer (0.15.0), the same way local or remote:
 

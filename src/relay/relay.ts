@@ -946,6 +946,7 @@ export class Relay {
               uploads: uploadFolder(this.config.home, pairing.id),
               savedFrom: (from) => this.uploads.savedFrom(pairing.id, from),
               ...(pairing.sites === undefined ? {} : { sites: pairing.sites }),
+              ...(pairing.version === undefined ? {} : { version: pairing.version }),
             },
       );
       this.agents.add(connected);

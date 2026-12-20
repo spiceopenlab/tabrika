@@ -535,15 +535,24 @@ function unread(relay: TestRelay, path: string, headers: Record<string, string>)
       const asked = request({ host: '127.0.0.1', port: relay.config.port, path, headers }, (response) => {
         response.pause();
         response.on('error', () => {});
+        // The relay may cut the answer before the test reads it: a close that came first is kept, never waited for.
+        let bytes = 0;
+        let closed = false;
+        const waiting: Array<() => void> = [];
+        response.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+        });
+        response.on('close', () => {
+          closed = true;
+          for (const wake of waiting) wake();
+        });
         resolve({
           status: response.statusCode ?? 0,
           read: () =>
             new Promise((done) => {
-              let bytes = 0;
-              response.on('data', (chunk: Buffer) => {
-                bytes += chunk.length;
-              });
-              response.on('close', () => done({ bytes, whole: response.complete }));
+              const finish = () => done({ bytes, whole: response.complete });
+              if (closed) finish();
+              else waiting.push(finish);
               response.resume();
             }),
           stop: () => asked.destroy(),

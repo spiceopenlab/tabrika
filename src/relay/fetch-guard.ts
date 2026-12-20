@@ -45,6 +45,11 @@ export function hasMethodOverride(headers: unknown): boolean {
   return headerEntries(headers).some(([name]) => METHOD_OVERRIDE.test(name.trim()));
 }
 
+/** Why a change on a Write site waits (0.13.0): the person allows its first change there, on the card the page's first
+ * change brings. Said of a Fetch change here, and of a cookie or site data change (cookies.ts). */
+export const firstChangeWaits = (site: string): string =>
+  `the person has not allowed its first change on ${site} yet; it asks them when the page first changes it`;
+
 /** The host of an `http:` or `https:` address, as the browser reads it, in lower case; undefined for any other. */
 function webHost(url: unknown): string | undefined {
   if (typeof url !== 'string') return undefined;
@@ -140,10 +145,7 @@ export class FetchGuard {
     }
     const site = this.siteOf(shown.host);
     if (site?.write === true && this.writeAllowed(site.host)) return undefined;
-    const why =
-      site?.write === true
-        ? `the person has not allowed its first change on ${site.host} yet; it asks them when the page first changes it`
-        : `${site?.host ?? shown.host} is Read`;
+    const why = site?.write === true ? firstChangeWaits(site.host) : `${site?.host ?? shown.host} is Read`;
     if (params.method !== undefined && !READ_METHODS.has(String(params.method))) {
       return `tabrika: ${agent} may not make a request for ${shown.host} a ${String(params.method)}: ${why}`;
     }

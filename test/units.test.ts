@@ -56,22 +56,28 @@ describe('frames', () => {
 });
 
 describe('policy', () => {
-  it('runs the allow list, drops what would bring the browser forward, blocks cookies and settings, refuses the rest', () => {
+  it('runs the allow list, cookies and storage included, drops what would bring the browser forward, blocks the certificate checks and site permissions, refuses the rest (AT17)', () => {
     for (const method of [
       'Page.navigate',
       'Runtime.evaluate',
       'Input.dispatchMouseEvent',
       'Emulation.setDeviceMetricsOverride',
+      'Network.getAllCookies',
+      'Storage.clearDataForOrigin',
+      'DOMStorage.setDOMStorageItem',
     ])
       assert.equal(verdict(method), 'run', method);
     assert.equal(verdict('Page.bringToFront'), 'drop');
     assert.equal(verdict('Browser.setWindowBounds'), 'drop');
     assert.equal(verdict('Browser.setDownloadBehavior'), 'drop');
     assert.equal(verdict('Page.setDownloadBehavior'), 'drop');
-    assert.equal(verdict('Network.getAllCookies'), 'blocked');
-    assert.equal(verdict('Storage.clearDataForOrigin'), 'blocked');
-    assert.equal(verdict('DOMStorage.setDOMStorageItem'), 'blocked');
-    assert.equal(verdict('Security.setIgnoreCertificateErrors'), 'blocked');
+    for (const method of [
+      'Security.setIgnoreCertificateErrors',
+      'Browser.setPermission',
+      'Browser.grantPermissions',
+      'Browser.resetPermissions',
+    ])
+      assert.equal(verdict(method), 'blocked', method);
     for (const method of [
       'Target.createBrowserContext',
       'SystemInfo.getProcessInfo',

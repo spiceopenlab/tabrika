@@ -5,6 +5,27 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.16.0 (2026-12-20)
+
+- **A paired agent, local or remote, reads and changes cookies and site data on its sites.** It reads the cookies the
+  browser sends to the sites you kept on the card, a parent domain's such as `.example.com` included, never another
+  site's. It changes cookies, local storage and site data only on a Write site once you allowed its first change there,
+  or on one of its subdomains, never on a parent domain or another site. An agent with the relay token now reads and
+  changes them on every site.
+- **No agent gets a sign-in cookie's value.** The value of an `HttpOnly` cookie comes empty, marked `valueWithheld`, to
+  a paired agent and to an agent with the relay token alike: the agent works signed in through your browser and takes
+  no sign-in away. Network events still lose their cookie and sign-in headers.
+- **Deletes and clears stay on the pairing's sites.** A cookie delete names its exact domain. Clearing every cookie
+  deletes only those of its allowed Write sites, each with its partition key; a cookie partitioned under another site
+  is neither listed nor changed; clearing a site's data by origin leaves cookies out; a storage key partitioned under
+  another site is refused; and clearing every site's cache is refused by name.
+- **What stays closed.** Site permissions, your clipboard and the browser's certificate checks stay closed to paired
+  agents; the permissions and certificate checks to every agent.
+- **A pairing keeps the rules it was allowed under.** Each pairing records the Tabrika version it was made under, and
+  one made before 0.16.0 keeps refusing cookies and site data until it ends.
+- **A command sent to the whole browser runs in a tab.** A cookie or storage command with no tab runs in the agent's
+  newest tab.
+
 ## 0.15.0 (2026-12-20)
 
 - **A paired agent, local or remote, uploads files.** With `tabrika upload <selector> <file…>` the agent names its own

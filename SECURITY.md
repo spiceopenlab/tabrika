@@ -13,9 +13,11 @@ public issue for it.
   opened, unless you start it with `TABRIKA_TABS=all`; it never brings the browser to the front, moves or closes your
   windows, or changes where files are saved.
 - **A short list of browser commands.** The relay runs only the Chrome DevTools Protocol methods its agents need
-  (`src/relay/policy.ts`) and refuses every other by name. Methods that read or change your cookies, site data,
-  permissions or certificate checks are always refused, to a paired agent too, cookie headers are taken out of the
-  network events and headers an agent sees or sets, and an agent's name is never one an object already answers to.
+  (`src/relay/policy.ts`) and refuses every other by name. Methods that change a site's permissions or turn off the
+  certificate checks are always refused, to a paired agent too. From 0.16.0 an agent reads and changes cookies and site
+  data, but no agent gets the value of a sign-in (`HttpOnly`) cookie: it is emptied and marked withheld. Cookie headers
+  are taken out of the network events and headers an agent sees or sets, and an agent's name is never one an object
+  already answers to.
 - **A paired agent gets the sites you kept, by your click.** An agent paired by a link holds no relay token: its token
   works only for its agent name, in the profile where you clicked Allow on the extension's own page, on its own tabs and
   on the sites you kept (no `file:` page, so it cannot read this computer's token through the browser, and no file of
@@ -34,10 +36,9 @@ public issue for it.
   relay's whole list there: network rules and mocks (the Fetch domain), extra headers, PDFs as streams, downloads into
   your downloads folder, and WebMCP. Its limit is your card: the sites you kept, each Read or Write, and a Write site's
   first change, which waits for your Allow. A tab that leaves its sites takes nothing but a way out. The relay still
-  refuses it a sign-in: cookies and site data (refused to every agent), response bodies and paused requests of other
-  sites, pasting from your clipboard, and a trace, which taken from a tab records your other tabs; the cookie and
-  `Authorization` headers are taken out of the network events it hears. A tab's frames and workers get no session of
-  their own yet.
+  refuses it a sign-in: the value of a sign-in cookie, response bodies and paused requests of other sites, pasting from
+  your clipboard, and a trace, which taken from a tab records your other tabs; the cookie and `Authorization` headers
+  are taken out of the network events it hears. A tab's frames and workers get no session of their own yet.
 - **A paired agent's files cross through the relay, each pairing's apart (0.15.0).** Local or remote, it uploads only
   files it sent: the agent names its own files, and `tabrika upload` sends each one to the relay, which writes it on
   this computer in the pairing's own folder, `uploads/<pairing>/` in Tabrika's folder (mode 700, each file new with
@@ -57,6 +58,16 @@ public issue for it.
   for 60 seconds is cut, and every fetch and upload in flight is cut when the pairing ends. An agent with the relay
   token may take its own downloads the same way, and sends no upload (it uploads its own files). Another pairing's
   connection gets neither.
+- **A paired agent's cookies and site data stay on its sites (0.16.0).** It reads the cookies the browser sends to one
+  of its sites: a kept site's and its subdomains', and a domain cookie of a parent the kept site sits under (a
+  `.example.com` cookie is sent to `crm.example.com`), never another site's; a sign-in (`HttpOnly`) cookie's value is
+  withheld, so the agent works signed in through the browser and takes no sign-in away. It changes cookies, local
+  storage and site data only on a Write site whose first change you allowed, or on one of its subdomains, never on a
+  parent domain or another site: a cookie it sets names its domain or address and one it deletes its exact domain, a
+  partitioned cookie is read or changed only in its sites' own partitions, a clear of every cookie deletes only those
+  it may change, a clear by origin leaves cookies out, a storage key partitioned under another site is refused, and it
+  never clears every site's cache. Site permissions, your clipboard and the certificate checks stay closed to it. A
+  pairing made before 0.16.0 keeps its old rules, cookies and site data refused, until it ends.
 - **A remote pairing is end to end.** An agent on another computer reaches the relay through a meeting point
   (broker/), which passes TLS records it cannot read. Tabrika names none of its own: you deploy yours on your own
   Cloudflare account and save its address (`tabrika meeting-point`), and your browsers take remote links on that
@@ -122,7 +133,11 @@ agent's tabs; they are not a sandbox, and these are what they leave:
 - _What a page shows, the agent reads._ On a kept site the agent reads the page, and what page script can read there
   (local storage, a cookie not marked `HttpOnly`), and it can use that outside the browser. Chrome may fill a saved
   password on a kept site's page, and the agent's page can read the field after a click: do not keep passwords of
-  kept sites in Chrome. A service worker or stored data an agent leaves on a Write site stays after the pairing ends.
+  kept sites in Chrome. A service worker, a cookie or stored data an agent leaves on a Write site stays after the
+  pairing ends.
+- _A kept site keeps the sign-ins it shares (0.16.0)._ A kept site gets the cookies of the parent domains it sits
+  under: a `.example.com` cookie is sent to `crm.example.com`, so a pairing that keeps `crm.example.com` reads that
+  cookie (its value too, unless it is `HttpOnly`) and works with that sign-in for the pairing's length.
 - _Other sites still get loads._ A site that is not kept still gets script, style, image, font and media requests from
   the agent's tabs, with no sign-in, but from your network: a site that trusts your network or signs in by it (a client
   certificate, Kerberos, NTLM) still answers. WebRTC, DNS prefetch and preconnect are not held.

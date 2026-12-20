@@ -291,6 +291,14 @@ export class Browser {
     throw new CdpError('Session with given id not found.', SESSION_NOT_FOUND);
   }
 
+  /** The agent's session on the tab it attached to last, if it has one: where a cookie or storage command it sends to
+   * the whole browser runs (agent.ts), as the extension runs commands in tabs alone. */
+  newestSession(client: Client): string | undefined {
+    let newest: string | undefined;
+    for (const session of this.sessions.values()) if (session.client === client) newest = session.id;
+    return newest;
+  }
+
   /** A command the relay sends itself in an agent's session on a tab, at once and recording nothing: a scoped pairing's
    * Fetch turned off as it leaves (agent.ts), before the tab is let go. */
   relayCommand(client: Client, sessionId: string, method: string, params: Params): Promise<unknown> {

@@ -3,6 +3,7 @@
 // with every secret as a hash: the link's code, the claim the asking program reads its token with, and the token.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { VERSION } from '../version/version.ts';
 import { checkAnswer, GrantError, keptGrant, type PairGrant, SITES_REQUIRED, type Site, takeSites } from './grant.ts';
 
 /** How long a link can be answered. */
@@ -60,6 +61,9 @@ export interface Pairing {
   /** Its Write sites whose first change the person allowed in its browser (0.13.0), sorted: the browser keeps the Read
    * rules on the others. The browser's rules hold it; this record is what the agent and the log are told. */
   writeAllowed?: string[];
+  /** The Tabrika version it was made under (0.16.0): it keeps the rules of that version until it ends, a record with
+   * none counting as made before 0.16.0 (cookies.ts `siteDataOpen`). */
+  version?: string;
 }
 
 /** What the relay keeps of a remote pairing: the meeting point, the browser seat's secret now, and K once the agent
@@ -260,6 +264,7 @@ export class Pairings {
       codeHash: hash(code),
       claimHash: hash(claim),
       state: 'waiting',
+      version: VERSION,
       ...(expect === undefined ? {} : { expect: expect.trim() }),
       ...(sites === undefined ? {} : { sites }),
     };
@@ -303,6 +308,7 @@ export class Pairings {
       codeHash: hash(code),
       claimHash: '',
       state: 'waiting',
+      version: VERSION,
       remote,
       ...(sites === undefined ? {} : { sites }),
     };

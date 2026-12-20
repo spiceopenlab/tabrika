@@ -539,8 +539,8 @@ describe('what a scoped pairing runs', () => {
   };
 
   it('runs each method of its list, and each of the verbs, on a kept site, all on the relay allow list too', () => {
-    // a paused request it was shown and a stream it was given (fetch-guard.ts, agent.ts)
-    const shown = { ...grant, fetch: () => undefined, stream: () => true };
+    // a paused request it was shown, a stream it was given, and a cookie command its rules take (cookies.ts, agent.ts)
+    const shown = { ...grant, fetch: () => undefined, stream: () => true, siteData: () => undefined };
     for (const method of SCOPED_METHODS) {
       if (method === 'DOM.setFileInputFiles') continue; // only the files it sent (files.test.ts)
       assert.equal(checkCommand(shown, method, params[method] ?? {}, 'crm.example.com'), undefined, method);
@@ -560,9 +560,10 @@ describe('what a scoped pairing runs', () => {
       }
     }
     assert.match(String(checkCommand(grant, 'Page.reload', {}, 'news.example.org')), /may not open news\.example\.org/);
+    // a pairing made before 0.16.0 has no cookie rules: it is refused every cookie and storage method, as then
     assert.match(
       String(checkCommand(grant, 'Storage.getCookies', {})),
-      /^tabrika: my-agent may not use Storage\.getCookies in a pairing scoped to sites; it is not available in a scoped pairing$/,
+      /^tabrika: Storage\.getCookies is blocked: agents never touch cookies, site data or browser settings in a pairing made before Tabrika 0\.16\.0; /,
     );
   });
 
@@ -704,7 +705,7 @@ describe('what a scoped pairing runs', () => {
     }
   });
 
-  it('opens its sites alone, refuses by name what reads cookies or the clipboard, and passes Fetch.disable', () =>
+  it('opens its sites alone, refuses by name what reads the clipboard or another world, and passes Fetch.disable', () =>
     withRelay({}, async (ctx) => {
       const { token } = await scoped(ctx);
       const mine = await connected(ctx, token);
@@ -775,9 +776,6 @@ describe('what a scoped pairing runs', () => {
       await until(() => mine.events.find(({ method }) => method === 'Page.loadEventFired'), 'the events');
       const commandsBefore = ctx.brave.sent('command').length;
       const byName: [string, Record<string, unknown>, string?][] = [
-        ['Network.getAllCookies', {}],
-        ['Storage.getCookies', {}],
-        ['Network.setCookie', { name: 'a', value: 'b', domain: 'crm.example.com' }],
         ['Network.setRequestInterception', { patterns: [] }],
         ['Network.loadNetworkResource', { url: 'https://crm.example.com/', options: {} }],
         ['Network.setBypassServiceWorker', { bypass: false }],

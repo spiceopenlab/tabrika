@@ -1,12 +1,14 @@
 // The sites of a pairing (0.11.0): what an agent asks for, what the person keeps on the grant page, and what the relay
 // holds a pairing's agent to. One normaliser, `cleanSite`, for the CLI and the relay alike. The browser's own rules
 // (the extension) are the boundary; these checks give the agent a clear refusal before them, and keep what the relay
-// itself runs and passes on (cookies, other extensions' worlds, the clipboard, other tabs' traces) out of a scoped
-// pairing. From 0.14.0 a pairing runs what an agent with the relay token runs, on its sites alone.
+// itself runs and passes on (other sites' cookies and data, other extensions' worlds, the clipboard, other tabs'
+// traces) out of a scoped pairing. From 0.14.0 a pairing runs what an agent with the relay token runs, on its sites
+// alone; from 0.16.0 cookies and site data too (cookies.ts).
 import type { PairGrant, Site } from '../../extension/src/protocol.ts';
+import { beforeSiteData, SITE_DATA_METHODS } from './cookies.ts';
 import { hasMethodOverride } from './fetch-guard.ts';
 import { onlySentFiles } from './files.ts';
-import { ALLOWED_METHODS } from './policy.ts';
+import { ALLOWED_METHODS, CLIPBOARD_CLOSED } from './policy.ts';
 
 export type { PairGrant, Site };
 
@@ -248,8 +250,9 @@ export function grantText(sites: readonly Site[], until: string, offsetMinutes?:
 
 /** The methods a scoped pairing's agent may send (0.14.0): every method the relay runs for an agent with its token
  * (policy.ts), so that a pairing does on its sites what a local agent does, but a trace (`Tracing.*`): one taken from a
- * tab records the browser's other tabs. The cookie, storage and permission methods are refused by name to every agent.
- * A method Chrome adds later is refused until the relay's own list names it. */
+ * tab records the browser's other tabs. The cookie and storage methods hold to cookies.ts's rules (0.16.0); the
+ * permission methods are refused by name to every agent. A method Chrome adds later is refused until the relay's own
+ * list names it. */
 export const SCOPED_METHODS: ReadonlySet<string> = new Set(
   [...ALLOWED_METHODS].filter((method) => !method.startsWith('Tracing.')),
 );
@@ -270,7 +273,8 @@ export const SCOPED_DROPS: ReadonlySet<string> = new Set([
 /** A scoped pairing as its commands are checked: its agent and sites; the address of each request its tabs made, by
  * request id, as the relay heard it; the execution contexts and world names it may name (`Worlds`); why its answer to a
  * paused request is refused in this session (fetch-guard.ts); whether a stream handle is one the relay gave it in
- * this session (`Page.printToPDF`); and its upload folder, where the files it sent are (files.ts). */
+ * this session (`Page.printToPDF`); its upload folder, where the files it sent are (files.ts); and why a cookie or
+ * storage command is refused (cookies.ts), absent for a pairing made before 0.16.0, which is refused them all. */
 export interface ScopedGrant {
   agent: string;
   sites: readonly Site[];
@@ -280,6 +284,7 @@ export interface ScopedGrant {
   worldName?: (name: string) => boolean;
   fetch?: (method: string, params: Record<string, unknown>) => string | undefined;
   stream?: (handle: unknown) => boolean;
+  siteData?: (method: string, params: Record<string, unknown>) => string | undefined;
 }
 
 const listOf = (sites: readonly Site[]): string => sites.map(({ host }) => host).join(', ');
@@ -362,6 +367,9 @@ export function checkCommand(
   if (tabHost !== undefined && tabHost !== '' && !isKept(grant.sites, tabHost) && !OFF_SITE_METHODS.has(method)) {
     return `tabrika: ${agent} may not use ${method} in a tab outside its sites (${tabHost}): its sites are ${listOf(grant.sites)}; navigate the tab to one of them, or close it`;
   }
+  if (SITE_DATA_METHODS.has(method)) {
+    return grant.siteData === undefined ? beforeSiteData(method) : grant.siteData(method, params);
+  }
   switch (method) {
     case 'Page.navigate':
       return openRefusal(grant, params.url);
@@ -389,6 +397,7 @@ export function checkCommand(
         : `tabrika: ${agent} may not use Network.getResponseBody on ${host ?? 'that request'}: its sites are ${listOf(grant.sites)}`;
     }
     case 'Input.dispatchKeyEvent':
+      if (!CLIPBOARD_CLOSED) break;
       if (params.commands !== undefined && !(Array.isArray(params.commands) && params.commands.length === 0))
         return `${notHere('Input.dispatchKeyEvent with commands')}: a paste reads the person's clipboard`;
       if (clipboardKey(params))

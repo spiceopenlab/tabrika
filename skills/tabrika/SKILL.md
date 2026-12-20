@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.15.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.16.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.15.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.16.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -96,8 +96,12 @@ person for the sites you need in one browser profile, by a link.
    your pairing's own folder until it ends, then puts it in the form, where the person's copy takes your path's place
    (at most 100 MB a file, 500 MB and 100 files a pairing); `tabrika download <selector> <path>` brings a download's
    bytes to your path, once (a second fetch of it is refused: keep the file). You upload only files you sent this way.
-   Not yet: cookies or storage, frames' own sessions, and traces (refused). No
-   `file:` page, and no address that names the person's own computer or network, such as `localhost`, `router`,
+   From 0.16.0, `cookies` and `storage` read your sites' cookies and storage (a sign-in cookie's value comes empty,
+   with `valueWithheld`: you stay signed in through the browser), and change them on a Write site once the person
+   allowed its first change there, never another site's or a parent domain's (a cookie you set names its `domain` or
+   `url`, one you delete its exact `domain`). A pairing made before 0.16.0 is refused them until it ends. Not yet:
+   frames' own sessions; traces, site permissions and the clipboard stay refused. No `file:` page, and no address that
+   names the person's own computer or network, such as `localhost`, `router`,
    `nas.local` or `192.168.x.x`: Tabrika refuses the address you name, which is a guard, not a sandbox, so never reach
    their network by other means. Your own tabs only (`TABRIKA_TABS=all` is refused), until the time `tabrika pair`
    printed or until the person ends it; your tabs then close. The browser holds you to the list: a page outside it
@@ -115,7 +119,8 @@ What a refused command says (each ends with what to do):
 | You read                                                                                                                                                      | Do                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tabrika: <agent> may not open <host>: its sites are <list>; ask the person for a new pairing that names it`                                                  | Stay on the list; if the task needs that site, ask the person for a new pairing that names it                                                                   |
-| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                                                                          | That method is not available to a paired agent (cookies, storage, traces, the clipboard): use the page instead, or ask the person to do that step               |
+| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                                                                          | That method is not available to a paired agent (traces, the clipboard, another profile's cookies): use the page instead, or ask the person to do that step      |
+| `tabrika: <agent> may not use <Method> on <host>: the person has not allowed its first change on <site> yet; …`                                               | Make the change in the page first (a save on the site), wait for `Tabrika.firstWriteAllowed {site}`, then redo it; on a Read site or another site, do not retry |
 | `tabrika: <agent> uploads only files it sent: run tabrika upload, which sends them`                                                                           | Upload with `tabrika upload <selector> <file…>`, which sends the file first; never name a path on the person's computer                                         |
 | `tabrika: the person's Tabrika is older than 0.15.0, which takes no file from a paired agent and gives none: …`                                               | Ask the person to update Tabrika on their computer, then try again; until then ask them to upload or download that file                                         |
 | `tabrika: a file sent is at most 100 MB`, `… a pairing sends at most 100 files`, `… hold at most 500 MB in all` or `… keeps 1024 MB free`                     | Send less: a smaller file, or fewer; your files stay until the pairing ends, so a new pairing starts with none                                                  |
@@ -188,16 +193,16 @@ Write files (screenshots, PDFs, recordings, HARs) to your scratch folder, never 
 
 ## What it refuses, whatever you ask
 
-Reading or changing cookies through DevTools, clearing site data, changing site permissions or certificate checks,
-bringing a window or tab to the front, resizing or closing windows, changing where downloads are saved, and closing a
-tab you did not open; paired, also a trace (it records the person's other tabs) and a copy, cut or paste key. Do not try
-another way round: say what you needed.
+Changing site permissions or certificate checks, the value of a sign-in (`HttpOnly`) cookie (it comes empty), bringing
+a window or tab to the front, resizing or closing windows, changing where downloads are saved, and closing a tab you did
+not open; paired, also a trace (it records the person's other tabs), a copy, cut or paste key, another site's cookies or
+storage, a change on a Read site, and clearing every site's cache. Do not try another way round: say what you needed.
 
 ## Rules (their real browser, their real accounts)
 
 - Work in your own tabs. Never navigate, reload or close one of theirs.
-- Never run `cookies`, `storage`, `state save` or anything that exports their sessions or tokens, and never print a
-  token, a password or a session.
+- Run `cookies` and `storage` only when the task needs them; never `state save` or anything that exports their
+  sessions or tokens, and never print a cookie's value, a token, a password or a session.
 - Never type a password, a one-time code, a card, bank or ID number, never sign in for them, never pay, buy or trade,
   and never solve a CAPTCHA: hand those to the person.
 - Reading, searching, clicking through pages and filling a draft need no OK. Sending, posting, submitting, saving,

@@ -12,6 +12,17 @@ import {
   stringParam,
   toCdpError,
 } from './cdp.ts';
+import {
+  COOKIE_CLEARS,
+  COOKIE_LISTS,
+  deletions,
+  heardCookies,
+  SITE_DATA_METHODS,
+  type SiteDataScope,
+  siteDataOpen,
+  siteDataRefusal,
+  storageEventHeard,
+} from './cookies.ts';
 import { FETCH_ANSWERS, FetchGuard } from './fetch-guard.ts';
 import { sentPaths, withSavedPaths } from './files.ts';
 import { checkCommand, covers, redactEvent, SCOPED_DROPS, type ScopedGrant, type Site, Worlds } from './grant.ts';
@@ -48,6 +59,9 @@ export interface PairedConnection {
   /** The saved path of the newest file the pairing sent from this path on its agent's computer (files.ts), which the
    * browser gets in its place. */
   savedFrom?(from: string): string | undefined;
+  /** The Tabrika version the pairing was made under: one made before 0.16.0 is refused cookies and site data until it
+   * ends, as it was allowed (cookies.ts). */
+  readonly version?: string;
 }
 
 export class Agent implements Client {
@@ -71,6 +85,8 @@ export class Agent implements Client {
   private readonly fetching = new Set<string>();
   /** The stream handles the relay gave a scoped pairing (Page.printToPDF), each as `<session> <handle>`. */
   private readonly streams = new Set<string>();
+  /** A scoped pairing made on 0.16.0 or later: what it reads and changes of cookies and site data (cookies.ts). */
+  private readonly siteData: SiteDataScope | undefined;
   private readonly socket: WebSocket;
   /** The browser profile it works in. */
   readonly browser: Browser;
@@ -94,6 +110,11 @@ export class Agent implements Client {
     this.webOnly = webOnly;
     this.paired = paired;
     const sites = paired?.sites;
+    const siteData =
+      sites === undefined || !siteDataOpen(paired?.version)
+        ? undefined
+        : { agent: name, sites, writeAllowed: (site: string) => paired?.writeAllowed?.(site) === true };
+    this.siteData = siteData;
     this.scope =
       sites === undefined
         ? undefined
@@ -102,6 +123,9 @@ export class Agent implements Client {
             sites,
             requestUrl: (requestId) => this.requests.get(requestId),
             ...(paired?.uploads === undefined ? {} : { uploads: paired.uploads }),
+            ...(siteData === undefined
+              ? {}
+              : { siteData: (method: string, params: Params) => siteDataRefusal(siteData, method, params) }),
           };
     this.fetch =
       sites === undefined
@@ -134,10 +158,10 @@ export class Agent implements Client {
   }
 
   /** An event as a scoped pairing's agent hears it (grant.ts): only the Network events listed and the Fetch pauses of
-   * its sites, without sign-in headers or cookie fields, and nothing of a world that is not a page's main world or its
-   * own. It hears a pause only in a session it turned Fetch on in: one that another agent on the tab asked for is that
-   * agent's alone. A pause it is not shown there the relay answers itself (fetch-guard.ts), unless another agent on the
-   * tab turned Fetch on too: that agent answers it. */
+   * its sites, without sign-in headers or cookie fields, no storage event of another site (cookies.ts), and nothing of
+   * a world that is not a page's main world or its own. It hears a pause only in a session it turned Fetch on in: one
+   * that another agent on the tab asked for is that agent's alone. A pause it is not shown there the relay answers
+   * itself (fetch-guard.ts), unless another agent on the tab turned Fetch on too: that agent answers it. */
   private scopedEvent(event: Extract<CdpMessage, { method: string }>): CdpMessage | undefined {
     const session = event.sessionId ?? '';
     if (!this.worlds.event(session, event.method, event.params)) return undefined;
@@ -155,6 +179,9 @@ export class Agent implements Client {
       return undefined;
     }
     const heard = redactEvent(event);
+    // a storage event of a site it does not hold (another site's frame in its tab) never reaches it
+    if (heard !== undefined && !storageEventHeard(this.scope?.sites ?? [], heard.method, heard.params))
+      return undefined;
     if (heard?.method === 'Network.requestWillBeSent') {
       const { requestId, request } = (heard.params ?? {}) as { requestId?: unknown; request?: { url?: unknown } };
       if (typeof requestId === 'string' && typeof request?.url === 'string') {
@@ -227,7 +254,9 @@ export class Agent implements Client {
     if (limited !== undefined) throw new CdpError(limited);
     const judged = verdict(method, sessionId === undefined ? 'browser' : 'tab');
     if (judged === 'blocked') {
-      throw new CdpError(`tabrika: ${method} is blocked: agents never touch cookies, site data or browser settings`);
+      throw new CdpError(
+        `tabrika: ${method} is blocked: agents never turn off the browser's certificate checks or change a site's permissions`,
+      );
     }
     if (judged === 'unknown') {
       throw new CdpError(
@@ -238,20 +267,46 @@ export class Agent implements Client {
     // bring the browser forward, change its windows or change where it saves files is dropped for it too
     // (`SCOPED_DROPS`); the rest of what it drops (closing or crashing the browser) it is refused by name.
     if (judged === 'drop' && (this.scope === undefined || SCOPED_DROPS.has(method))) return {};
-    if (this.scope !== undefined) this.checkScoped(method, params, sessionId);
+    const siteData = SITE_DATA_METHODS.has(method);
+    // A pairing that names no sites (only while sites are not required) has no sites to hold cookies and site data to.
+    if (siteData && this.paired !== undefined && this.scope === undefined) {
+      throw new CdpError(
+        `tabrika: ${method} is blocked: a pairing that names no sites never touches cookies or site data`,
+      );
+    }
+    // The extension runs commands in tabs alone: a cookie or storage command sent to the whole browser runs in the
+    // agent's newest tab, and is checked against that tab.
+    const session = sessionId ?? (siteData ? this.browser.newestSession(this) : undefined);
+    if (this.scope !== undefined) this.checkScoped(method, params, session);
     if (judged === 'drop') return {};
     // Its tabs' frames and workers get no session of their own: the relay could not turn off their service worker
     // before they run, so it never asks the browser to attach them.
     if (this.scope !== undefined && method === 'Target.setAutoAttach') return {};
-    if (sessionId === undefined) return this.browserCommand(method, params);
-    // before it runs: a request the browser pauses at once, ahead of the answer, finds Fetch on for it
-    if (this.scope !== undefined && method === 'Fetch.enable') this.fetching.add(sessionId);
-    const result = await this.browser.command(this, sessionId, method, commandWithoutCookies(method, params));
-    if (method === 'Page.createIsolatedWorld') {
-      this.worlds.madeContext(sessionId, (result as { executionContextId?: unknown } | undefined)?.executionContextId);
+    if (siteData && session === undefined) {
+      throw new CdpError(`tabrika: ${method} runs in a tab: attach to one of your tabs first`);
     }
-    if (this.scope !== undefined) this.ranScoped(method, params, sessionId, result);
-    return result;
+    if (session === undefined) return this.browserCommand(method, params);
+    // before it runs: a request the browser pauses at once, ahead of the answer, finds Fetch on for it
+    if (this.scope !== undefined && method === 'Fetch.enable') this.fetching.add(session);
+    const read = this.siteData === undefined ? undefined : COOKIE_CLEARS.get(method);
+    if (read !== undefined && this.siteData !== undefined) return this.clearCookies(session, read, this.siteData);
+    const result = await this.browser.command(this, session, method, commandWithoutCookies(method, params));
+    if (method === 'Page.createIsolatedWorld') {
+      this.worlds.madeContext(session, (result as { executionContextId?: unknown } | undefined)?.executionContextId);
+    }
+    if (this.scope !== undefined) this.ranScoped(method, params, session, result);
+    // the cookies of its sites alone for a pairing, and no sign-in cookie's value for any agent (cookies.ts)
+    return COOKIE_LISTS.has(method) ? heardCookies(result, this.siteData) : result;
+  }
+
+  /** A pairing's Network.clearBrowserCookies or Storage.clearCookies: the relay reads the browser's cookies with `read`,
+   * then deletes each one the pairing may change, with its partition key (cookies.ts `deletions`), and no other. */
+  private async clearCookies(session: string, read: string, scope: SiteDataScope): Promise<unknown> {
+    const cookies = await this.browser.command(this, session, read, {});
+    for (const cookie of deletions(scope, cookies)) {
+      await this.browser.command(this, session, 'Network.deleteCookies', cookie);
+    }
+    return {};
   }
 
   /** A scoped pairing's `DOM.setFileInputFiles` names its files by their paths on its agent's computer: the browser gets
