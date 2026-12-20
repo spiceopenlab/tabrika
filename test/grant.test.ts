@@ -23,135 +23,50 @@ import {
 import { GUARD_BINDING } from '../src/relay/guard.ts';
 import { type Pairing, Pairings, UNSCOPED } from '../src/relay/pairing.ts';
 import { ALLOWED_METHODS, DROPPED_METHODS, verdict } from '../src/relay/policy.ts';
-import { CLOSE_TABS_MS, NOT_HELD, Relay, type RelayOptions } from '../src/relay/relay.ts';
+import { CLOSE_TABS_MS, NOT_HELD, Relay } from '../src/relay/relay.ts';
 import { randomId, randomSecret, seatHash } from '../src/relay/remote.ts';
 import { SessionState } from '../src/relay/session-state.ts';
 import { VERSION } from '../src/version/version.ts';
 import {
   AgentClient,
   AUTH,
+  answer,
+  ask,
+  bearer,
+  CRM,
+  call,
+  claimState,
+  connected,
   FakeExtension,
   freePort,
+  HOUR,
+  INSTALL,
+  MAIL,
   NO_OS_CHECK,
+  opened,
+  post,
   refusal,
-  startRelay,
+  scoped,
   type TestRelay,
   TOKEN,
+  tabOf,
+  taken,
   until,
+  withRelay,
 } from './helpers.ts';
 import { MemoryMeetingPoint } from './meeting-point.ts';
 
-const HOUR = 3_600_000;
-const CRM: Site = { host: 'crm.example.com', write: true };
 const CRM_READ: Site = { host: 'crm.example.com', write: false };
-const MAIL: Site = { host: 'mail.example.com', write: false };
-const INSTALL = 'A'.repeat(22);
 const BRAVE = 'Brave Browser (someone)';
 const FILE = ['--token-file', '/tmp/never-written.json'];
 const NAME_THE_SITES = 'tabrika: name the sites my-agent needs: --read <site> or --write <site>';
 const NEWS_REFUSED =
   'tabrika: my-agent may not open news.example.org: its sites are crm.example.com, mail.example.com; ask the person for a new pairing that names it';
 
-const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const store = (relay: TestRelay | Relay) =>
   ((relay instanceof Relay ? relay : relay.relay) as unknown as { pairings: Pairings }).pairings;
 
-interface Ctx {
-  relay: TestRelay;
-  brave: FakeExtension;
-  notices: string[];
-}
-
-/** Runs a test with a relay and the person's Brave profile on it, and stops both whatever happens. */
-async function withRelay(options: RelayOptions, test: (ctx: Ctx) => Promise<void>): Promise<void> {
-  const notices: string[] = [];
-  const relay = await startRelay({ notify: (text) => notices.push(text), ...options });
-  const brave = await FakeExtension.connect(
-    relay.config.socketPath,
-    'Brave Browser',
-    VERSION,
-    'someone',
-    undefined,
-    INSTALL,
-  );
-  try {
-    await until(() => relay.relay.browserNames().length === 1 || undefined, 'brave');
-    await test({ relay, brave, notices });
-  } finally {
-    brave.close();
-    await relay.stop();
-  }
-}
-
-type Answer = { status: number; body: Record<string, unknown> };
-async function call(relay: TestRelay, path: string, init: RequestInit = {}): Promise<Answer> {
-  const response = await fetch(`http://127.0.0.1:${relay.config.port}${path}`, init);
-  return { status: response.status, body: (await response.json().catch(() => ({}))) as Record<string, unknown> };
-}
-const post = (relay: TestRelay, path: string, body?: unknown, headers: Record<string, string> = {}) =>
-  call(relay, path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-
-type Link = { id: string; code: string; claim: string; body: Record<string, unknown> };
-async function ask(relay: TestRelay, body: Record<string, unknown>): Promise<Link> {
-  const answer = await post(relay, '/pair', body);
-  assert.equal(answer.status, 201, JSON.stringify(answer.body));
-  const [, id = '', code = ''] = /\/pair\/([^#]+)#(.+)$/.exec(String(answer.body.link)) ?? [];
-  return { id, code, claim: String(answer.body.claim), body: answer.body };
-}
-const claimState = (relay: TestRelay, link: Link) =>
-  call(relay, `/pair/${link.id}/state`, { headers: { authorization: `Claim ${link.claim}` } });
-
-/** The person opens the link: its page asks. */
-async function opened(brave: FakeExtension, link: { id: string; code: string }, tabId = 70) {
-  brave.send({ event: 'pairOpened', tabId, id: link.id, code: link.code });
-  return until(
-    () => brave.sent('pairPrompt').find((prompt) => prompt.link === link.id && prompt.state === 'ask'),
-    'the ask',
-  );
-}
-function answer(brave: FakeExtension, link: { id: string; code: string }, grant?: PairGrant, allow = true): void {
-  brave.send({ event: 'pairAnswer', id: link.id, code: link.code, allow, ...(grant === undefined ? {} : { grant }) });
-}
-/** The asker sees the Allow and takes the token. */
-async function taken(relay: TestRelay, link: Link): Promise<Record<string, unknown>> {
-  const body = await until(async () => {
-    const shown = (await claimState(relay, link)).body;
-    return shown.state === 'allowed' ? shown : undefined;
-  }, 'the Allow');
-  assert.equal(
-    (await post(relay, `/pair/${link.id}/ack`, undefined, { authorization: `Claim ${link.claim}` })).status,
-    200,
-  );
-  return body;
-}
-/** my-agent asks for crm.example.com (Write) and mail.example.com (Read), and the person allows what `kept` says. */
-async function scoped(ctx: Ctx, kept: PairGrant = { sites: [CRM, MAIL], forMs: HOUR }) {
-  const link = await ask(ctx.relay, { agent: 'my-agent', sites: [CRM, MAIL] });
-  await opened(ctx.brave, link);
-  answer(ctx.brave, link, kept);
-  const body = await taken(ctx.relay, link);
-  return { link, token: String(body.token) };
-}
-/** The paired agent, connected once the browser holds its sites. */
-async function connected(ctx: Ctx, token: string): Promise<AgentClient> {
-  return until(
-    () => AgentClient.connect(ctx.relay.url('/devtools/browser/my-agent'), bearer(token)).catch(() => undefined),
-    'the paired agent connecting',
-  );
-}
-/** The agent opens a tab on a kept site and attaches to it. */
-async function tabOf(ctx: Ctx, mine: AgentClient) {
-  const { targetId } = await mine.run('Target.createTarget', { url: 'https://crm.example.com/' });
-  const sessionId = await mine.attach(String(targetId));
-  const tab = [...ctx.brave.tabs.values()].find((each) => each.targetId === targetId);
-  assert.ok(tab !== undefined);
-  return { sessionId, tab };
-}
 const sentWith = (brave: FakeExtension, method: string) =>
   brave.sent('command').filter((request) => request.method === method);
 
@@ -624,12 +539,19 @@ describe('what a scoped pairing runs', () => {
   };
 
   it('runs each method of its list, and each of the verbs, on a kept site, all on the relay allow list too', () => {
+    // a paused request it was shown and a stream it was given (fetch-guard.ts, agent.ts)
+    const shown = { ...grant, fetch: () => undefined, stream: () => true };
     for (const method of SCOPED_METHODS) {
-      assert.equal(checkCommand(grant, method, params[method] ?? {}, 'crm.example.com'), undefined, method);
-      assert.ok(['run', 'drop'].includes(verdict(method)), `${method} is on the relay's own list`);
+      if (method === 'DOM.setFileInputFiles') continue; // its own refusal until uploads (below)
+      assert.equal(checkCommand(shown, method, params[method] ?? {}, 'crm.example.com'), undefined, method);
+      assert.equal(verdict(method), 'run', `${method} is on the relay's own list`);
     }
     for (const [verb, methods] of Object.entries(VERBS)) {
       for (const method of methods) {
+        if (SCOPED_DROPS.has(method)) {
+          assert.equal(verdict(method), 'drop', `${verb}: ${method} is answered {} before its list`);
+          continue;
+        }
         assert.equal(
           checkCommand(grant, method, params[method] ?? {}, 'crm.example.com'),
           undefined,
@@ -680,8 +602,11 @@ describe('what a scoped pairing runs', () => {
         ['Input.dispatchKeyEvent', { type: 'keyDown', commands: ['paste'] }],
         ['Input.dispatchKeyEvent', { type: 'keyDown', key: 'v', code: 'KeyV', modifiers: 2 }],
         ['Network.setBypassServiceWorker', { bypass: false }],
-        ['Network.setExtraHTTPHeaders', { headers: { 'X-Test': '1' } }],
-        ['Fetch.enable', {}],
+        ['Network.setExtraHTTPHeaders', { headers: { 'X-HTTP-Method-Override': 'DELETE' } }],
+        ['Fetch.continueRequest', { requestId: 'never-shown' }],
+        ['IO.read', { handle: 'never-given' }],
+        ['DOM.setFileInputFiles', { files: ['/tmp/report.pdf'], nodeId: 1 }],
+        ['Tracing.start', {}],
       ] as const) {
         const reply = await local.call(method, methodParams, sessionId);
         assert.equal(reply.error, undefined, `${method}: ${reply.error?.message ?? ''}`);
@@ -694,26 +619,11 @@ describe('what a scoped pairing runs', () => {
   it("leaves each method of the relay's own list in its list, dropped, or refused by name", () => {
     // What the relay runs or drops for every agent and a scoped pairing is refused, each for its reason.
     const refused = new Set([
-      'DOM.setFileInputFiles', // a file of the computer into a form
-      'Fetch.enable', // rewrites requests
-      'Fetch.continueRequest',
-      'Fetch.continueWithAuth',
-      'Fetch.failRequest',
-      'Fetch.fulfillRequest',
-      'IO.read', // reads what Fetch and tracing hand over
-      'IO.close',
-      'Network.setExtraHTTPHeaders', // a sign-in header on every request
-      'Tracing.start',
+      'Tracing.start', // a trace taken from a tab records the browser's other tabs
       'Tracing.end',
-      'WebMCP.enable',
-      'WebMCP.disable',
-      'WebMCP.invokeTool',
-      'WebMCP.cancelInvocation',
       'Browser.close',
       'Browser.crash',
       'Browser.crashGpuProcess',
-      'Browser.setDownloadBehavior',
-      'Page.setDownloadBehavior',
     ]);
     for (const method of [...ALLOWED_METHODS, ...DROPPED_METHODS]) {
       const places = [SCOPED_METHODS.has(method), SCOPED_DROPS.has(method), refused.has(method)];
@@ -724,7 +634,9 @@ describe('what a scoped pairing runs', () => {
     for (const method of ['Browser.getWindowForTarget', 'Network.emulateNetworkConditions']) {
       assert.equal(checkCommand(grant, method, {}, 'crm.example.com'), undefined, method);
     }
-    assert.match(String(checkCommand(grant, 'Network.setExtraHTTPHeaders', { headers: {} })), /not available/);
+    for (const method of ALLOWED_METHODS) {
+      if (!method.startsWith('Tracing.')) assert.ok(SCOPED_METHODS.has(method), `${method}: what a local agent runs`);
+    }
   });
 
   it('takes nothing but a way out in a tab outside its sites, and no copy, cut or paste key', () => {
@@ -792,7 +704,7 @@ describe('what a scoped pairing runs', () => {
     }
   });
 
-  it('opens its sites alone, refuses by name what reads cookies, files, downloads or the clipboard, and passes Fetch.disable', () =>
+  it('opens its sites alone, refuses by name what reads cookies or the clipboard, and passes Fetch.disable', () =>
     withRelay({}, async (ctx) => {
       const { token } = await scoped(ctx);
       const mine = await connected(ctx, token);
@@ -866,13 +778,10 @@ describe('what a scoped pairing runs', () => {
         ['Network.getAllCookies', {}],
         ['Storage.getCookies', {}],
         ['Network.setCookie', { name: 'a', value: 'b', domain: 'crm.example.com' }],
-        ['Page.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp' }],
         ['Network.setRequestInterception', { patterns: [] }],
         ['Network.loadNetworkResource', { url: 'https://crm.example.com/', options: {} }],
-        ['Fetch.enable', {}],
         ['Network.setBypassServiceWorker', { bypass: false }],
         ['Page.navigateToHistoryEntry', { entryId: 1 }],
-        ['DOM.setFileInputFiles', { files: ['/etc/hosts'], nodeId: 1 }],
         ['Input.dispatchDragEvent', { type: 'drop', x: 1, y: 1, data: { items: [], dragOperationsMask: 1 } }],
         ['Runtime.getIsolatedWorld', {}],
         ['Input.dispatchKeyEvent', { type: 'keyDown', commands: ['paste'] }],
@@ -886,7 +795,6 @@ describe('what a scoped pairing runs', () => {
         assert.ok(reply.error?.message.includes(method), `${method}: ${reply.error?.message ?? 'ran'}`);
       }
       for (const [method, methodParams] of [
-        ['Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp' }],
         ['Target.attachToTarget', { targetId: tab.targetId, flatten: false }],
         ['Target.createTarget', { url: 'https://crm.example.com/', browserContextId: 'other' }],
         ['Target.createTarget', { url: 'https://crm.example.com/', newWindow: true }],
@@ -928,7 +836,7 @@ describe('what a scoped pairing runs', () => {
 });
 
 describe("a scoped pairing's tabs and events", () => {
-  it('readies each tab: no service worker, no download, at every attach, and never replays a bypass off', () =>
+  it('readies each tab: no service worker, at every attach, and never replays a bypass off', () =>
     withRelay({}, async (ctx) => {
       const { token } = await scoped(ctx);
       const mine = await connected(ctx, token);
@@ -936,16 +844,13 @@ describe("a scoped pairing's tabs and events", () => {
       const readied = () =>
         ctx.brave
           .sent('command')
-          .filter(
-            ({ method, params }) =>
-              (method === 'Network.setBypassServiceWorker' && params?.bypass === true) ||
-              (method === 'Page.setDownloadBehavior' && params?.behavior === 'deny'),
-          ).length;
-      await until(() => readied() >= 2 || undefined, 'readied at attach');
+          .filter(({ method, params }) => method === 'Network.setBypassServiceWorker' && params?.bypass === true)
+          .length;
+      await until(() => readied() >= 1 || undefined, 'readied at attach');
       const atAttach = readied();
       ctx.brave.send({ event: 'reattached', tabId: tab.tabId });
       await mine.run('Runtime.evaluate', { expression: '1' }, sessionId);
-      await until(() => readied() === atAttach + 2 || undefined, 'readied again after a reattach');
+      await until(() => readied() === atAttach + 1 || undefined, 'readied again after a reattach');
       mine.close();
     }).then(async () => {
       const state = new SessionState();
@@ -959,7 +864,7 @@ describe("a scoped pairing's tabs and events", () => {
       assert.deepEqual(replayed, [], 'a bypass turned off is never set again');
     }));
 
-  it('leaves a tab whose service worker the browser does not turn off, and the agent hears why; a download deny it refuses leaves the tab in use', () =>
+  it('leaves a tab whose service worker the browser does not turn off, and the agent hears why', () =>
     withRelay({ ownCommandMs: 1000 }, async (ctx) => {
       const { token } = await scoped(ctx);
       const mine = await connected(ctx, token);
@@ -980,13 +885,10 @@ describe("a scoped pairing's tabs and events", () => {
       const silent = await mine.call('Target.attachToTarget', { targetId, flatten: true });
       assert.equal(silent.error?.message, why('Network.setBypassServiceWorker: no answer in 1 s'));
       await until(() => detaches() === 2 || undefined, 'the tab left again');
-      // The bypass answers and the download deny is refused, as a browser may refuse it to an extension: it attaches,
-      // as the extension's rules block a download's response in the pairing's tabs.
+      // The bypass answers: it attaches.
       ctx.brave.unanswered.delete('Network.setBypassServiceWorker');
-      ctx.brave.answers.set('Page.setDownloadBehavior', 'Not allowed');
       const sessionId = await mine.attach(String(targetId));
       assert.equal(detaches(), 2);
-      ctx.brave.answers.delete('Page.setDownloadBehavior');
       // A reattach the browser does not ready again: the tab is left, its session ends, and a command that waited for
       // it hears why.
       ctx.brave.unanswered.add('Network.setBypassServiceWorker');
@@ -1111,7 +1013,7 @@ describe("a scoped pairing's tabs and events", () => {
       });
       event('Network.dataReceived', { requestId: 'R1', dataLength: 10, encodedDataLength: 10 });
       event('Network.requestServedFromCache', { requestId: 'R1' });
-      event('Fetch.requestPaused', { requestId: 'P1', request: { url: 'https://crm.example.com/' } });
+      event('Fetch.requestPaused', { requestId: 'P1', request: { url: 'https://cdn.other.example/x.js' } });
       event('Page.loadEventFired', {});
       await until(() => mine.events.find(({ method }) => method === 'Page.loadEventFired'), 'the last event');
       const heard = (method: string) =>
@@ -1165,9 +1067,328 @@ describe("a scoped pairing's tabs and events", () => {
     assert.equal(worlds.event('S1', 'Runtime.consoleAPICalled', { executionContextId: 2, args: [] }), false);
     assert.equal(worlds.event('S1', 'Runtime.executionContextsCleared', {}), true);
     assert.equal(worlds.allows('S1', 1), false);
-    assert.equal(redactEvent({ method: 'Fetch.requestPaused', params: {} }), undefined);
+    assert.deepEqual(
+      redactEvent({
+        method: 'Fetch.requestPaused',
+        params: { requestId: 'P1', request: { url: 'https://crm.example.com/', headers: { Cookie: 'sid=1', A: 'b' } } },
+      })?.params,
+      { requestId: 'P1', request: { url: 'https://crm.example.com/', headers: { A: 'b' } } },
+      'a pause it is shown, without its sign-in headers',
+    );
+    assert.equal(redactEvent({ method: 'Fetch.somethingElse', params: {} }), undefined);
     assert.equal(sitesText([MAIL, CRM]), 'w:crm.example.com,r:mail.example.com');
   });
+});
+
+describe('what a pairing runs on its sites, as a local agent does (0.14.0)', () => {
+  const UPLOAD =
+    'tabrika: my-agent uploads only files it sent: run tabrika upload, which sends them (Tabrika 0.15.0 or later)';
+
+  it('is no longer held to the web only: an upload gets the upload refusal, a file: page and a local address stay refused (AT1)', () =>
+    withRelay({}, async (ctx) => {
+      const { token } = await scoped(ctx);
+      const mine = await connected(ctx, token);
+      const { sessionId } = await tabOf(ctx, mine);
+      const upload = await mine.call('DOM.setFileInputFiles', { files: ['/etc/hosts'], nodeId: 1 }, sessionId);
+      assert.equal(upload.error?.message, UPLOAD);
+      assert.doesNotMatch(UPLOAD, /web only/);
+      const navigate = async (url: string) => (await mine.call('Page.navigate', { url }, sessionId)).error?.message;
+      assert.equal(
+        await navigate('file:///etc/hosts'),
+        'tabrika: my-agent may not open file:: its sites are crm.example.com, mail.example.com; ask the person for a new pairing that names it',
+      );
+      assert.equal(
+        await navigate('http://192.168.1.10/'),
+        'tabrika: my-agent may not open local or private network addresses',
+      );
+      assert.deepEqual(sentWith(ctx.brave, 'DOM.setFileInputFiles'), [], 'no upload reached the browser');
+      // The MCP server's agents still work with the web only.
+      const web = await AgentClient.connect(ctx.relay.url('/devtools/browser/web-agent?web=only'));
+      const { targetId } = await web.run('Target.createTarget', { url: 'https://news.example.org/' });
+      const webSession = await web.attach(String(targetId));
+      const refused = await web.call('DOM.setFileInputFiles', { files: ['/etc/hosts'], nodeId: 1 }, webSession);
+      assert.equal(
+        refused.error?.message,
+        'tabrika: DOM.setFileInputFiles is not for this agent: it works with the web only',
+      );
+      web.close();
+      mine.close();
+    }));
+
+  it('hears a pause of its sites alone, the relay lets the others go on in their session, and its answers run on what it was shown (AT2)', () =>
+    withRelay({}, async (ctx) => {
+      const { link, token } = await scoped(ctx);
+      const mine = await connected(ctx, token);
+      const { sessionId, tab } = await tabOf(ctx, mine);
+      await mine.run('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
+      const event = (method: string, params: Record<string, unknown>) =>
+        ctx.brave.event({ tabId: tab.tabId, method, params });
+      const request = (url: string) => ({ url, method: 'GET', headers: { Accept: '*/*' } });
+      event('Fetch.requestPaused', { requestId: 'P1', request: request('https://crm.example.com/api') });
+      event('Fetch.requestPaused', { requestId: 'P2', request: request('https://cdn.other.example/x.js') });
+      event('Fetch.requestPaused', {
+        requestId: 'P3',
+        request: request('https://cdn.other.example/y'),
+        responseStatusCode: 200,
+      });
+      event('Page.loadEventFired', {});
+      await until(() => mine.events.find(({ method }) => method === 'Page.loadEventFired'), 'the events');
+      await until(() => sentWith(ctx.brave, 'Fetch.continueResponse').length === 1 || undefined, 'the relay answers');
+      assert.deepEqual(
+        mine.events.filter(({ method }) => method === 'Fetch.requestPaused').map(({ params }) => params.requestId),
+        ['P1'],
+      );
+      const continued = sentWith(ctx.brave, 'Fetch.continueRequest');
+      assert.deepEqual(
+        continued.map(({ params }) => params),
+        [{ requestId: 'P2' }],
+      );
+      assert.deepEqual(
+        sentWith(ctx.brave, 'Fetch.continueResponse').map(({ params }) => params),
+        [{ requestId: 'P3' }],
+      );
+      for (const sent of [...continued, ...sentWith(ctx.brave, 'Fetch.continueResponse')]) {
+        assert.equal(sent.tabId, tab.tabId, 'in the session it paused in');
+        assert.equal(sent.sessionId, undefined);
+      }
+      const fulfil = { responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }], body: '' };
+      const other = await mine.call('Fetch.fulfillRequest', { requestId: 'P2', ...fulfil }, sessionId);
+      assert.match(String(other.error?.message), /only on a request Tabrika showed it in this tab/);
+      assert.equal(
+        (await mine.call('Fetch.fulfillRequest', { requestId: 'P1', ...fulfil }, sessionId)).error,
+        undefined,
+      );
+      assert.deepEqual(
+        sentWith(ctx.brave, 'Fetch.fulfillRequest').map(({ params }) => params?.requestId),
+        ['P1'],
+      );
+      // crm.example.com is Write: a POST only once the person allowed its first change there
+      event('Fetch.requestPaused', { requestId: 'P4', request: request('https://crm.example.com/save') });
+      await until(() => mine.events.find(({ params }) => params.requestId === 'P4'), 'the pause');
+      const post = { requestId: 'P4', method: 'POST', postData: 'eA==' };
+      assert.match(
+        String((await mine.call('Fetch.continueRequest', post, sessionId)).error?.message),
+        /the person has not allowed its first change on crm\.example\.com yet/,
+      );
+      ctx.brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'crm.example.com', allow: true });
+      await until(() => mine.events.find(({ method }) => method === 'Tabrika.firstWriteAllowed'), 'the Allow');
+      assert.equal((await mine.call('Fetch.continueRequest', post, sessionId)).error, undefined);
+      mine.close();
+    }));
+
+  it('lets the browser answer a sign-in ask off its sites, unheard, and turns Fetch off as it leaves or its pairing ends (AT4)', () =>
+    withRelay({}, async (ctx) => {
+      const { link, token } = await scoped(ctx);
+      const first = await connected(ctx, token);
+      const { sessionId, tab } = await tabOf(ctx, first);
+      await first.run('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests: true }, sessionId);
+      ctx.brave.event({
+        tabId: tab.tabId,
+        method: 'Fetch.authRequired',
+        params: {
+          requestId: 'A1',
+          request: { url: 'https://cdn.other.example/', method: 'GET', headers: {} },
+          authChallenge: { source: 'Server', origin: 'https://cdn.other.example', scheme: 'basic', realm: 'x' },
+        },
+      });
+      const answered = await until(() => sentWith(ctx.brave, 'Fetch.continueWithAuth')[0], 'the browser answers');
+      assert.deepEqual(answered.params, { requestId: 'A1', authChallengeResponse: { response: 'Default' } });
+      assert.equal(answered.tabId, tab.tabId);
+      ctx.brave.event({ tabId: tab.tabId, method: 'Page.loadEventFired', params: {} });
+      await until(() => first.events.find(({ method }) => method === 'Page.loadEventFired'), 'the last event');
+      assert.deepEqual(
+        first.events.filter(({ method }) => method.startsWith('Fetch.')),
+        [],
+        'the agent heard nothing',
+      );
+      // It leaves: Fetch goes off in its tab before the tab is let go.
+      first.close();
+      await until(() => sentWith(ctx.brave, 'Fetch.disable').length === 1 || undefined, 'Fetch off as it left');
+      const off = ctx.brave.requests.findIndex((each) => each.op === 'command' && each.method === 'Fetch.disable');
+      const detached = ctx.brave.requests.findIndex((each) => each.op === 'detach' && each.tabId === tab.tabId);
+      assert.ok(detached === -1 || off < detached, 'before the tab is detached');
+      // Its pairing ends: the same.
+      const second = await connected(ctx, token);
+      const again = await second.attach(tab.targetId);
+      await second.run('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, again);
+      ctx.brave.send({ event: 'pairEnd', id: link.id });
+      await until(
+        () => sentWith(ctx.brave, 'Fetch.disable').length === 2 || undefined,
+        'Fetch off as its pairing ended',
+      );
+    }));
+
+  it('turns Fetch off as it leaves a tab it held twice, while another agent stays on the tab (AT4)', () =>
+    withRelay({}, async (ctx) => {
+      const { token } = await scoped(ctx);
+      const mine = await connected(ctx, token);
+      const { sessionId, tab } = await tabOf(ctx, mine);
+      const twice = await mine.attach(tab.targetId);
+      await mine.run('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
+      await mine.run('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, twice);
+      // Another agent holds the tab without Fetch.
+      const local = await AgentClient.connect(ctx.relay.url('/devtools/browser/local-agent?tabs=all'));
+      await local.attach(tab.targetId);
+      mine.close();
+      await until(() => sentWith(ctx.brave, 'Fetch.disable').length > 0 || undefined, 'Fetch off as it left');
+      local.close();
+    }));
+
+  it("hears no pause of another agent's Fetch on its tab, answers none, and leaves that Fetch on as it goes (AT4)", () =>
+    withRelay({}, async (ctx) => {
+      const { token } = await scoped(ctx);
+      const mine = await connected(ctx, token);
+      const { sessionId, tab } = await tabOf(ctx, mine);
+      const local = await AgentClient.connect(ctx.relay.url('/devtools/browser/local-agent?tabs=all'));
+      const localSession = await local.attach(tab.targetId);
+      await local.run('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests: true }, localSession);
+      const event = (method: string, params: Record<string, unknown>) =>
+        ctx.brave.event({ tabId: tab.tabId, method, params });
+      const request = (url: string) => ({ url, method: 'GET', headers: {} });
+      const settled = async (marker: number) => {
+        event('Page.loadEventFired', { timestamp: marker });
+        for (const agent of [mine, local]) {
+          await until(() => agent.events.find(({ params }) => params.timestamp === marker), 'the last event');
+        }
+      };
+      const answers = () =>
+        ['Fetch.continueRequest', 'Fetch.continueResponse', 'Fetch.continueWithAuth', 'Fetch.failRequest'].flatMap(
+          (method) => sentWith(ctx.brave, method),
+        );
+      event('Fetch.requestPaused', { requestId: 'L1', request: request('https://crm.example.com/api') });
+      event('Fetch.requestPaused', { requestId: 'L2', request: request('https://cdn.other.example/x.js') });
+      event('Fetch.requestPaused', {
+        requestId: 'L3',
+        request: request('https://cdn.other.example/y'),
+        responseStatusCode: 200,
+      });
+      event('Fetch.authRequired', {
+        requestId: 'L4',
+        request: request('https://cdn.other.example/'),
+        authChallenge: { source: 'Server', origin: 'https://cdn.other.example', scheme: 'basic', realm: 'x' },
+      });
+      await settled(1);
+      assert.deepEqual(
+        mine.events.filter(({ method }) => method.startsWith('Fetch.')),
+        [],
+        'the pairing heard none of them',
+      );
+      assert.deepEqual(
+        local.events.filter(({ method }) => method.startsWith('Fetch.')).map(({ params }) => params.requestId),
+        ['L1', 'L2', 'L3', 'L4'],
+      );
+      assert.deepEqual(answers(), [], 'the relay answered none of them');
+      const fulfil = { responseCode: 200, responseHeaders: [], body: '' };
+      assert.match(
+        String((await mine.call('Fetch.fulfillRequest', { requestId: 'L1', ...fulfil }, sessionId)).error?.message),
+        /only on a request Tabrika showed it in this tab/,
+      );
+      // It turns Fetch on too: it hears a pause of its sites, and leaves the others to the other agent.
+      await mine.run('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
+      event('Fetch.requestPaused', { requestId: 'L5', request: request('https://crm.example.com/api') });
+      event('Fetch.requestPaused', { requestId: 'L6', request: request('https://cdn.other.example/z.js') });
+      await settled(2);
+      assert.deepEqual(
+        mine.events.filter(({ method }) => method === 'Fetch.requestPaused').map(({ params }) => params.requestId),
+        ['L5'],
+      );
+      assert.deepEqual(answers(), [], 'the other agent answers its own');
+      // It leaves: the other agent's Fetch stays on.
+      mine.close();
+      await until(() => ctx.relay.relay.status().agents === 1 || undefined, 'the pairing left');
+      assert.deepEqual(sentWith(ctx.brave, 'Fetch.disable'), []);
+      local.close();
+    }));
+
+  it('sets extra headers, runs WebMCP on its sites alone, and is refused a trace and a paste (AT5)', () =>
+    withRelay({}, async (ctx) => {
+      const { token } = await scoped(ctx);
+      const mine = await connected(ctx, token);
+      const { sessionId, tab } = await tabOf(ctx, mine);
+      assert.equal(
+        (await mine.call('Network.setExtraHTTPHeaders', { headers: { 'X-Test': '1' } }, sessionId)).error,
+        undefined,
+      );
+      assert.deepEqual(
+        sentWith(ctx.brave, 'Network.setExtraHTTPHeaders').map(({ params }) => params?.headers),
+        [{ 'X-Test': '1' }],
+      );
+      const override = await mine.call(
+        'Network.setExtraHTTPHeaders',
+        { headers: { 'X-HTTP-Method-Override': 'DELETE' } },
+        sessionId,
+      );
+      assert.equal(
+        override.error?.message,
+        'tabrika: my-agent may not use Network.setExtraHTTPHeaders with a method-override header in a pairing scoped to sites: it would change what a request does',
+      );
+      assert.equal((await mine.call('WebMCP.enable', {}, sessionId)).error, undefined);
+      assert.equal(
+        (await mine.call('Tracing.start', {}, sessionId)).error?.message,
+        "tabrika: my-agent may not use Tracing.start in a pairing scoped to sites: a trace taken from a tab records the browser's other tabs",
+      );
+      const paste = await mine.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'v', modifiers: 4 }, sessionId);
+      assert.match(String(paste.error?.message), /with a copy, cut or paste key/);
+      ctx.brave.send({ event: 'tabUpdated', target: { ...tab, url: 'https://news.example.org/landing' } });
+      await until(
+        async () =>
+          (await mine.call('WebMCP.enable', {}, sessionId)).error?.message.includes(
+            'in a tab outside its sites (news.example.org)',
+          ) || undefined,
+        'WebMCP refused outside its sites',
+      );
+      assert.equal(sentWith(ctx.brave, 'WebMCP.enable').length, 1, 'only on its site');
+      assert.deepEqual(sentWith(ctx.brave, 'Tracing.start'), []);
+      mine.close();
+    }));
+
+  it('reads a PDF stream it was given, and no other (AT6)', () =>
+    withRelay({}, async (ctx) => {
+      const { token } = await scoped(ctx);
+      const mine = await connected(ctx, token);
+      const { sessionId, tab } = await tabOf(ctx, mine);
+      ctx.brave.answers.set('Page.printToPDF', { data: '', stream: 's1' });
+      assert.deepEqual(await mine.run('Page.printToPDF', { transferMode: 'ReturnAsStream' }, sessionId), {
+        data: '',
+        stream: 's1',
+      });
+      // another agent on the same tab is given s2
+      const local = await AgentClient.connect(ctx.relay.url('/devtools/browser/local-agent?tabs=all'));
+      const localSession = await local.attach(tab.targetId);
+      ctx.brave.answers.set('Page.printToPDF', { data: '', stream: 's2' });
+      await local.run('Page.printToPDF', { transferMode: 'ReturnAsStream' }, localSession);
+      assert.equal((await mine.call('IO.read', { handle: 's1', size: 1024 }, sessionId)).error, undefined);
+      const refused = await mine.call('IO.read', { handle: 's2' }, sessionId);
+      assert.equal(
+        refused.error?.message,
+        'tabrika: my-agent may use IO.read only on a stream Tabrika gave it in this tab (Page.printToPDF with transferMode ReturnAsStream)',
+      );
+      assert.equal((await mine.call('IO.close', { handle: 's1' }, sessionId)).error, undefined);
+      assert.match(
+        String((await mine.call('IO.read', { handle: 's1' }, sessionId)).error?.message),
+        /only on a stream/,
+      );
+      assert.deepEqual(
+        sentWith(ctx.brave, 'IO.read').map(({ params }) => params?.handle),
+        ['s1'],
+      );
+      local.close();
+      mine.close();
+    }));
+
+  it('readies its tab without a download ban, and answers its own download settings {} unrun (AT7)', () =>
+    withRelay({}, async (ctx) => {
+      const { token } = await scoped(ctx);
+      const mine = await connected(ctx, token);
+      const { sessionId } = await tabOf(ctx, mine);
+      await until(() => sentWith(ctx.brave, 'Network.setBypassServiceWorker')[0], 'the tab readied');
+      const behavior = { behavior: 'allow', downloadPath: '/tmp' };
+      assert.deepEqual(await mine.run('Page.setDownloadBehavior', behavior, sessionId), {});
+      assert.deepEqual(await mine.run('Browser.setDownloadBehavior', behavior), {});
+      assert.deepEqual(sentWith(ctx.brave, 'Page.setDownloadBehavior'), [], 'neither readying nor the agent sent one');
+      assert.deepEqual(sentWith(ctx.brave, 'Browser.setDownloadBehavior'), []);
+      mine.close();
+    }));
 });
 
 describe('the browser holds the sites', () => {

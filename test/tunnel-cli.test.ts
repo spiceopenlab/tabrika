@@ -494,6 +494,42 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     relay.stop();
   });
 
+  it('leaves the check file beside a token file still there: a live run may hold both, and this run is refused', async () => {
+    const tokenFile = newPath();
+    writeFileSync(tokenFile, '{}\n', { mode: 0o600 });
+    writeFileSync(checkFileOf(tokenFile), '123 456\n', { mode: 0o600 });
+    const errors: string[] = [];
+    const status = await pairRemote(
+      { agent: 'my-agent', tokenFile, forMs: HOUR, remote: 'tabrika.example.com' },
+      {
+        meetingPoint: new MemoryMeetingPoint(),
+        home: agentHome(),
+        sleep: async () => {},
+        now: Date.now,
+        out: () => {},
+        err: (line) => errors.push(line),
+        signals: () => () => {},
+      },
+    );
+    assert.equal(status, 2);
+    assert.match(errors.join('\n'), /already exists/);
+    assert.equal(readFileSync(checkFileOf(tokenFile), 'utf8'), '123 456\n');
+  });
+
+  it('removes the check file it wrote when it gets a signal, even once its token file is gone', async () => {
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const tokenFile = newPath();
+    const pairing = await startPairing(meetingPoint, relay, tokenFile);
+    await until(() => pairing.lines.some((line) => line.startsWith('The number is')), 'the number');
+    rmSync(tokenFile); // removed by hand while the person types the code
+    pairing.signal('SIGTERM');
+    assert.equal(await pairing.run, 143);
+    assert.equal(existsSync(checkFileOf(tokenFile)), false, 'its own check file is gone');
+    pairing.end.stop();
+    relay.stop();
+  });
+
   it('says the person refused when the room ends before Allow, at once', async () => {
     const meetingPoint = new MemoryMeetingPoint();
     const relay = fakeRelay();

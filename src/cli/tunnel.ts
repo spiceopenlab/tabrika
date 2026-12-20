@@ -6,7 +6,7 @@
 // of its own: every request goes to the person's relay on a new connection with the pairing's key K, signed by the
 // agent key the token file names, the local token left behind. It needs nothing else from ~/.tabrika or HOME.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { linkSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import {
   createServer,
   request as httpRequest,
@@ -208,19 +208,40 @@ interface Making {
   /** The room exists at the meeting point. */
   made: boolean;
   stopped: boolean;
+  /** The `.check` file this run wrote, if any (`fileOf`): the only one it removes. */
+  check?: WrittenFile;
+}
+
+/** A file as a run wrote it, told from one another run wrote at the same path since. */
+interface WrittenFile {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly mtimeNs: bigint;
+}
+
+/** The file at `path` as it is now, or undefined when there is none. */
+function fileOf(path: string): WrittenFile | undefined {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return stat === undefined ? undefined : { dev: stat.dev, ino: stat.ino, mtimeNs: stat.mtimeNs };
 }
 
 /** `tabrika pair <agent> --remote`: the exit status, 0 once the person allowed the pairing (with a relay older than
  * 0.12.0, confirmed the number) and the token file holds the pairing's key. Asked to stop (SIGTERM, SIGINT, SIGHUP), it
  * ends its room, so the link no longer works, removes the token file and exits 128 plus the signal's number. While the
  * person types the code (or, with an older relay, compares the number), `<token file>.check` holds it; it is removed at
- * every exit. With --require-keys, a relay that picks no key proof ends the link at its first connection: exit 3. */
+ * every exit. The token file goes only while it still names this run's pairing, and the `.check` only while it is the
+ * file this run wrote: never a file a new run with the same --token-file wrote since, even once this run's token file
+ * is gone. With --require-keys, a relay that picks no key proof ends the link at its first connection: exit 3. */
 export async function pairRemote(options: PairOptions, io: RemotePairIo): Promise<number> {
   const { tokenFile: path } = options;
   const forMs = options.forMs ?? (options.sites === undefined ? DEFAULT_FOR_MS : ASK_FOR_MS);
   if (!validLength(forMs)) return failed(io, 2, 'tabrika: a pairing lasts from 1 minute to 7 days');
   const problem = tokenFileProblem(path);
   if (problem !== undefined) return failed(io, 2, problem);
+  // A number a run before left (one killed outright, with no time to remove it) is never read as this run's. Only one
+  // with no token file beside it: a live run writes its `.check` after its token file and removes it first, so one
+  // beside a token file may be a live run's, and that run's token file refuses this one anyway.
+  if (fileOf(path) === undefined) rmSync(checkFileOf(path), { force: true });
   // A key file or signer the agent named is checked before anything is asked: one that cannot be used fails here, not
   // after the person opened the link. The default key is made, or read, on first use: when the relay asks the proof.
   const home = io.home ?? homeOf();
@@ -240,19 +261,15 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
     made ??= named ?? loadKey(home);
     return made;
   };
-  // A number a run before left (one killed outright, with no time to remove it) is never read as this run's.
-  rmSync(checkFileOf(path), { force: true });
   for (const note of options.notes ?? []) io.out(note);
   const making: Making = { id: randomId(), seat: randomSecret(), made: false, stopped: false };
   let interrupt: (status: number) => void = () => {};
   const interrupted = new Promise<number>((resolve) => {
     interrupt = resolve;
   });
-  /** Nothing of a stopped run is left: its files hold nothing that works. */
-  const removeFiles = (): void => {
-    rmSync(path, { force: true });
-    rmSync(checkFileOf(path), { force: true });
-  };
+  /** Nothing of a stopped run is left: its files hold nothing that works. Only its own: a new `tabrika pair` with the
+   * same --token-file may have written its own since. */
+  const removeFiles = (): void => removeOwnFiles(path, making);
   const stop = (signal: NodeJS.Signals): void => {
     if (making.stopped) return;
     making.stopped = true;
@@ -297,8 +314,37 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
     return await Promise.race([flow, interrupted]);
   } finally {
     unlisten();
-    rmSync(checkFileOf(path), { force: true });
+    removeOwnCheck(path, making);
   }
+}
+
+/** Whether the token file at `path` names this pairing: a run's file, not one a new run with the same path wrote. */
+function holdsPairing(path: string, pairing: string): boolean {
+  try {
+    const file = JSON.parse(readFileSync(path, 'utf8')) as { pairing?: unknown } | null;
+    return file?.pairing === pairing;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes the `.check` a run wrote, while it is still that file: one a new run wrote at the same path stays. */
+function removeOwnCheck(path: string, making: Making): void {
+  const check = checkFileOf(path);
+  const now = fileOf(check);
+  const written = making.check;
+  if (now === undefined || written === undefined) return;
+  if (now.dev === written.dev && now.ino === written.ino && now.mtimeNs === written.mtimeNs) {
+    rmSync(check, { force: true });
+  }
+}
+
+/** Removes a run's `.check` (`removeOwnCheck`), then its token file while it still names the run's pairing. A new run
+ * writes its token file only where none is (`tokenFileProblem`, and the file is made exclusively), so the file read
+ * as this run's is still this run's when it is removed. */
+function removeOwnFiles(path: string, making: Making): void {
+  removeOwnCheck(path, making);
+  if (holdsPairing(path, making.id)) rmSync(path, { force: true });
 }
 
 /** A promise, or a rejection after `ms`. */
@@ -314,10 +360,12 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-/** Writes the code (or number) for the agent to read while the person types it: the file of a run before is replaced. */
-function writeCheckFile(path: string, number: string): void {
+/** Writes the code (or number) for the agent to read while the person types it, and returns the file as written: the
+ * file of a run before is replaced. */
+function writeCheckFile(path: string, number: string): WrittenFile | undefined {
   rmSync(path, { force: true });
   writeSecretFile(path, `${number}\n`);
+  return fileOf(path);
 }
 
 /** The steps of `tabrika pair --remote`, from the token file to the person's answer. */
@@ -340,9 +388,9 @@ async function makeRemotePairing(
   } catch (error) {
     return failed(io, 2, `tabrika: cannot write ${path}: ${(error as Error).message}; no pairing was made`);
   }
-  /** Fails with the file removed: it holds nothing that works. */
+  /** Fails with its files removed, while they are this run's: they hold nothing that works. */
   const drop = (status: number, message: string): number => {
-    rmSync(path, { force: true });
+    removeOwnFiles(path, making);
     return failed(io, status, message);
   };
   /** Ends the room at the meeting point, then fails. */
@@ -423,7 +471,8 @@ async function makeRemotePairing(
   if (making.stopped) throw new Stopped();
   if (shown !== undefined) {
     try {
-      writeCheckFile(checkFileOf(path), shown);
+      const written = writeCheckFile(checkFileOf(path), shown);
+      if (written !== undefined) making.check = written;
     } catch (error) {
       return abandon(2, `tabrika: cannot write ${checkFileOf(path)}: ${(error as Error).message}; no pairing was made`);
     }

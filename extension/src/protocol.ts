@@ -33,7 +33,8 @@ export interface Operations {
   attach: { request: { tabId: number }; result: Target };
   detach: { request: { tabId: number }; result: null };
   command: { request: Command; result: unknown };
-  /** The file a finished download of `url` that started after `startedAfter` (ms since the epoch) was saved to. */
+  /** The file a finished download of `url` that started after `startedAfter` (ms since the epoch) was saved to, when
+   * exactly one not given before matches (downloads.ts); null otherwise. */
   findDownload: { request: { url: string; startedAfter: number }; result: SavedFile | null };
   /** Reloads the extension from its folder, which holds `version` (`<version>+<build>` from 0.3.0) built as `build`:
    * true when it reloads, false while a tab is debugged or once it reloaded for that version already, and `'stale'` when

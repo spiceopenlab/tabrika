@@ -29,6 +29,8 @@ export interface Download {
   /** Chrome's guid of the download. */
   readonly id: string;
   readonly agent: string;
+  /** The pairing whose tab started it, when its agent was paired then (0.14.0): only that pairing hears of it. */
+  readonly pairing?: string;
   readonly url: string;
   readonly suggestedFilename: string;
   /** `failed`: the browser said it finished but lists no file for it. */
@@ -45,7 +47,7 @@ export interface Client {
   /** How fast it loads the pages of one site (pace.ts). */
   readonly pace: Pace;
   /** Its pairing names its sites: it gets no session of a tab's frames or workers, nor their events (the relay has
-   * not turned off their service worker and downloads). */
+   * not turned off their service worker). */
   readonly scoped?: boolean;
   send(message: CdpMessage): void;
   close(reason: string): void;
@@ -96,6 +98,9 @@ export class Browser {
    * prints it (src/cli/main.ts). */
   private readonly notices = new Map<string, Map<number, { address: string; text: string }>>();
   private readonly sessions = new Map<string, Session>();
+  /** The agents' sessions that turned Fetch on, from the moment each asked: the browser pauses the requests of its tab
+   * for each session on the tab, and only these may answer them. */
+  private readonly fetching = new Set<string>();
   /** The tab of each child session. */
   private readonly childTabs = new Map<string, number>();
   /** When each agent's pages last opened tabs through the new-tab guard. */
@@ -137,9 +142,12 @@ export class Browser {
   /** Where the relay hears of pairing links and answers in this browser, and of the pairings its rules hold (relay.ts). */
   onPairing: (event: PairingEvent) => void = () => {};
 
-  /** Whether this agent's pairing names its sites (relay.ts): its tabs then bypass the site's service worker and
-   * download nothing, set again at every attach. */
+  /** Whether this agent's pairing names its sites (relay.ts): its tabs then bypass the site's service worker, set again
+   * at every attach. */
   scopedAgent: (agent: string) => boolean = () => false;
+
+  /** The live pairing of this agent name, if it has one (relay.ts): a download its tab starts is that pairing's. */
+  pairingOf: (agent: string) => string | undefined = () => undefined;
 
   /** Where the relay hears that the person forgot a local agent name in this browser (relay.ts). */
   onForgetLocal: (agent: string) => void = () => {};
@@ -181,9 +189,14 @@ export class Browser {
     return target;
   }
 
-  /** The downloads that started in the agent's own tabs, oldest first. */
-  downloadsOf(agent: string): Download[] {
-    return [...this.downloads.values()].map(({ download }) => download).filter((download) => download.agent === agent);
+  /** The downloads that started in the agent's own tabs, oldest first. Asked by a pairing (0.14.0): only those its
+   * own tabs started, never another pairing's under the same name, and without where the browser saved them. */
+  downloadsOf(agent: string, pairing?: string): Download[] {
+    const mine = [...this.downloads.values()]
+      .map(({ download }) => download)
+      .filter((download) => download.agent === agent);
+    if (pairing === undefined) return mine;
+    return mine.filter((download) => download.pairing === pairing).map(({ path: _path, ...download }) => download);
   }
 
   /** The agent's own tabs, whether it is connected or not. */
@@ -269,6 +282,25 @@ export class Browser {
     throw new CdpError('Session with given id not found.', SESSION_NOT_FOUND);
   }
 
+  /** A command the relay sends itself in an agent's session on a tab, at once and recording nothing: a scoped pairing's
+   * Fetch turned off as it leaves (agent.ts), before the tab is let go. */
+  relayCommand(client: Client, sessionId: string, method: string, params: Params): Promise<unknown> {
+    const session = this.sessions.get(sessionId);
+    if (session?.client !== client) return Promise.reject(new CdpError('No session with given id', SESSION_NOT_FOUND));
+    if (method === 'Fetch.disable') this.fetching.delete(sessionId);
+    return this.link.request('command', { tabId: session.tabId, method, params }, this.ownCommandMs);
+  }
+
+  /** Whether another session on the tab of an agent's session turned Fetch on: of another agent alone (`othersOnly`),
+   * or any. The tab's paused requests are then that session's too, to answer, and its Fetch is not to be turned off. */
+  fetchingBeside(client: Client, sessionId: string, othersOnly: boolean): boolean {
+    const session = this.sessions.get(sessionId);
+    if (session?.client !== client) return false;
+    return [...(this.attachments.get(session.tabId)?.sessions ?? [])].some(
+      (other) => other.id !== sessionId && (!othersOnly || other.client !== client) && this.fetching.has(other.id),
+    );
+  }
+
   /** A command in an agent's session on a tab, recorded if it sets state. */
   private async sessionCommand(session: Session, method: string, params: Params): Promise<unknown> {
     const left = await this.restoring.get(session.tabId);
@@ -276,6 +308,9 @@ export class Browser {
     const { tabId, state } = session;
     if (method === 'Page.navigate') await this.paced(params.url, session.client.pace);
     else if (method === 'Page.reload') await this.paced(this.tabs.get(tabId)?.url, session.client.pace);
+    // before it runs: a request the browser pauses at once, ahead of the answer, is the session's to answer
+    if (method === 'Fetch.enable') this.fetching.add(session.id);
+    else if (method === 'Fetch.disable') this.fetching.delete(session.id);
     const result = await this.link.request('command', { tabId, method, params: state.translate(method, params) });
     state.record(method, params, result);
     if (method.startsWith('Emulation.') || isLook(method)) {
@@ -367,8 +402,8 @@ export class Browser {
    *   take 5 seconds. With it, Chrome renders the tab as if it were on screen; the tab stays behind the person's work.
    * - For a pairing that names its sites: the site's service worker is bypassed (its requests would carry no tab). It
    *   must answer within OWN_COMMAND_MS, or this throws a CdpError saying why: the tab is not the agent's to use then.
-   *   Downloads are denied too, but a browser may refuse that command to an extension, so a refusal is only logged:
-   *   the extension's rules block a download's response in the pairing's tabs.
+   *   Its downloads go on (0.14.0): they land in the person's downloads folder as a local agent's do, and each is the
+   *   pairing's that started it (`downloadsOf`).
    */
   private async prepare(tabId: number, agent: string): Promise<void> {
     const run = (method: string, params: Params) => this.link.request('command', { tabId, method, params });
@@ -384,11 +419,8 @@ export class Browser {
       this.within(run(method, params)).catch((error: unknown) => {
         throw new Error(`${method}: ${error instanceof Error ? error.message : String(error)}`);
       });
-    const downloads = this.within(run('Page.setDownloadBehavior', { behavior: 'deny' })).catch((error: unknown) =>
-      log(`tab ${tabId}: the browser kept downloads on, the extension's rules block them:`, error),
-    );
     try {
-      await Promise.all([waited, held('Network.setBypassServiceWorker', { bypass: true }), downloads]);
+      await Promise.all([waited, held('Network.setBypassServiceWorker', { bypass: true })]);
     } catch (error) {
       throw new CdpError(
         `tabrika: ${agent} may not use tab ${tabId}: the browser did not turn off its service worker, ` +
@@ -412,6 +444,7 @@ export class Browser {
 
   private release(session: Session): void {
     this.sessions.delete(session.id);
+    this.fetching.delete(session.id);
     this.attachments.get(session.tabId)?.sessions.delete(session);
     this.detachIfUnused(session.tabId);
   }
@@ -568,7 +601,15 @@ export class Browser {
       const agent = this.tabs.get(tabId)?.agent;
       if (agent === undefined || typeof params.url !== 'string') return;
       const suggestedFilename = typeof params.suggestedFilename === 'string' ? params.suggestedFilename : '';
-      const download: Download = { id: guid, agent, url: params.url, suggestedFilename, state: 'inProgress' };
+      const pairing = this.pairingOf(agent);
+      const download: Download = {
+        id: guid,
+        agent,
+        ...(pairing === undefined ? {} : { pairing }),
+        url: params.url,
+        suggestedFilename,
+        state: 'inProgress',
+      };
       this.downloads.set(guid, { download, started: Date.now(), saving: false });
       for (const oldest of this.downloads.keys()) {
         if (this.downloads.size <= MAX_DOWNLOADS) break;
@@ -609,6 +650,7 @@ export class Browser {
     const targetId = this.tabs.get(tabId)?.targetId;
     for (const session of attachment?.sessions ?? []) {
       this.sessions.delete(session.id);
+      this.fetching.delete(session.id);
       session.client.send({ method: 'Target.detachedFromTarget', params: { sessionId: session.id, targetId } });
     }
   }

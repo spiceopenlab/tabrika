@@ -5,6 +5,26 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.14.0 (2026-12-20)
+
+- **A paired agent, local or remote, does on its sites what an agent on your computer does.** On the sites you kept on
+  the card it now gets the relay's whole list: network rules and mocks, extra headers, PDFs as streams, downloads and
+  WebMCP. The card stays its only limit: its sites, each Read or Write, and a Write site's first change, which still
+  waits for your Allow.
+- **Network mocks hold to the card.** The agent hears only the paused requests of its sites; Tabrika lets every other
+  one go on unseen. Its answers run only on a request it was shown, never send it to another host, and on a Read site,
+  or a Write site before you allowed its first change, change no method and send no body or method-override header.
+  When the agent leaves or its pairing ends, Tabrika turns its interception off.
+- **Downloads land in your downloads folder, as yours do.** Each belongs to the pairing whose tab started it: the agent
+  hears of its own alone, never another pairing's under the same name, and not where it was saved. A file the person
+  downloaded from the same address at the same time is never taken for the agent's.
+- **Not yet, or not for a pairing.** Uploads come in 0.15.0, of files the agent sends itself; until then a pairing's
+  upload is refused with that line. Cookies and site storage stay refused to every agent, and a tab's frames get no
+  session of their own yet. A trace is refused to a pairing: taken from a tab, it records your other tabs.
+- **A stopped link leaves the next link's file alone.** A `tabrika pair` stopped while a new one with the same token
+  file had started deleted the new one's file a moment later. It now deletes its files only while they are still its
+  own.
+
 ## 0.13.3 (2026-12-20)
 
 - **A link from another computer can be answered again.** Since 0.13.0 the card of a link through your meeting point

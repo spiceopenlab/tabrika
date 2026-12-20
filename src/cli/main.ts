@@ -450,6 +450,13 @@ async function download(relay: RelayClient, browser: AgentBrowser, agent: string
     if (waited > DOWNLOAD_FINISH_MS) return fail(6, `tabrika: ${found?.url} still downloading after 10 minutes.`);
     await new Promise((resolve) => setTimeout(resolve, DOWNLOAD_POLL_MS));
   }
+  if (found.state === 'completed' && found.path === undefined) {
+    // a pairing hears of its downloads without where the browser saved them (0.14.0)
+    return fail(
+      6,
+      `tabrika: ${found.url} was saved in the person's downloads; a paired agent gets the file itself from Tabrika 0.15.0.`,
+    );
+  }
   if (found.state !== 'completed' || found.path === undefined) {
     return fail(6, `tabrika: the download of ${found.url} ${found.state === 'canceled' ? 'was canceled' : 'failed'}.`);
   }

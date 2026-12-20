@@ -57,3 +57,12 @@ code, a console line), never a person's data. `tabrika done` for each agent at t
 - `screenshot --full <path>` for the whole page, `screenshot @e3 <path>` for one element.
 - A screenshot is taken at the format's size and pixel ratio (an iPhone 16 is 393 × 852 at 3×).
 - Background tabs render normally: there is no need to bring a tab forward, and tabrika will not.
+
+## A pass as a paired agent, local or remote
+
+A paired agent (`tabrika pair`, with or without `--remote`) runs the same pass on the sites the person kept on the card,
+as a local agent does (0.14.0): screenshots, PDFs, network mocks (`network route`), extra headers, downloads into the
+person's downloads folder, and WebMCP. Its limit is the card: the sites it lists, each Read or Write, and a Write site's
+first change, which waits for the person's Allow (a mocked request to a Read site keeps its GET, with no body). What
+waits: uploads (0.15.0, `tabrika upload` sends the file), cookies and storage, frames' own sessions; a trace is refused,
+as it records the person's other tabs. Check each refusal names a site the card did not list, never one it did.

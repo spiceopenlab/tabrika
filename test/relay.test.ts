@@ -1394,18 +1394,66 @@ describe('pairing by a link', () => {
     assert.ok(await other.run('Target.getTargets'));
   });
 
-  it('keeps a paired agent on the web: no file: page, no file of the Mac in a form', async () => {
+  it('keeps a paired agent to its sites: no file: page, no file of the computer in a form', async () => {
     const { token } = await paired();
     const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(token));
     agents.push(mine);
     const file = await mine.call('Target.createTarget', { url: 'file:///Users/someone/.tabrika/token' });
-    assert.match(file.error?.message ?? '', /web addresses only/);
+    assert.match(file.error?.message ?? '', /^tabrika: my-agent may not open file:: its sites are example\.com/);
     const target = await mine.run('Target.createTarget', { url: 'https://example.com' });
     const session = await mine.attach(String(target.targetId));
     const went = await mine.call('Page.navigate', { url: 'file:///etc/hosts' }, session);
-    assert.match(went.error?.message ?? '', /web addresses only/);
+    assert.match(went.error?.message ?? '', /may not open file:/);
     const upload = await mine.call('DOM.setFileInputFiles', { files: ['/etc/hosts'], nodeId: 1 }, session);
-    assert.match(upload.error?.message ?? '', /works with the web only/);
+    assert.match(upload.error?.message ?? '', /^tabrika: my-agent uploads only files it sent: run tabrika upload/);
+    assert.deepEqual(
+      brave.sent('openTab').map(({ url }) => url),
+      ['https://example.com'],
+    );
+  });
+
+  it("lists a pairing's own downloads alone, without where they were saved, and none to a later pairing of its name (AT9)", async () => {
+    const first = await paired();
+    const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(first.token));
+    agents.push(mine);
+    const { targetId } = await mine.run('Target.createTarget', { url: 'https://example.com/reports' });
+    const session = await mine.attach(String(targetId));
+    await mine.run('Page.enable', {}, session);
+    const tab = [...brave.tabs.values()].find((each) => each.targetId === targetId);
+    assert.ok(tab !== undefined);
+    const url = 'https://example.com/report.csv';
+    const download = (tabId: number, guid: string, state?: 'completed') =>
+      brave.event(
+        state === undefined
+          ? { tabId, method: 'Page.downloadWillBegin', params: { guid, url, suggestedFilename: 'report.csv' } }
+          : { tabId, method: 'Page.downloadProgress', params: { guid, state } },
+      );
+    // the person downloads the same address in a tab of their own
+    const persons = brave.addTab('https://example.com/reports');
+    const local = await AgentClient.connect(relay.url('/devtools/browser/local-agent?tabs=all&browser=brave'));
+    agents.push(local);
+    await local.run('Page.enable', {}, await local.attach(persons.targetId));
+    brave.saved.set(url, { path: '/Users/someone/Downloads/report.csv', bytes: 12 });
+    download(persons.tabId, 'g-person');
+    download(persons.tabId, 'g-person', 'completed');
+    download(tab.tabId, 'g-mine');
+    download(tab.tabId, 'g-mine', 'completed');
+    const listed = (headers: Record<string, string>) =>
+      call('/downloads/my-agent', { headers }).then(({ body }) => body.downloads as Record<string, unknown>[]);
+    const done = await until(async () => {
+      const [only] = await listed(AUTH);
+      return only?.state === 'completed' ? only : undefined;
+    }, 'the saved file');
+    assert.equal(done.path, '/Users/someone/Downloads/report.csv', 'the relay token hears where');
+    assert.deepEqual(await listed(bearer(first.token)), [
+      { id: 'g-mine', agent: 'my-agent', pairing: first.id, url, suggestedFilename: 'report.csv', state: 'completed' },
+    ]);
+    // the pairing ends, and a new one under the same name hears none of the old one's
+    assert.deepEqual((await post('/unpair/my-agent', undefined, AUTH)).body, { ended: 1 });
+    const second = await paired();
+    assert.notEqual(second.id, first.id);
+    assert.deepEqual(await listed(bearer(second.token)), []);
+    assert.equal((await listed(AUTH)).length, 1, 'kept for the relay token');
   });
 
   it('names and touches only the bound browser in status, done and downloads', async () => {

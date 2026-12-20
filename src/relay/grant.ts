@@ -1,8 +1,11 @@
 // The sites of a pairing (0.11.0): what an agent asks for, what the person keeps on the grant page, and what the relay
 // holds a pairing's agent to. One normaliser, `cleanSite`, for the CLI and the relay alike. The browser's own rules
 // (the extension) are the boundary; these checks give the agent a clear refusal before them, and keep what the relay
-// itself runs and passes on (cookies, other extensions' worlds, the clipboard, downloads) out of a scoped pairing.
+// itself runs and passes on (cookies, other extensions' worlds, the clipboard, other tabs' traces) out of a scoped
+// pairing. From 0.14.0 a pairing runs what an agent with the relay token runs, on its sites alone.
 import type { PairGrant, Site } from '../../extension/src/protocol.ts';
+import { hasMethodOverride } from './fetch-guard.ts';
+import { ALLOWED_METHODS } from './policy.ts';
 
 export type { PairGrant, Site };
 
@@ -242,99 +245,39 @@ export function grantText(sites: readonly Site[], until: string, offsetMinutes?:
 // ---------------------------------------------------------------------------------------------------------------------
 // What a scoped pairing's agent may run
 
-/** The methods a scoped pairing's agent may send: those tabrika's verbs send within Page, Runtime, DOM, Accessibility,
- * Input and Emulation (the relay's own allow list, src/relay/policy.ts, holds no other method of DOMSnapshot, CSS,
- * Overlay or Log); the Target methods agent-browser needs to reach its own tabs (agent.ts keeps them to those); and of
- * Network and Fetch only these. A method Chrome adds later is refused until it is named here. Never in it: cookies,
- * storage, `Browser.*` but its version and a tab's window, `IO.*`, the rest of Fetch and Network (extra headers
- * included), file choosers, drags and uploads. */
-export const SCOPED_METHODS: ReadonlySet<string> = new Set([
-  'Accessibility.enable',
-  'Accessibility.disable',
-  'Accessibility.getFullAXTree',
-  'Browser.getVersion',
-  'Browser.getWindowForTarget',
-  'DOM.enable',
-  'DOM.disable',
-  'DOM.describeNode',
-  'DOM.getBoxModel',
-  'DOM.getContentQuads',
-  'DOM.getFrameOwner',
-  'DOM.getNodeForLocation',
-  'DOM.resolveNode',
-  'Emulation.setDeviceMetricsOverride',
-  'Emulation.setEmulatedMedia',
-  'Emulation.setFocusEmulationEnabled',
-  'Emulation.setGeolocationOverride',
-  'Emulation.setLocaleOverride',
-  'Emulation.setTimezoneOverride',
-  'Emulation.setTouchEmulationEnabled',
-  'Emulation.setUserAgentOverride',
-  'Fetch.disable',
-  'Input.dispatchKeyEvent',
-  'Input.dispatchMouseEvent',
-  'Input.dispatchTouchEvent',
-  'Input.insertText',
-  'Network.enable',
-  'Network.disable',
-  'Network.emulateNetworkConditions',
-  'Network.getResponseBody',
-  'Network.setBypassServiceWorker',
-  'Page.enable',
-  'Page.disable',
-  'Page.addScriptToEvaluateOnNewDocument',
-  'Page.removeScriptToEvaluateOnNewDocument',
-  'Page.captureScreenshot',
-  'Page.createIsolatedWorld',
-  'Page.getFrameTree',
-  'Page.getLayoutMetrics',
-  'Page.handleJavaScriptDialog',
-  'Page.navigate',
-  'Page.printToPDF',
-  'Page.reload',
-  'Page.setDocumentContent',
-  'Page.setWebLifecycleState',
-  'Page.startScreencast',
-  'Page.stopScreencast',
-  'Page.screencastFrameAck',
-  'Runtime.enable',
-  'Runtime.disable',
-  'Runtime.addBinding',
-  'Runtime.callFunctionOn',
-  'Runtime.evaluate',
-  'Runtime.getProperties',
-  'Runtime.releaseObject',
-  'Runtime.releaseObjectGroup',
-  'Runtime.runIfWaitingForDebugger',
-  'Target.activateTarget',
-  'Target.attachToTarget',
-  'Target.closeTarget',
-  'Target.createTarget',
-  'Target.detachFromTarget',
-  'Target.getTargetInfo',
-  'Target.getTargets',
-  'Target.setAutoAttach',
-  'Target.setDiscoverTargets',
-]);
+/** The methods a scoped pairing's agent may send (0.14.0): every method the relay runs for an agent with its token
+ * (policy.ts), so that a pairing does on its sites what a local agent does, but a trace (`Tracing.*`): one taken from a
+ * tab records the browser's other tabs. The cookie, storage and permission methods are refused by name to every agent.
+ * A method Chrome adds later is refused until the relay's own list names it. */
+export const SCOPED_METHODS: ReadonlySet<string> = new Set(
+  [...ALLOWED_METHODS].filter((method) => !method.startsWith('Tracing.')),
+);
 
 /** What the relay answers `{}` for and never runs, for every agent (policy.ts), a scoped pairing's included: they would
- * bring the browser forward or change its windows. The rest of what it drops for every agent (downloads, closing or
- * crashing the browser) a scoped pairing is refused by name. */
+ * bring the browser forward, change its windows, or change where it saves files (a pairing's downloads go where the
+ * person's go). The rest of what it drops for every agent (closing or crashing the browser) a scoped pairing is
+ * refused by name. */
 export const SCOPED_DROPS: ReadonlySet<string> = new Set([
   'Page.bringToFront',
   'Browser.setWindowBounds',
   'Browser.setContentsSize',
   'Target.activateTarget',
+  'Page.setDownloadBehavior',
+  'Browser.setDownloadBehavior',
 ]);
 
 /** A scoped pairing as its commands are checked: its agent and sites; the address of each request its tabs made, by
- * request id, as the relay heard it; and the execution contexts and world names it may name (`Worlds`). */
+ * request id, as the relay heard it; the execution contexts and world names it may name (`Worlds`); why its answer to a
+ * paused request is refused in this session (fetch-guard.ts); and whether a stream handle is one the relay gave it in
+ * this session (`Page.printToPDF`). */
 export interface ScopedGrant {
   agent: string;
   sites: readonly Site[];
   requestUrl?: (requestId: string) => string | undefined;
   context?: (context: unknown) => boolean;
   worldName?: (name: string) => boolean;
+  fetch?: (method: string, params: Record<string, unknown>) => string | undefined;
+  stream?: (handle: unknown) => boolean;
 }
 
 const listOf = (sites: readonly Site[]): string => sites.map(({ host }) => host).join(', ');
@@ -410,6 +353,8 @@ export function checkCommand(
 ): string | undefined {
   const { agent } = grant;
   const notHere = (what: string) => `tabrika: ${agent} may not use ${what} in a pairing scoped to sites`;
+  if (method.startsWith('Tracing.'))
+    return `${notHere(method)}: a trace taken from a tab records the browser's other tabs`;
   if (!SCOPED_METHODS.has(method)) return `${notHere(method)}; it is not available in a scoped pairing`;
   // A tab whose page is outside the sites (a redirect, a link the page followed) takes nothing but a way out.
   if (tabHost !== undefined && tabHost !== '' && !isKept(grant.sites, tabHost) && !OFF_SITE_METHODS.has(method)) {
@@ -450,6 +395,25 @@ export function checkCommand(
     case 'Page.createIsolatedWorld':
       if (params.grantUniversalAccess === true) return `${notHere('Page.createIsolatedWorld with universal access')}`;
       break;
+    case 'DOM.setFileInputFiles':
+      return `tabrika: ${agent} uploads only files it sent: run tabrika upload, which sends them (Tabrika 0.15.0 or later)`;
+    case 'Network.setExtraHTTPHeaders':
+      if (hasMethodOverride(params.headers))
+        return `${notHere('Network.setExtraHTTPHeaders with a method-override header')}: it would change what a request does`;
+      break;
+    case 'Fetch.continueRequest':
+    case 'Fetch.continueResponse':
+    case 'Fetch.continueWithAuth':
+    case 'Fetch.failRequest':
+    case 'Fetch.fulfillRequest':
+      return grant.fetch === undefined
+        ? `tabrika: ${agent} may use ${method} only on a request Tabrika showed it in this tab`
+        : grant.fetch(method, params);
+    case 'IO.read':
+    case 'IO.close':
+      return grant.stream?.(params.handle) === true
+        ? undefined
+        : `tabrika: ${agent} may use ${method} only on a stream Tabrika gave it in this tab (Page.printToPDF with transferMode ReturnAsStream)`;
     case 'Runtime.addBinding':
       if (typeof params.executionContextName === 'string' && !(grant.worldName?.(params.executionContextName) ?? false))
         return `${notHere('Runtime.addBinding in a world it did not make')}`;
@@ -463,8 +427,7 @@ export function checkCommand(
   return undefined;
 }
 
-/** The Network events a scoped pairing's agent hears; every other Network event, and every Fetch event, never reaches
- * it. */
+/** The Network events a scoped pairing's agent hears; every other Network event never reaches it. */
 const SCOPED_NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent',
   'Network.requestWillBeSentExtraInfo',
@@ -515,13 +478,14 @@ function redacted(value: unknown, depth = 0): unknown {
   return out;
 }
 
-/** An event as a scoped pairing's agent hears it: a listed Network event without its sign-in headers (`cookie`,
- * `authorization`, `proxy-authorization`, `set-cookie`, any case) and cookie fields; undefined for any other Network
- * or Fetch event; any other event as it is. */
+/** An event as a scoped pairing's agent hears it: a listed Network event, or a Fetch pause its Fetch map showed it
+ * (fetch-guard.ts), without its sign-in headers (`cookie`, `authorization`, `proxy-authorization`, `set-cookie`, any
+ * case) and cookie fields; undefined for any other Network or Fetch event; any other event as it is. */
 export function redactEvent<E extends { method: string; params?: unknown }>(event: E): E | undefined {
-  if (event.method.startsWith('Fetch.')) return undefined;
-  if (!event.method.startsWith('Network.')) return event;
-  if (!SCOPED_NETWORK_EVENTS.has(event.method)) return undefined;
+  const pause = event.method === 'Fetch.requestPaused' || event.method === 'Fetch.authRequired';
+  if (!pause && event.method.startsWith('Fetch.')) return undefined;
+  if (!pause && !event.method.startsWith('Network.')) return event;
+  if (!pause && !SCOPED_NETWORK_EVENTS.has(event.method)) return undefined;
   return { ...event, params: redacted(event.params) };
 }
 

@@ -14,23 +14,30 @@ public issue for it.
   windows, or changes where files are saved.
 - **A short list of browser commands.** The relay runs only the Chrome DevTools Protocol methods its agents need
   (`src/relay/policy.ts`) and refuses every other by name. Methods that read or change your cookies, site data,
-  permissions or certificate checks are always refused, cookie headers are taken out of the network events and
-  headers an agent sees or sets, and an agent's name is never one an object already answers to.
+  permissions or certificate checks are always refused, to a paired agent too, cookie headers are taken out of the
+  network events and headers an agent sees or sets, and an agent's name is never one an object already answers to.
 - **A paired agent gets the sites you kept, by your click.** An agent paired by a link holds no relay token: its token
   works only for its agent name, in the profile where you clicked Allow on the extension's own page, on its own tabs and
-  on the web only (no `file:` page, so it cannot read this computer's token through the browser), until it lapses or
-  you end it, and your computer shows a notification at every Allow and every end.
+  on the sites you kept (no `file:` page, so it cannot read this computer's token through the browser, and no file of
+  this computer in a form), until it lapses or you end it, and your computer shows a notification at every Allow and
+  every end.
 - **A pairing names its sites (0.11.0).** The agent asks for sites, each Read or Write, and a length of at most 7 days;
   you may keep fewer sites, lower Write to Read, or pick another length, never more than it asked. A link that names no
   sites pairs nothing. The browser holds the rules, not the agent: while the pairing lives, the agent's tabs (and only
   those: not yours, not another profile's) cannot open or send a request to a site that was not kept, a Read site gets
   only GET, HEAD and OPTIONS requests and no live socket from them, other sites give them only scripts, styles, images,
   fonts and media with no cookie or `Authorization` header and no `Set-Cookie` kept, and addresses of this computer, a
-  private network or a link-local one, and names only a local network answers to, are blocked. The relay also refuses the agent a sign-in: cookies and site data,
-  response bodies of other sites, the Fetch domain, download commands, uploads and pasting from your clipboard are never
-  available to it, downloads are blocked as far as the browser lets an extension (Downloads, below), and the cookie and `Authorization` headers are taken out of the network events it hears. Each
-  rule is set before the agent may use a tab, and is dropped only after the pairing's tabs close. A pairing ends at its
-  time, when you click End, with `tabrika unpair`, or when a tab it opened starts outside its sites.
+  private network or a link-local one, and names only a local network answers to, are blocked. Each rule is set before
+  the agent may use a tab, and is dropped only after the pairing's tabs close. A pairing ends at its time, when you
+  click End, with `tabrika unpair`, or when a tab it opened starts outside its sites.
+- **On its sites, a paired agent does what an agent on this computer does (0.14.0).** Local or remote, it runs the
+  relay's whole list there: network rules and mocks (the Fetch domain), extra headers, PDFs as streams, downloads into
+  your downloads folder, and WebMCP. Its limit is your card: the sites you kept, each Read or Write, and a Write site's
+  first change, which waits for your Allow. A tab that leaves its sites takes nothing but a way out. The relay still
+  refuses it a sign-in: cookies and site data (refused to every agent), response bodies and paused requests of other
+  sites, pasting from your clipboard, and a trace, which taken from a tab records your other tabs; the cookie and
+  `Authorization` headers are taken out of the network events it hears. Uploads come in 0.15.0, of files the agent
+  sent itself (`tabrika upload`); a tab's frames and workers get no session of their own yet.
 - **A remote pairing is end to end.** An agent on another computer reaches the relay through a meeting point
   (broker/), which passes TLS records it cannot read. Tabrika names none of its own: you deploy yours on your own
   Cloudflare account and save its address (`tabrika meeting-point`), and your browsers take remote links on that
@@ -41,7 +48,7 @@ public issue for it.
   key, so an edited link never pairs.
 - **MCP agents stay on the web.** The MCP server's agents open web addresses only (never `file:`), put no file of the
   computer in a form, run only page actions and reads with the flags each command needs, and never your tabs, whatever
-  your environment says. The relay holds them to the first two as well.
+  your environment says. The relay holds them to the first two as well (a paired agent is held to its sites instead).
 - **The token has one form, on every system.** It is 64 lowercase hex characters, written atomically. The relay, the
   `tabrika` command and the native host stop with one line on an empty, unreadable or other file, never run without a
   token, and never accept a request that sends none.
@@ -105,10 +112,15 @@ agent's tabs; they are not a sandbox, and these are what they leave:
   `localhost`, a name with no dot, `.localhost`, `.local`, `.lan`, `.internal`, `.home.arpa`). The rules read names,
   not the addresses names point to: from a public name that points to a local address (such as one set to
   `127.0.0.1`), the agent's tabs can still load scripts, styles, images, fonts and media, without cookies.
-- _Downloads._ The relay asks the browser to deny downloads in the pairing's tabs, but a browser may refuse that to an
-  extension. The rules then still block a page or frame a site sends as a file to save (`Content-Disposition:
-  attachment`), but a file a kept site sends without that header, a link with `download` on its own address, or a file
-  the site's page builds and saves (a `blob:` or `data:` address) can still reach Downloads.
+- _Downloads._ From 0.14.0 a pairing's tabs download as yours do, into your downloads folder, where the browser saves
+  them. Each download belongs to the pairing whose tab started it: its agent hears of its own alone, never another
+  pairing's under the same name, and not where the file was saved (the file itself reaches the agent from 0.15.0). A
+  kept site, or a response the agent mocked on one, can save a file there.
+- _Network mocks and extra headers._ The agent hears the paused requests of its sites alone; the relay lets every other
+  one go on, unseen. Its answers run only on a request it was shown, keep it on its own host, and on a Read site, or a
+  Write site before you allowed its first change, change no method, send no body and no method-override header. Extra
+  headers go with every request of its tabs, other sites' loads included: the agent's own values, never yours, and no
+  method-override header.
 - _Site access._ The rules need Chrome's Site access On all sites for Tabrika; without it the agent waits and your
   Tabrika icon says so. A pairing made before 0.11.0 names no sites and is ended when 0.11.0 starts.
 

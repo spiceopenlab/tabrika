@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.13.3 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.14.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.13.3 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.14.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -90,13 +90,15 @@ person for the sites you need in one browser profile, by a link.
    if the task needs more, tell the person which site or access and why, and ask for a new pairing once the first has
    ended.
 5. Run every command with `TABRIKA_TOKEN_FILE=<path>` (on another computer, a local tunnel starts by itself). You work
-   in that profile alone, on the sites you were given, on the web only (no `file:` page, no upload, no download, no
-   cookie or storage, no address that names the person's own computer or network, such as `localhost`, `router`,
+   in that profile alone, on the sites you were given, where you may do what a local agent does (0.14.0): network
+   mocks (`network route`), extra headers, PDFs, downloads into the person's downloads folder, and WebMCP. Not yet:
+   uploads (from 0.15.0, through `tabrika upload`), cookies or storage, frames' own sessions, and traces (refused). No
+   `file:` page, and no address that names the person's own computer or network, such as `localhost`, `router`,
    `nas.local` or `192.168.x.x`: Tabrika refuses the address you name, which is a guard, not a sandbox, so never reach
-   their network by other means), in your own tabs (`TABRIKA_TABS=all` is refused), until the time `tabrika pair`
+   their network by other means. Your own tabs only (`TABRIKA_TABS=all` is refused), until the time `tabrika pair`
    printed or until the person ends it; your tabs then close. The browser holds you to the list: a page outside it
-   shows a blocked page, a Read site's forms and saves are blocked, and the browser shows you no sign-in header. Do not
-   look for another way round.
+   shows a blocked page, a Read site's forms and saves are blocked (a mocked request to it keeps its GET, with no body),
+   and the browser shows you no sign-in header. Do not look for another way round.
 6. A Write site starts at Read until the person allows your first change there (0.13.0). Your first save, edit or
    delete on it is blocked (`net::ERR_BLOCKED_BY_CLIENT`) and the person gets a notification to click; the blocked try
    is not repeated for you. Wait for the event `Tabrika.firstWriteAllowed {site}` and redo the action then. On
@@ -109,7 +111,8 @@ What a refused command says (each ends with what to do):
 | You read                                                                                                                                                      | Do                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tabrika: <agent> may not open <host>: its sites are <list>; ask the person for a new pairing that names it`                                                  | Stay on the list; if the task needs that site, ask the person for a new pairing that names it                                                                   |
-| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                                                                          | That method is not available to a paired agent (cookies, storage, files, downloads, requests): use the page instead, or ask the person to do that step          |
+| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                                                                          | That method is not available to a paired agent (cookies, storage, traces, the clipboard): use the page instead, or ask the person to do that step               |
+| `tabrika: <agent> uploads only files it sent: run tabrika upload, which sends them (Tabrika 0.15.0 or later)`                                                 | Uploads from a pairing come in 0.15.0: until then ask the person to upload the file, or to update Tabrika                                                       |
 | `tabrika: <agent> may not open local or private network addresses`                                                                                            | Never reach the person's network; say what you needed                                                                                                           |
 | `tabrika: the browser is not holding the pairing's sites yet: ask the person to right-click the Tabrika icon…`                                                | Tell the person; the icon's menu says what is missing (often Site access On all sites); then try again                                                          |
 | `tabrika: <agent>'s pairing ended (<why>): ask the person again`                                                                                              | Its time ran out, the person ended it or a tab left its sites: ask for a new pairing, with what you still need                                                  |
@@ -152,27 +155,27 @@ Through MCP: web addresses only, `browser_download` puts the file in a new folde
 
 ## Every command
 
-| Need                    | Command                                                                                                                                                                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Navigate                | `open <url>`, `back`, `forward`, `reload`                                                                                                                                                                                                         |
-| Click, hover, drag      | `click @e3`, `dblclick @e3`, `hover @e3`, `drag @e3 @e9`                                                                                                                                                                                          |
-| At coordinates          | `mouse move 300 200`, `mouse down left`, `mouse up left`, `mouse wheel 400`                                                                                                                                                                       |
-| Type, forms             | `fill @e5 "text"` (clears first), `type @e5 "text"`, `press Enter`, `keyboard type "text"`, `select @e7 "Label" --by label`, `check @e8`                                                                                                          |
-| Find without a snapshot | `find text "Sign in" click`, `find label "Email" fill "x"`, `find role button click`                                                                                                                                                              |
-| Read                    | `read`, `get text @e3`, `get title`, `get url`, `get count <css>`, `get html @e3`, `is visible @e3`                                                                                                                                               |
-| Scroll, wait            | `scroll down 800`, `scrollintoview @e3`, `wait @e3`, `wait --text "Saved"`, `wait 2000` (not `wait --load networkidle` on an app with a live stream: it never ends)                                                                               |
-| Screenshot, PDF         | `screenshot <path>.png`, `screenshot --full <path>.png`, `screenshot @e3 <path>.png`, `pdf <path>.pdf`                                                                                                                                            |
-| Record                  | `record start <path>.webm`, then `record stop`                                                                                                                                                                                                    |
-| JavaScript              | `eval "document.title"`                                                                                                                                                                                                                           |
-| Console, errors         | `console`, `errors` (`--clear` resets them)                                                                                                                                                                                                       |
-| Network                 | `network requests --filter api`, `network har start`, then `network har stop <path>.har`                                                                                                                                                          |
-| Tabs                    | `tab new <url>`, `tab list`, `tab <tN>`. A link that opens a new tab, or `window.open`, opens a background tab of yours                                                                                                                           |
-| Upload                  | `upload @e4 <file>`                                                                                                                                                                                                                               |
-| Download                | `tabrika download @e6 <path>` (clicks, waits for the file, copies it; a path ending in `/` is a folder; never over a file that is there; the browser's own copy stays in the person's downloads), `tabrika downloads` (what your tabs downloaded) |
-| Dialogs                 | after the click that opens one: `dialog accept` or `dialog dismiss`; until then every command says a dialog is blocking                                                                                                                           |
-| Formats                 | `set device "iPhone 16"`, `set viewport 1440 900`, `set media dark` (QA: [references/qa.md](references/qa.md))                                                                                                                                    |
-| Several steps           | `batch "open <url>" "snapshot -i"`                                                                                                                                                                                                                |
-| Done                    | `tabrika done` closes every tab you opened and ends your session                                                                                                                                                                                  |
+| Need                    | Command                                                                                                                                                                                                                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Navigate                | `open <url>`, `back`, `forward`, `reload`                                                                                                                                                                                                                                                          |
+| Click, hover, drag      | `click @e3`, `dblclick @e3`, `hover @e3`, `drag @e3 @e9`                                                                                                                                                                                                                                           |
+| At coordinates          | `mouse move 300 200`, `mouse down left`, `mouse up left`, `mouse wheel 400`                                                                                                                                                                                                                        |
+| Type, forms             | `fill @e5 "text"` (clears first), `type @e5 "text"`, `press Enter`, `keyboard type "text"`, `select @e7 "Label" --by label`, `check @e8`                                                                                                                                                           |
+| Find without a snapshot | `find text "Sign in" click`, `find label "Email" fill "x"`, `find role button click`                                                                                                                                                                                                               |
+| Read                    | `read`, `get text @e3`, `get title`, `get url`, `get count <css>`, `get html @e3`, `is visible @e3`                                                                                                                                                                                                |
+| Scroll, wait            | `scroll down 800`, `scrollintoview @e3`, `wait @e3`, `wait --text "Saved"`, `wait 2000` (not `wait --load networkidle` on an app with a live stream: it never ends)                                                                                                                                |
+| Screenshot, PDF         | `screenshot <path>.png`, `screenshot --full <path>.png`, `screenshot @e3 <path>.png`, `pdf <path>.pdf`                                                                                                                                                                                             |
+| Record                  | `record start <path>.webm`, then `record stop`                                                                                                                                                                                                                                                     |
+| JavaScript              | `eval "document.title"`                                                                                                                                                                                                                                                                            |
+| Console, errors         | `console`, `errors` (`--clear` resets them)                                                                                                                                                                                                                                                        |
+| Network                 | `network requests --filter api`, `network har start`, then `network har stop <path>.har`                                                                                                                                                                                                           |
+| Tabs                    | `tab new <url>`, `tab list`, `tab <tN>`. A link that opens a new tab, or `window.open`, opens a background tab of yours                                                                                                                                                                            |
+| Upload                  | `upload @e4 <file>`                                                                                                                                                                                                                                                                                |
+| Download                | `tabrika download @e6 <path>` (clicks, waits for the file, copies it; a path ending in `/` is a folder; never over a file that is there; the browser's own copy stays in the person's downloads; a paired agent gets the file itself from 0.15.0), `tabrika downloads` (what your tabs downloaded) |
+| Dialogs                 | after the click that opens one: `dialog accept` or `dialog dismiss`; until then every command says a dialog is blocking                                                                                                                                                                            |
+| Formats                 | `set device "iPhone 16"`, `set viewport 1440 900`, `set media dark` (QA: [references/qa.md](references/qa.md))                                                                                                                                                                                     |
+| Several steps           | `batch "open <url>" "snapshot -i"`                                                                                                                                                                                                                                                                 |
+| Done                    | `tabrika done` closes every tab you opened and ends your session                                                                                                                                                                                                                                   |
 
 Write files (screenshots, PDFs, recordings, HARs) to your scratch folder, never into a repo. More of agent-browser:
 `agent-browser --help`, `agent-browser <command> --help`.
@@ -181,7 +184,8 @@ Write files (screenshots, PDFs, recordings, HARs) to your scratch folder, never 
 
 Reading or changing cookies through DevTools, clearing site data, changing site permissions or certificate checks,
 bringing a window or tab to the front, resizing or closing windows, changing where downloads are saved, and closing a
-tab you did not open. Do not try another way round: say what you needed.
+tab you did not open; paired, also a trace (it records the person's other tabs) and a copy, cut or paste key. Do not try
+another way round: say what you needed.
 
 ## Rules (their real browser, their real accounts)
 

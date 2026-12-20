@@ -82,10 +82,10 @@ describe("the rules of a pairing's tabs (AT9)", () => {
   const rules = rulesFor(grant(), { firstId: 1000, tabIds: [7, 9], writeAllowed: ['crm.example.com'] });
   const sites = ['crm.example.com', 'mail.example.com'];
 
-  it('builds 1000 to 1011 as the Scope lists them, each on the open tabs alone', () => {
+  it('builds 1000 to 1011 but 1008 as the Scope lists them, each on the open tabs alone', () => {
     assert.deepEqual(
       rules.map(({ id }) => id),
-      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011],
+      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1009, 1010, 1011],
     );
     for (const rule of rules) assert.deepEqual(rule.condition.tabIds, [7, 9], `rule ${rule.id}`);
     for (const rule of rules) assert.ok(rule.condition.resourceTypes.length > 0, `rule ${rule.id} names its types`);
@@ -227,24 +227,22 @@ describe("the rules of a pairing's tabs (AT9)", () => {
     for (const pattern of LOCAL_ADDRESSES) assert.ok(pattern.length <= 240, `${pattern.length} characters`);
   });
 
-  it('blocks a page or frame a site sends as a file to save, on the open tabs alone', () => {
-    const attachment = byId(rules, 1008);
-    assert.deepEqual(attachment.action, { type: 'block' });
-    assert.equal(attachment.priority, 2);
-    assert.deepEqual(attachment.condition.tabIds, [7, 9]);
-    assert.deepEqual(attachment.condition.resourceTypes, ['main_frame', 'sub_frame']);
-    assert.deepEqual(attachment.condition.responseHeaders, [
-      { header: 'content-disposition', values: ['attachment*'] },
-    ]);
-    assert.equal(attachment.condition.excludedRequestDomains, undefined, 'on the kept sites too');
-    assert.ok(blockIds(1000).includes(1008), "within the pairing's block");
+  it('blocks no download: 1008 is left unused, so no other rule moves (AT8)', () => {
+    assert.equal(
+      rules.find(({ id }) => id === 1008),
+      undefined,
+    );
+    assert.ok(blockIds(1000).includes(1008), "still within the pairing's block, which a change of its rules removes");
+    for (const rule of rules) {
+      assert.ok(!JSON.stringify(rule.condition).includes('content-disposition'), `rule ${rule.id} reads no answer`);
+    }
   });
 
   it('has no 1003 to 1006 with no Read site, and no rule with no open tab', () => {
     const writeOnly = rulesFor(grant({ sites: [CRM] }), { firstId: 1000, tabIds: [7], writeAllowed: [CRM.host] });
     assert.deepEqual(
       writeOnly.map(({ id }) => id),
-      [1000, 1001, 1002, 1007, 1008, 1009, 1010, 1011],
+      [1000, 1001, 1002, 1007, 1009, 1010, 1011],
     );
     assert.deepEqual(rulesFor(grant(), { firstId: 1000, tabIds: [] }), []);
   });
@@ -258,6 +256,18 @@ describe('the rules read back, at each connection (AT10)', () => {
   it('sets the rules again with an open tab the read back misses, before saying the pairing held', () => {
     const steps = connectPlan([held], missing9, { [ID]: [7, 9] }, true);
     assert.deepEqual(steps, [{ setRules: { id: ID, tabIds: [7, 9] } }, { grantHeld: ID }]);
+  });
+
+  it('removes 1008 an older version left on a live pairing, and no other of its rules (AT8)', () => {
+    const old = { id: 1008, condition: { tabIds: [7, 9], resourceTypes: ['main_frame', 'sub_frame'] } };
+    const theirs = grant({ id: OTHER, agent: 'other-agent', firstId: 1016 });
+    const readBack = [...complete, old, { ...old, id: 1024 }];
+    assert.deepEqual(connectPlan([held, theirs], readBack, { [ID]: [7, 9], [OTHER]: [] }, true), [
+      { removeRules: [1008, 1024] },
+      { grantHeld: ID },
+      { grantHeld: OTHER },
+    ]);
+    assert.deepEqual(connectPlan([held], complete, { [ID]: [7, 9] }, true), [{ grantHeld: ID }], 'none to remove');
   });
 
   it('says held at once when the rules read back on each open tab, Chrome adding fields of its own', () => {
@@ -394,11 +404,11 @@ describe('several pairings in one profile (AT13)', () => {
     const other = rulesFor(theirs, { firstId: theirs.firstId, tabIds: theirs.tabIds, writeAllowed: [] });
     assert.deepEqual(
       my.map(({ id }) => id),
-      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011],
+      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1009, 1010, 1011],
     );
     assert.deepEqual(
       other.map(({ id }) => id),
-      [1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1026, 1027],
+      [1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1025, 1026, 1027],
     );
     for (const rule of my) assert.deepEqual(rule.condition.tabIds, [7]);
     for (const rule of other) assert.deepEqual(rule.condition.tabIds, [8]);
@@ -739,8 +749,8 @@ describe('the first change on each Write site (AT11)', () => {
     const writeOnly = rulesFor(grant({ sites: [CRM] }), { firstId: 1000, tabIds: [7] });
     assert.deepEqual(
       writeOnly.map(({ id }) => id),
-      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011],
-      "the pairing's block, as in 0.11.0",
+      [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1009, 1010, 1011],
+      "the pairing's block, as in 0.11.0 but 1008 (0.14.0)",
     );
   });
 

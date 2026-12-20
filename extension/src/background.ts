@@ -1,6 +1,7 @@
 // The Tabrika extension: a thin, privileged transport. It attaches the debugger to tabs, runs Chrome DevTools Protocol
 // commands, opens and closes background tabs, and reports what happens. The relay decides everything else.
 import { BUILD } from './build.js';
+import { claim, claimsOf, DOWNLOAD_CLOCK_SLACK_MS, pickDownload } from './downloads.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
 import {
   ASK_MS,
@@ -317,19 +318,29 @@ async function reloadFor(version: string, build?: string): Promise<boolean | 'st
   return true;
 }
 
-/** Downloads may start up to this long before the relay heard of them. */
-const DOWNLOAD_CLOCK_SLACK_MS = 2_000;
+/** chrome.storage.session key: the downloads `findDownload` gave the relay, by the browser's id, newest last. Kept
+ * there, a worker that restarts never gives a file to a second record. */
+const CLAIMED_KEY = 'claimedDownloads';
+let claimTurn: Promise<unknown> = Promise.resolve();
 
-/** The newest finished download of the address that started after the time: the relay tells which download is an
- * agent's from its tab's own events, and only asks here where the browser saved it. */
-async function findDownload(url: string, startedAfter: number): Promise<SavedFile | null> {
-  const items = await chrome.downloads.search({
-    startedAfter: new Date(startedAfter - DOWNLOAD_CLOCK_SLACK_MS).toISOString(),
-    state: 'complete',
-    orderBy: ['-startTime'],
+/** Where the browser saved the finished download of the address that started after the time, when exactly one not
+ * given before matches (downloads.ts): the relay tells which download is an agent's from its tab's own events. One
+ * find at a time, so two never give the same file; one whose given files cannot be read or kept gives none. */
+function findDownload(url: string, startedAfter: number): Promise<SavedFile | null> {
+  const next = claimTurn.then(async () => {
+    const items = await chrome.downloads.search({
+      startedAfter: new Date(startedAfter - DOWNLOAD_CLOCK_SLACK_MS).toISOString(),
+      state: 'complete',
+    });
+    const stored: Record<string, unknown> = await chrome.storage.session.get(CLAIMED_KEY);
+    const claimed = claimsOf(stored[CLAIMED_KEY]);
+    const item = pickDownload(items, url, startedAfter, new Set(claimed));
+    if (item === undefined) return null;
+    await chrome.storage.session.set({ [CLAIMED_KEY]: claim(claimed, item.id) });
+    return { path: item.filename, bytes: item.fileSize };
   });
-  const item = items.find((download) => download.url === url || download.finalUrl === url);
-  return item ? { path: item.filename, bytes: item.fileSize } : null;
+  claimTurn = next.catch(() => {});
+  return next;
 }
 
 // ---- tabs ---------------------------------------------------------------------------------------------------------

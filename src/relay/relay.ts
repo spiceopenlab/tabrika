@@ -667,6 +667,10 @@ export class Relay {
       );
     };
     browser.scopedAgent = (agent) => this.pairings.holding(agent)?.sites !== undefined;
+    browser.pairingOf = (agent) => {
+      const pairing = this.pairings.holding(agent);
+      return pairing?.state === 'allowed' ? pairing.id : undefined;
+    };
     this.held.set(browser, new Set());
     this.browsers.push(browser);
     log(`${browser.name} connected, extension ${browser.version || 'older than 0.2.0'}`);
@@ -914,6 +918,7 @@ export class Relay {
           : {
               ended: () => this.pairingGone(pairing),
               unheld: () => this.notHeld(pairing),
+              writeAllowed: (site) => this.pairings.live(pairing.id)?.writeAllowed?.includes(site) === true,
               ...(pairing.sites === undefined ? {} : { sites: pairing.sites }),
             },
       );
@@ -984,7 +989,11 @@ export class Relay {
         const browsers = await this.servedFor(route.agent, only(route.auth));
         if (browsers === undefined) [status, body] = [403, { error: notAllowedText(route.agent) }];
         else if (route.kind === 'done') body = { closed: await this.done(route.agent, browsers) };
-        else body = { downloads: browsers.flatMap((browser) => browser.downloadsOf(route.agent)) };
+        else {
+          // a pairing's own downloads alone, without where the browser saved them; the relay token's, every one of the name
+          const pairing = only(route.auth)?.id;
+          body = { downloads: browsers.flatMap((browser) => browser.downloadsOf(route.agent, pairing)) };
+        }
       } else if (route?.kind === 'pair' && req.method === 'POST') [status, body] = await this.ask(await readBody(req));
       else if (route?.kind === 'pairState' && req.method === 'GET') {
         const view = isPairingId(route.id) ? this.pairings.claimView(route.id, route.claim) : undefined;
@@ -2175,9 +2184,11 @@ export class Relay {
       }
     }
     const pace = searchParams.get('pace') === 'polite' ? 'polite' : 'fast';
-    // A paired agent reaches the web only: a file: page or an upload could read this Mac's relay token and leave the
-    // pairing's bounds.
-    const webOnly = paired !== undefined || searchParams.get('web') === 'only';
+    // The MCP server's agents ask for the web only (`?web=only`). A pairing that names its sites is held to them
+    // instead, as an agent on this computer is on them (grant.ts: no file: page, no upload of a file it did not send);
+    // one that names none, as only a relay that does not require sites holds, has no list to hold it and stays on the
+    // web only.
+    const webOnly = searchParams.get('web') === 'only' || (paired !== undefined && paired.sites === undefined);
     return { kind: 'connect', agent: value, browser, allTabs, pace, webOnly, auth };
   }
 

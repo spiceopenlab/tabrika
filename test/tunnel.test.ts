@@ -1623,3 +1623,82 @@ describe("a tunnel's proof", () => {
     }
   });
 });
+
+describe("a stopped link's files", () => {
+  /** A meeting point whose room ends only once the test lets it, as one that answers slowly. */
+  class SlowEnd extends MemoryMeetingPoint {
+    private held: Promise<void> | undefined;
+    release: () => void = () => {};
+
+    hold(): void {
+      this.held = new Promise((resolve) => {
+        this.release = resolve;
+      });
+    }
+
+    override async end(id: string, secret: string): Promise<void> {
+      await this.held;
+      return super.end(id, secret);
+    }
+  }
+
+  it('leaves the token file and .check of a new run with the same --token-file, written while the stop ended its room (AT10)', async () => {
+    const meetingPoint = new SlowEnd();
+    const folder = mkdtempSync(join(tmpdir(), 'tabrika-stop-'));
+    const tokenFile = join(folder, 'token.json');
+    /** One `tabrika pair --remote` on the token file: its lines, and its stop. */
+    const start = () => {
+      const lines: string[] = [];
+      const errors: string[] = [];
+      let stop: (signal: NodeJS.Signals) => void = () => {};
+      const run = pairRemote(
+        { agent: 'my-agent', tokenFile, forMs: FOR_MS, remote: meetingPoint.host, sites: [EXAMPLE] },
+        {
+          meetingPoint,
+          home: agentHome(),
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10))),
+          now: Date.now,
+          out: (line) => lines.push(line),
+          err: (line) => errors.push(line),
+          signals: (handler) => {
+            stop = handler;
+            return () => {};
+          },
+        },
+      );
+      return { run, lines, errors, stop: () => stop('SIGTERM') };
+    };
+    const pairingIn = () => (JSON.parse(readFileSync(tokenFile, 'utf8')) as { pairing: string }).pairing;
+    try {
+      const first = start();
+      await eventually(() => first.lines.find((line) => line.startsWith('https://')), 'the first link', 3000);
+      const firstPairing = pairingIn();
+      meetingPoint.hold();
+      first.stop();
+      // its steps stop and remove its own file at once, while the stop still waits for its room to end
+      await eventually(() => !existsSync(tokenFile) || undefined, 'the first file removed', 3000);
+      const second = start();
+      await eventually(() => second.lines.find((line) => line.startsWith('https://')), 'the second link', 3000);
+      const secondPairing = pairingIn();
+      assert.notEqual(secondPairing, firstPairing);
+      // a .check the first run did not write: what the second run writes while the person types the code
+      writeFileSync(checkFileOf(tokenFile), '123 456\n', { mode: 0o600 });
+      meetingPoint.release();
+      assert.equal(await first.run, 143);
+      assert.ok(
+        first.errors.some((line) => line.includes('stopped by SIGTERM')),
+        first.errors.join('\n'),
+      );
+      assert.equal(pairingIn(), secondPairing, "the second run's token file is still there");
+      assert.equal(readFileSync(checkFileOf(tokenFile), 'utf8'), '123 456\n', 'and its .check');
+      // the second run, stopped in turn, removes its own token file, and no .check it did not write
+      second.stop();
+      assert.equal(await second.run, 143);
+      assert.equal(existsSync(tokenFile), false);
+      assert.equal(readFileSync(checkFileOf(tokenFile), 'utf8'), '123 456\n');
+    } finally {
+      meetingPoint.release();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});

@@ -12,7 +12,8 @@ import {
   stringParam,
   toCdpError,
 } from './cdp.ts';
-import { checkCommand, redactEvent, SCOPED_DROPS, type ScopedGrant, type Site, Worlds } from './grant.ts';
+import { FETCH_ANSWERS, FetchGuard } from './fetch-guard.ts';
+import { checkCommand, covers, redactEvent, SCOPED_DROPS, type ScopedGrant, type Site, Worlds } from './grant.ts';
 import { debug } from './log.ts';
 import type { Pace } from './pace.ts';
 import {
@@ -38,6 +39,9 @@ export interface PairedConnection {
   unheld?(): string | undefined;
   /** The sites a pairing that names them is held to (grant.ts): its commands are an allow-list, its events too. */
   readonly sites?: readonly Site[];
+  /** Whether the person allowed the first change on this Write site of the pairing (0.13.0): until then the site is
+   * held as Read, a Fetch change included (fetch-guard.ts). */
+  writeAllowed?(site: string): boolean;
 }
 
 export class Agent implements Client {
@@ -54,6 +58,13 @@ export class Agent implements Client {
   private readonly scope: ScopedGrant | undefined;
   private readonly worlds = new Worlds();
   private readonly requests = new Map<string, string>();
+  /** A scoped pairing's paused requests it was shown, and what its answers may do (fetch-guard.ts). */
+  private readonly fetch: FetchGuard | undefined;
+  /** The sessions a scoped pairing turned Fetch on in: the relay turns it off there when the agent leaves or its
+   * pairing ends, so that no request of its tabs waits for it. */
+  private readonly fetching = new Set<string>();
+  /** The stream handles the relay gave a scoped pairing (Page.printToPDF), each as `<session> <handle>`. */
+  private readonly streams = new Set<string>();
   private readonly socket: WebSocket;
   /** The browser profile it works in. */
   readonly browser: Browser;
@@ -76,15 +87,25 @@ export class Agent implements Client {
     this.pace = pace;
     this.webOnly = webOnly;
     this.paired = paired;
+    const sites = paired?.sites;
     this.scope =
-      paired?.sites === undefined
+      sites === undefined ? undefined : { agent: name, sites, requestUrl: (requestId) => this.requests.get(requestId) };
+    this.fetch =
+      sites === undefined
         ? undefined
-        : { agent: name, sites: paired.sites, requestUrl: (requestId) => this.requests.get(requestId) };
+        : new FetchGuard(
+            name,
+            (host) => sites.find((site) => covers(site.host, host.toLowerCase())),
+            (site) => paired?.writeAllowed?.(site) === true,
+          );
     this.socket = socket;
     this.browser = browser;
     browser.join(this);
     socket.on('message', (data) => void this.receive(data));
-    socket.on('close', () => browser.leave(this));
+    socket.on('close', () => {
+      this.fetchOff();
+      browser.leave(this);
+    });
     socket.on('error', () => socket.terminate());
   }
 
@@ -99,10 +120,27 @@ export class Agent implements Client {
     if (heard !== undefined) this.socket.send(JSON.stringify(heard));
   }
 
-  /** An event as a scoped pairing's agent hears it (grant.ts): only the Network events listed, without sign-in headers
-   * or cookie fields, and nothing of a world that is not a page's main world or its own. */
+  /** An event as a scoped pairing's agent hears it (grant.ts): only the Network events listed and the Fetch pauses of
+   * its sites, without sign-in headers or cookie fields, and nothing of a world that is not a page's main world or its
+   * own. It hears a pause only in a session it turned Fetch on in: one that another agent on the tab asked for is that
+   * agent's alone. A pause it is not shown there the relay answers itself (fetch-guard.ts), unless another agent on the
+   * tab turned Fetch on too: that agent answers it. */
   private scopedEvent(event: Extract<CdpMessage, { method: string }>): CdpMessage | undefined {
-    if (!this.worlds.event(event.sessionId ?? '', event.method, event.params)) return undefined;
+    const session = event.sessionId ?? '';
+    if (!this.worlds.event(session, event.method, event.params)) return undefined;
+    const paused = event.method === 'Fetch.requestPaused' || event.method === 'Fetch.authRequired';
+    if (paused && !this.fetching.has(session)) return undefined;
+    const params = (event.params ?? {}) as Params;
+    const pause = this.fetch?.heard(session, event.method, params, this.onSite(event.sessionId));
+    if (pause !== undefined && pause !== 'show') {
+      if (pause !== 'hide' && !this.browser.fetchingBeside(this, session, true)) {
+        const { method, params: answer } = pause.answer;
+        this.browser
+          .command(this, session, method, answer)
+          .catch((error: unknown) => debug(this.name, `${method} for a request it was not shown:`, error));
+      }
+      return undefined;
+    }
     const heard = redactEvent(event);
     if (heard?.method === 'Network.requestWillBeSent') {
       const { requestId, request } = (heard.params ?? {}) as { requestId?: unknown; request?: { url?: unknown } };
@@ -128,6 +166,7 @@ export class Agent implements Client {
   end(reason: string): void {
     if (this.endedWhy !== undefined) return;
     this.endedWhy = reason;
+    this.fetchOff();
     setImmediate(() => {
       if (this.socket.readyState === WebSocket.OPEN) this.socket.close(1011, closeReason(reason));
       setTimeout(() => this.socket.terminate(), END_GRACE_MS).unref();
@@ -181,21 +220,59 @@ export class Agent implements Client {
         `tabrika: ${method} is not one Tabrika runs (its allow list, src/relay/policy.ts): ask for it in an issue`,
       );
     }
-    // A scoped pairing's own allow list, after the relay's. What the relay drops for every agent because it would bring
-    // the browser forward or change its windows is dropped for it too (`SCOPED_DROPS`); the rest of what it drops
-    // (downloads, closing the browser) it is refused by name.
+    // A scoped pairing's own allow list, after the relay's. What the relay drops for every agent because it would
+    // bring the browser forward, change its windows or change where it saves files is dropped for it too
+    // (`SCOPED_DROPS`); the rest of what it drops (closing or crashing the browser) it is refused by name.
     if (judged === 'drop' && (this.scope === undefined || SCOPED_DROPS.has(method))) return {};
     if (this.scope !== undefined) this.checkScoped(method, params, sessionId);
     if (judged === 'drop') return {};
-    // Its tabs' frames and workers get no session of their own: the relay could not turn off their service worker and
-    // their downloads before they run, so it never asks the browser to attach them.
+    // Its tabs' frames and workers get no session of their own: the relay could not turn off their service worker
+    // before they run, so it never asks the browser to attach them.
     if (this.scope !== undefined && method === 'Target.setAutoAttach') return {};
     if (sessionId === undefined) return this.browserCommand(method, params);
+    // before it runs: a request the browser pauses at once, ahead of the answer, finds Fetch on for it
+    if (this.scope !== undefined && method === 'Fetch.enable') this.fetching.add(sessionId);
     const result = await this.browser.command(this, sessionId, method, commandWithoutCookies(method, params));
     if (method === 'Page.createIsolatedWorld') {
       this.worlds.madeContext(sessionId, (result as { executionContextId?: unknown } | undefined)?.executionContextId);
     }
+    if (this.scope !== undefined) this.ranScoped(method, params, sessionId, result);
     return result;
+  }
+
+  /** Notes what a scoped pairing's command that ran gave it: Fetch off in the session, a paused request answered, a
+   * stream handle given or closed. */
+  private ranScoped(method: string, params: Params, sessionId: string, result: unknown): void {
+    if (method === 'Fetch.disable') this.fetching.delete(sessionId);
+    else if (FETCH_ANSWERS.has(method)) this.fetch?.answered(sessionId, params);
+    else if (method === 'IO.close' && typeof params.handle === 'string') {
+      this.streams.delete(`${sessionId} ${params.handle}`);
+    } else if (method === 'Page.printToPDF') {
+      const stream = (result as { stream?: unknown } | undefined)?.stream;
+      if (typeof stream === 'string') this.streams.add(`${sessionId} ${stream}`);
+    }
+  }
+
+  /** Turns Fetch off in each session a scoped pairing turned it on in (or in one of them), once: as it leaves, as its
+   * pairing ends, or as it detaches from a tab. Not where another session on the tab still has it on: the tab has one
+   * Fetch, and that session's requests still wait for its answers. As the pairing goes, its own other sessions go too,
+   * so only another agent's session keeps Fetch on; as it detaches one session, its own other session on the tab
+   * keeps it on as well. */
+  private fetchOff(only?: string): void {
+    const leaving = only === undefined;
+    for (const session of leaving ? [...this.fetching] : [only]) {
+      if (!this.fetching.delete(session) || this.browser.fetchingBeside(this, session, leaving)) continue;
+      this.browser
+        .relayCommand(this, session, 'Fetch.disable', {})
+        .catch((error: unknown) => debug(this.name, 'Fetch.disable as it left:', error));
+    }
+  }
+
+  /** Whether the tab of a session is on one of a scoped pairing's sites, or on about:blank (or not known yet). */
+  private onSite(sessionId: string | undefined): boolean {
+    const url = sessionId === undefined ? undefined : this.browser.tabUrl(this, sessionId);
+    const host = url === undefined ? '' : tabHostOf(url);
+    return host === '' || (this.scope?.sites.some((site) => covers(site.host, host.toLowerCase())) ?? false);
   }
 
   /** Refuses what a scoped pairing may not run (grant.ts `checkCommand`), and notes the worlds it makes. */
@@ -209,6 +286,11 @@ export class Agent implements Client {
         ...this.scope,
         context: (context) => this.worlds.allows(session, context),
         worldName: (name) => this.worlds.hasName(name),
+        fetch: (answer, answerParams) =>
+          this.fetch === undefined
+            ? `tabrika: ${this.name} has no paused request`
+            : this.fetch.refusal(session, answer, answerParams),
+        stream: (handle) => typeof handle === 'string' && this.streams.has(`${session} ${handle}`),
       },
       method,
       params,
@@ -240,9 +322,12 @@ export class Agent implements Client {
       case 'Target.attachToTarget':
         if (params.flatten !== true) throw new CdpError('tabrika supports flat sessions only (flatten: true)');
         return { sessionId: await this.browser.attach(this, stringParam(params, 'targetId')) };
-      case 'Target.detachFromTarget':
-        this.browser.detach(this, stringParam(params, 'sessionId'));
+      case 'Target.detachFromTarget': {
+        const session = stringParam(params, 'sessionId');
+        this.fetchOff(session);
+        this.browser.detach(this, session);
         return {};
+      }
       case 'Target.createTarget': {
         // Always a background tab in the agent's group, whatever the agent asks for.
         const url = typeof params.url === 'string' && params.url !== '' ? params.url : 'about:blank';

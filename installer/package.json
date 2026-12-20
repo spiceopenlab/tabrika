@@ -1,6 +1,6 @@
 {
   "name": "tabrika",
-  "version": "0.13.3",
+  "version": "0.14.0",
   "description": "Installs Tabrika: AI agents use your own browser, with your sign-ins, in background tabs. macOS and Windows.",
   "license": "MIT",
   "type": "module",

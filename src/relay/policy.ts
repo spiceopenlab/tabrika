@@ -1,5 +1,7 @@
 // What agents may do in the person's browser, whatever they ask. A guardrail against a confused or misled agent, not a
-// security boundary: an agent that holds the token can still run JavaScript in any tab it sees (Runtime.evaluate).
+// security boundary: an agent that holds the token can still run JavaScript in any tab it sees (Runtime.evaluate). A
+// paired agent gets the same list on the sites the person kept on its card, less what grant.ts names (traces, the
+// clipboard keys); the checks there, and the browser's own rules (the extension), hold it to those sites.
 
 /** Answered with an empty result and never run: they would bring the browser forward, change its windows, or change
  * where it saves files. */
@@ -15,8 +17,8 @@ const DROPPED = new Set([
   'Page.setDownloadBehavior',
 ]);
 
-/** Refused by name: they read or change the person's cookies, site data or permissions, or turn off certificate
- * checks. */
+/** Refused by name to every agent, paired or not: they read or change the person's cookies, site data or permissions,
+ * or turn off certificate checks. */
 const BLOCKED = new Set([
   'Network.getAllCookies',
   'Network.getCookies',
@@ -65,7 +67,15 @@ const ALLOWED = new Set(
       'setTouchEmulationEnabled',
       'setUserAgentOverride',
     ],
-    Fetch: ['enable', 'disable', 'continueRequest', 'continueWithAuth', 'failRequest', 'fulfillRequest'],
+    Fetch: [
+      'enable',
+      'disable',
+      'continueRequest',
+      'continueResponse',
+      'continueWithAuth',
+      'failRequest',
+      'fulfillRequest',
+    ],
     IO: ['read', 'close'],
     Input: ['dispatchKeyEvent', 'dispatchMouseEvent', 'dispatchTouchEvent', 'insertText'],
     Network: [
@@ -253,7 +263,7 @@ export function localNetworkRefusal(
   } catch {
     return undefined; // not an address the browser opens; the other checks refuse what it is
   }
-  // a paired agent opens web addresses only: the web-only check refuses every other scheme, in its own words
+  // a paired agent opens web addresses only: its sites (grant.ts, openRefusal) refuse every other scheme, in their own words
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
   return isLocalNetworkHost(url.hostname)
     ? `tabrika: ${agent} may not open local or private network addresses`
@@ -317,7 +327,10 @@ export function commandWithoutCookies(method: string, params: Json): Json {
   if (method === 'Network.setExtraHTTPHeaders') return { ...params, headers: withoutCookieHeaders(params.headers) };
   if (method === 'Fetch.continueRequest' && params.headers !== undefined)
     return { ...params, headers: withoutCookieHeaders(params.headers) };
-  if (method === 'Fetch.fulfillRequest' && params.responseHeaders !== undefined)
+  if (
+    (method === 'Fetch.fulfillRequest' || method === 'Fetch.continueResponse') &&
+    params.responseHeaders !== undefined
+  )
     return { ...params, responseHeaders: withoutCookieHeaders(params.responseHeaders) };
   return params;
 }

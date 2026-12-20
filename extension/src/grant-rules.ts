@@ -66,7 +66,7 @@ const READ_METHODS = ['get', 'head', 'options'] as const;
 const SCHEME = '^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?';
 const PORT_AND_END = '\\.?(?::[0-9]+)?(?:[/?#]|$)';
 const hostOf = (host: string): string => `${SCHEME}(?:${host})${PORT_AND_END}`;
-/** Each pattern's rule id in a pairing's block, from its `firstId` (`+8` is the file rule). */
+/** Each pattern's rule id in a pairing's block, from its `firstId` (`+8` was the file rule, `RETIRED`). */
 const LOCAL_RULES: readonly { offset: number; regexFilter: string }[] = [
   { offset: 7, regexFilter: hostOf('[^/?#:@.\\[]+') },
   {
@@ -87,9 +87,10 @@ const LOCAL_RULES: readonly { offset: number; regexFilter: string }[] = [
 ];
 export const LOCAL_ADDRESSES: readonly string[] = LOCAL_RULES.map(({ regexFilter }) => regexFilter);
 
-/** A response that asks the browser to save it as a file: its `content-disposition` starts with `attachment`, in any
- * case (Chrome matches a header's values without case). */
-const ATTACHMENT = [{ header: 'content-disposition', values: ['attachment*'] }];
+/** Ids of a pairing's block no rule takes any more, from its `firstId`: `+8` blocked a page or frame a site sent as a
+ * file to save until 0.14.0, when a pairing's downloads opened. It stays unused, so that no other rule moves, and a rule
+ * read back there is removed (`connectPlan`). */
+const RETIRED = [8];
 
 export interface RuleCondition {
   tabIds: number[];
@@ -99,8 +100,6 @@ export interface RuleCondition {
   initiatorDomains?: string[];
   excludedRequestMethods?: ('get' | 'head' | 'options')[];
   regexFilter?: string;
-  /** Matches a response with one of these headers, each value a case-blind pattern with `*` (Chrome 128 and later). */
-  responseHeaders?: { header: string; values: string[] }[];
 }
 
 export interface HeaderEdit {
@@ -167,10 +166,9 @@ const sortedHosts = (sites: readonly Site[]): string[] => sites.map(({ host }) =
  * styles, images, fonts and media off its sites lose the request's `cookie` and `authorization` and the answer's
  * `set-cookie`; `+3` and `+4` (with a Read site): anything but GET, HEAD and OPTIONS to and from a Read site; `+5` and
  * `+6`: sockets to and from a Read site, which a method does not hold; `+7` and `+9` to `+11`: anything to a local or
- * private address (`LOCAL_ADDRESSES`, one rule per pattern); `+8`: a page or frame a site sends as a file to save,
- * since Chrome may refuse the relay's download ban to an extension's debugger. A Write site the person has not allowed
- * its first change on (`writeAllowed`, 0.13.0; none when not given) gets the Read rules, `+3` to `+6`: a missed signal
- * leaves a site Read, never Write. */
+ * private address (`LOCAL_ADDRESSES`, one rule per pattern); `+8` is unused (`RETIRED`). A Write site the person has
+ * not allowed its first change on (`writeAllowed`, 0.13.0; none when not given) gets the Read rules, `+3` to `+6`: a
+ * missed signal leaves a site Read, never Write. */
 export function rulesFor(
   grant: { sites: readonly Site[] },
   at: { firstId: number; tabIds: readonly number[]; writeAllowed?: readonly string[] | undefined },
@@ -221,10 +219,6 @@ export function rulesFor(
     ...LOCAL_RULES.map(({ offset, regexFilter }) =>
       block(firstId + offset, { resourceTypes: [...ALL_TYPES], regexFilter }),
     ),
-    block(firstId + 8, {
-      resourceTypes: ['main_frame', 'sub_frame'],
-      responseHeaders: ATTACHMENT.map(({ header, values }) => ({ header, values: [...values] })),
-    }),
   );
   rules.sort((a, b) => a.id - b.id);
   return rules;
@@ -359,7 +353,8 @@ export function pairingsPlan(grants: readonly HeldGrant[], list: readonly Pairin
 }
 
 /** At each connection to the relay, on each relay list, when site access comes back and every minute: rules not on the
- * profile's rule list are removed; a pairing past its end (`now`) whose alarm has not come yet ends as at its alarm, its
+ * profile's rule list, and a rule on a retired id of a held pairing's block (`RETIRED`, kept by an older version), are
+ * removed; a pairing past its end (`now`) whose alarm has not come yet ends as at its alarm, its
  * tabs first; a live pairing whose rules read back miss one of its open tabs gets them again; then each live pairing is
  * checked and said held (`grantHeld`, `heldPlan`) where the connection has not heard so, or its rules were just set
  * again. While the extension lacks site access On all sites, the rules cannot act: every live pairing's tabs close and
@@ -373,7 +368,8 @@ export function connectPlan(
 ): GrantStep[] {
   const steps: GrantStep[] = [];
   const blocks = new Set(grants.flatMap(({ firstId }) => blockIds(firstId)));
-  const stray = readBack.map(({ id }) => id).filter((id) => id >= FIRST_ID && !blocks.has(id));
+  const retired = new Set(grants.flatMap(({ firstId }) => RETIRED.map((offset) => firstId + offset)));
+  const stray = readBack.map(({ id }) => id).filter((id) => id >= FIRST_ID && (!blocks.has(id) || retired.has(id)));
   if (stray.length > 0) steps.push({ removeRules: stray });
   const ended = (grant: HeldGrant): boolean => now !== undefined && !(endOf(grant) > now);
   for (const grant of grants) if (ended(grant)) steps.push(...alarmPlan(grant.id));

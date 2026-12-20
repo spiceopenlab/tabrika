@@ -2,6 +2,7 @@
 // the key proof (0.12.0), an agent's own folder, the browser profile's key the fake extension holds, and a fake key
 // signer; and, for the check at Allow (0.13.1), a fake of the computer's own check. Every key here is made for the test,
 // in memory or in a temporary folder: never the person's; and no test runs the computer's real check.
+import assert from 'node:assert/strict';
 import { generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
@@ -16,9 +17,11 @@ import type {
   Event,
   KeyVerdict,
   Operation,
+  PairGrant,
   Request,
   SavedFile,
   SignedKey,
+  Site,
   Target,
 } from '../extension/src/protocol.ts';
 import type { Env } from '../src/platform/system.ts';
@@ -627,4 +630,115 @@ export function refusal(url: string, headers: Record<string, string> = AUTH): Pr
     });
     ws.once('error', () => {});
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A scoped pairing (0.11.0): the person's Brave profile on a relay, an ask, the person's Allow, and the paired agent.
+
+export const HOUR = 3_600_000;
+export const CRM: Site = { host: 'crm.example.com', write: true };
+export const MAIL: Site = { host: 'mail.example.com', write: false };
+export const INSTALL = 'A'.repeat(22);
+
+export const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+export interface Ctx {
+  relay: TestRelay;
+  brave: FakeExtension;
+  notices: string[];
+}
+
+/** Runs a test with a relay and the person's Brave profile on it, and stops both whatever happens. */
+export async function withRelay(options: RelayOptions, test: (ctx: Ctx) => Promise<void>): Promise<void> {
+  const notices: string[] = [];
+  const relay = await startRelay({ notify: (text) => notices.push(text), ...options });
+  const brave = await FakeExtension.connect(
+    relay.config.socketPath,
+    'Brave Browser',
+    VERSION,
+    'someone',
+    undefined,
+    INSTALL,
+  );
+  try {
+    await until(() => relay.relay.browserNames().length === 1 || undefined, 'brave');
+    await test({ relay, brave, notices });
+  } finally {
+    brave.close();
+    await relay.stop();
+  }
+}
+
+export type Answer = { status: number; body: Record<string, unknown> };
+export async function call(relay: TestRelay, path: string, init: RequestInit = {}): Promise<Answer> {
+  const response = await fetch(`http://127.0.0.1:${relay.config.port}${path}`, init);
+  return { status: response.status, body: (await response.json().catch(() => ({}))) as Record<string, unknown> };
+}
+export const post = (relay: TestRelay, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+  call(relay, path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+export type Link = { id: string; code: string; claim: string; body: Record<string, unknown> };
+export async function ask(relay: TestRelay, body: Record<string, unknown>): Promise<Link> {
+  const answer = await post(relay, '/pair', body);
+  assert.equal(answer.status, 201, JSON.stringify(answer.body));
+  const [, id = '', code = ''] = /\/pair\/([^#]+)#(.+)$/.exec(String(answer.body.link)) ?? [];
+  return { id, code, claim: String(answer.body.claim), body: answer.body };
+}
+export const claimState = (relay: TestRelay, link: Link) =>
+  call(relay, `/pair/${link.id}/state`, { headers: { authorization: `Claim ${link.claim}` } });
+
+/** The person opens the link: its page asks. */
+export async function opened(brave: FakeExtension, link: { id: string; code: string }, tabId = 70) {
+  brave.send({ event: 'pairOpened', tabId, id: link.id, code: link.code });
+  return until(
+    () => brave.sent('pairPrompt').find((prompt) => prompt.link === link.id && prompt.state === 'ask'),
+    'the ask',
+  );
+}
+export function answer(
+  brave: FakeExtension,
+  link: { id: string; code: string },
+  grant?: PairGrant,
+  allow = true,
+): void {
+  brave.send({ event: 'pairAnswer', id: link.id, code: link.code, allow, ...(grant === undefined ? {} : { grant }) });
+}
+/** The asker sees the Allow and takes the token. */
+export async function taken(relay: TestRelay, link: Link): Promise<Record<string, unknown>> {
+  const body = await until(async () => {
+    const shown = (await claimState(relay, link)).body;
+    return shown.state === 'allowed' ? shown : undefined;
+  }, 'the Allow');
+  assert.equal(
+    (await post(relay, `/pair/${link.id}/ack`, undefined, { authorization: `Claim ${link.claim}` })).status,
+    200,
+  );
+  return body;
+}
+/** my-agent asks for crm.example.com (Write) and mail.example.com (Read), and the person allows what `kept` says. */
+export async function scoped(ctx: Ctx, kept: PairGrant = { sites: [CRM, MAIL], forMs: HOUR }) {
+  const link = await ask(ctx.relay, { agent: 'my-agent', sites: [CRM, MAIL] });
+  await opened(ctx.brave, link);
+  answer(ctx.brave, link, kept);
+  const body = await taken(ctx.relay, link);
+  return { link, token: String(body.token) };
+}
+/** The paired agent, connected once the browser holds its sites. */
+export async function connected(ctx: Ctx, token: string): Promise<AgentClient> {
+  return until(
+    () => AgentClient.connect(ctx.relay.url('/devtools/browser/my-agent'), bearer(token)).catch(() => undefined),
+    'the paired agent connecting',
+  );
+}
+/** The agent opens a tab on a kept site and attaches to it. */
+export async function tabOf(ctx: Ctx, mine: AgentClient) {
+  const { targetId } = await mine.run('Target.createTarget', { url: 'https://crm.example.com/' });
+  const sessionId = await mine.attach(String(targetId));
+  const tab = [...ctx.brave.tabs.values()].find((each) => each.targetId === targetId);
+  assert.ok(tab !== undefined);
+  return { sessionId, tab };
 }
