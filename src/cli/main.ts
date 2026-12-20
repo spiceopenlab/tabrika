@@ -47,6 +47,7 @@ import { meetingPointCommand } from './meeting-point.ts';
 import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
 import { agentBrowserProblem, pathAdvice, windowsPathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
+import { downloadTarget, type TransferIo, type TransferRelay, download as takeDownload, upload } from './transfer.ts';
 import {
   BROWSER_AWAY,
   NOT_PAIRED_YET,
@@ -79,6 +80,7 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
 
   tabrika <agent-browser command> [args]   e.g. tabrika open https://mail.google.com; tabrika snapshot -i
   tabrika download <selector> <path>       click what starts a download and copy the file to the path
+  tabrika upload <selector> <file…>        put files in a file field (a paired agent sends them to Tabrika first)
   tabrika downloads                        the downloads your tabs started, and where each file is
   tabrika status                           the relay, the browsers connected, and your agent name
   tabrika version                          the versions of this code, the relay and each browser's extension
@@ -426,8 +428,16 @@ function fail(code: number, message: string): never {
 }
 
 /** Clicks what starts a download in the agent's tab, waits for the browser to save the file, and copies it to the path
- * (a folder, or a path ending in `/`, keeps the file's name). The browser's own copy stays in the person's downloads, like any download. */
-async function download(relay: RelayClient, browser: AgentBrowser, agent: string, args: string[]): Promise<number> {
+ * (a folder, or a path ending in `/`, keeps the file's name). The browser's own copy stays in the person's downloads,
+ * like any download. A paired agent (`transfer`) hears of its download without where it was saved, and takes its bytes
+ * from the relay (transfer.ts, 0.15.0). */
+async function download(
+  relay: RelayClient,
+  browser: AgentBrowser,
+  agent: string,
+  args: string[],
+  transfer?: { relay: TransferRelay; io: TransferIo },
+): Promise<number> {
   const [selector, path] = args;
   if (selector === undefined || path === undefined || args.length !== 2) {
     return fail(2, 'usage: tabrika download <selector> <path>');
@@ -450,21 +460,13 @@ async function download(relay: RelayClient, browser: AgentBrowser, agent: string
     if (waited > DOWNLOAD_FINISH_MS) return fail(6, `tabrika: ${found?.url} still downloading after 10 minutes.`);
     await new Promise((resolve) => setTimeout(resolve, DOWNLOAD_POLL_MS));
   }
-  if (found.state === 'completed' && found.path === undefined) {
-    // a pairing hears of its downloads without where the browser saved them (0.14.0)
-    return fail(
-      6,
-      `tabrika: ${found.url} was saved in the person's downloads; a paired agent gets the file itself from Tabrika 0.15.0.`,
-    );
+  if (found.state === 'completed' && transfer !== undefined) {
+    return takeDownload(transfer.relay, agent, found, path, transfer.io);
   }
   if (found.state !== 'completed' || found.path === undefined) {
     return fail(6, `tabrika: the download of ${found.url} ${found.state === 'canceled' ? 'was canceled' : 'failed'}.`);
   }
-  let target = resolve(path);
-  const folder =
-    (WINDOWS ? /[\\/]$/.test(path) : path.endsWith('/')) ||
-    statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
-  if (folder) target = resolve(target, basename(found.path));
+  const target = downloadTarget(path, basename(found.path), WINDOWS);
   mkdirSync(dirname(target), { recursive: true });
   // Never over a file that is there: a page chooses what it downloads, and a path given by a misled agent could be any.
   try {
@@ -857,8 +859,24 @@ async function main(args: string[]): Promise<number> {
     browser.begin();
   }
   writeFileSync(connectedTo, current);
+  // A paired agent's files cross to the person's computer through the relay (0.15.0), local or through the tunnel:
+  // what it uploads it sends there first, and what it downloads comes back as bytes.
+  const transfer =
+    paired === undefined
+      ? undefined
+      : {
+          relay: { port: config.port, token: config.token.toString(), version: status.relay },
+          io: {
+            run: (args: string[]) => browser.run(args),
+            out: (line: string) => console.log(line),
+            err: (line: string) => console.error(line),
+          },
+        };
+  if (argv[0] === 'upload' && transfer !== undefined && process.env.TABRIKA_WEB_ONLY !== '1') {
+    return upload(transfer.relay, agent, argv.slice(1), transfer.io);
+  }
   // agent-browser's own download refuses a browser it did not launch: Tabrika's follows the browser's download instead.
-  if (argv[0] === 'download') return download(relay, browser, agent, argv.slice(1));
+  if (argv[0] === 'download') return download(relay, browser, agent, argv.slice(1), transfer);
   const result = await runResuming(argv, {
     run: (args) => browser.run(args),
     relayUp: async () => hasBrowser(await relay.ensure()),

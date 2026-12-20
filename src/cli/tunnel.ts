@@ -865,7 +865,8 @@ export async function startTunnel(tokenFile: string, options: TunnelOptions = {}
   const seat = seatSecret(key, 'agent');
   // A pair that stopped between keeping K and keeping the seat's new secret: register it now.
   if (file.agentSeat !== seat) await reseatAgent(meetingPoint, tokenFile, file, seat);
-  const server = createServer();
+  // no limit on a whole request's time: an upload of a large file may take minutes; the relay cuts one that stalls
+  const server = createServer({ requestTimeout: 0 });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {

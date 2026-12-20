@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.14.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.15.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.14.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.15.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -180,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.14.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.15.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -233,17 +233,28 @@ tabrika open https://mail.google.com
 tabrika snapshot -i
 tabrika click @e3
 tabrika download '#export' ~/reports/   # clicks, waits for the browser to save the file, copies it there
+tabrika upload '#file' ./report.pdf     # puts the file in the form's file field
 tabrika done          # closes your tabs and ends your session
 ```
 
 Any agent-browser command works after `tabrika`. `tabrika download` replaces agent-browser's own, which refuses a
 browser it did not launch: it follows the download the click starts in the agent's own tab (never one of yours),
 waits for the browser to save it where it saves every download, and copies the file to the path. The browser's copy
-stays in your downloads folder, like any download. `tabrika downloads` lists what the agent's tabs downloaded. A
-paired agent's download (0.14.0) is saved in your downloads folder the same way, but the agent gets no copy and no
-path: `tabrika download` says the file was saved in your downloads and exits 6, and `tabrika downloads` lists the
-pairing's own downloads without their path. It gets the file itself from 0.15.0. The
-browser shows its downloads bubble when a download starts, so while an agent works and you are in another app, and
+stays in your downloads folder, like any download. `tabrika downloads` lists what the agent's tabs downloaded.
+
+A paired agent, on your computer or another one, does the same with its token file (0.15.0). `tabrika download` saves
+the file in your downloads folder as above, then takes its bytes from your relay (through the meeting point for a remote
+agent) into the path the agent named, on the agent's own computer, once: your relay gives each download in full one
+time, at most 4 at once; `tabrika downloads` lists the pairing's own downloads without where they were saved. `tabrika
+upload <selector> <file…>` names the agent's own files: it sends each to your relay, which keeps it in the pairing's own
+folder on your computer (`uploads/<pairing>/` in Tabrika's folder) until the pairing ends, then puts them in the form,
+and your relay gives the browser its saved copy of each in place of the agent's path. A paired agent uploads only files
+it sent. It refuses a folder, a shared folder's path (`\\host\share`, `//host/share`) and a file over 100 MB before
+sending anything; your relay takes at most 500 MB and 100 files from one pairing and always leaves 1 GB free on your
+disk. Against a relay older than 0.15.0 both say to update Tabrika on your computer. An agent with the relay token
+uploads and downloads as before.
+
+The browser shows its downloads bubble when a download starts, so while an agent works and you are in another app, and
 while an agent's download runs, the extension keeps the bubble quiet (its `downloads.ui` permission); it is back the
 moment you return to the browser, and every download stays listed on the downloads page. A download can still bring
 the browser to the front for a second or two (see the known limits below).
@@ -330,10 +341,10 @@ What a pairing gives the agent:
   sign-ins, and what it does shows as yours. It reaches no other site (see Site limits, below), and never sees your
   tabs, a `file:` page or a file of your computer.
 - **On those sites, what an agent on your computer does (0.14.0).** Local or remote, it gets the relay's whole list
-  there: network mocks and rewrites, extra headers, PDFs as streams, downloads (into your downloads folder) and
-  WebMCP. Its limit is what you allow: its sites, Read or Write each, and a Write site's first change. Uploads come in
-  0.15.0 (`tabrika upload`, of files the agent sends); cookies and site storage stay closed to every agent, a tab's
-  frames get no session of their own yet, and a trace is refused to it, as one records your other tabs.
+  there: network mocks and rewrites, extra headers, PDFs as streams, downloads (into your downloads folder, their bytes
+  to the agent from 0.15.0), uploads of files it sends (`tabrika upload`, 0.15.0) and WebMCP. Its limit is what you
+  allow: its sites, Read or Write each, and a Write site's first change. Cookies and site storage stay closed to every
+  agent, a tab's frames get no session of their own yet, and a trace is refused to it, as one records your other tabs.
 - **Kept off addresses that name your own network.** It may not open an address that names this computer, a private
   network or a link-local one: `localhost`, a name with no dot (`router`), `.local`, `.lan`, `.internal` and
   `.home.arpa` names, `127.0.0.1`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `100.64.x.x` to
@@ -387,7 +398,11 @@ use a tab:
   intercepts keeps its method (GET, HEAD or OPTIONS), with no body and no method-override header; it never sends one
   to another host.
 - Its downloads land in your downloads folder, as yours do. It hears of the ones its own tabs started, never another
-  pairing's, and not where they were saved.
+  pairing's, and not where they were saved; from 0.15.0 `tabrika download` takes their bytes through the relay.
+- It uploads only files it sent (0.15.0): it names its own files, `tabrika upload` sends them to the relay, which keeps
+  them in the pairing's own folder on your computer until the pairing ends, under its caps (100 MB a file, 500 MB and
+  100 files a pairing, 1 GB left free), and the browser gets those saved copies in place of the agent's paths. A path to
+  any other file of your computer is refused.
 - Addresses that name this computer, a private network or a link-local one (`localhost`, `192.168.x.x` and the rest)
   are blocked for the agent's tabs, whatever the site asks them to load.
 - A tab a page of the agent's opens is a pairing tab too; if its first address is not one of the sites, it is closed
@@ -579,7 +594,7 @@ pages and upload any file you can read, as an agent with a shell could; the MCP 
   the headers it sets;
 - for an agent limited to the web (the MCP server's), it refuses any address but http, https and about:blank, and
   putting a file of the computer in a form; a paired agent is held to its sites instead, and puts in a form only a file
-  it sent (from 0.15.0);
+  it sent with `tabrika upload` (from 0.15.0);
 - it ignores bringing a window or tab to the front, resizing or closing windows, changing where downloads are saved, for
   every agent, a paired one included;
 - it refuses closing a tab the agent did not open.

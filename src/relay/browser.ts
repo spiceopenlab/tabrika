@@ -199,6 +199,15 @@ export class Browser {
     return mine.filter((download) => download.pairing === pairing).map(({ path: _path, ...download }) => download);
   }
 
+  /** Where the browser saved a finished download of the agent's own tabs, by its id (0.15.0: its bytes reach the agent
+   * through the relay). Asked by a pairing, only one its own tabs started; undefined for any other. */
+  savedFile(agent: string, id: string, pairing?: string): string | undefined {
+    const download = this.downloads.get(id)?.download;
+    if (download?.agent !== agent || download.state !== 'completed') return undefined;
+    if (pairing !== undefined && download.pairing !== pairing) return undefined;
+    return download.path;
+  }
+
   /** The agent's own tabs, whether it is connected or not. */
   async tabsOf(agent: string): Promise<Target[]> {
     return (await this.allTargets()).filter((target) => target.agent === agent);

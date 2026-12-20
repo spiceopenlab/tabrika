@@ -9,12 +9,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, request as httpRequest, type OutgoingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -31,6 +35,7 @@ import {
   updateTokenFile,
   writeNewTokenFile,
 } from '../src/cli/pair.ts';
+import { download, OLD_RELAY, savedName, type TransferIo, upload } from '../src/cli/transfer.ts';
 import {
   checkFileOf,
   NOT_BOUND,
@@ -43,6 +48,7 @@ import {
   tunnelFor,
   tunnelInfoPath,
 } from '../src/cli/tunnel.ts';
+import type { Download } from '../src/relay/browser.ts';
 import { pairingProof } from '../src/relay/pairing.ts';
 import {
   BrowserEnd,
@@ -679,5 +685,186 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     );
     pairing.end.stop();
     relay.stop();
+  });
+
+  describe("a paired agent's files through its token file (AT14)", () => {
+    /** The person's relay as a token file reaches it, here or through the tunnel: it keeps each file sent and names
+     * where, and serves download 7's bytes. It records every request, the bytes of each. */
+    function fileRelay(served: Buffer) {
+      const seen: { method: string; url: string; authorized: boolean; bytes: Buffer }[] = [];
+      const token = randomSecret();
+      const server = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          const url = req.url ?? '/';
+          seen.push({
+            method: req.method ?? '',
+            url,
+            authorized: req.headers.authorization === `Bearer ${token}`,
+            bytes: Buffer.concat(chunks),
+          });
+          const send = (status: number, body: unknown) => {
+            res.writeHead(status, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(body));
+          };
+          const name = new URL(url, 'http://relay').searchParams.get('name');
+          if (req.method === 'PUT' && url.startsWith('/files/qa-remote?')) {
+            return send(201, { path: `/Users/person/.tabrika/uploads/P/0123456789abcdef/${name}` });
+          }
+          if (req.method === 'GET' && url === '/downloads/qa-remote/9') {
+            return send(410, { error: "tabrika: qa-remote's pairing already took download 9", taken: true });
+          }
+          if (req.method === 'GET' && url === '/downloads/qa-remote/7') {
+            res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': served.length });
+            return res.end(served);
+          }
+          return send(404, { error: 'not found' });
+        });
+      });
+      return { server, seen, token };
+    }
+
+    function io() {
+      const ran: string[][] = [];
+      const out: string[] = [];
+      const errors: string[] = [];
+      const value: TransferIo = {
+        run: (args) => {
+          ran.push(args);
+          return { status: 0, stdout: '✓ Done\n', stderr: '' };
+        },
+        out: (line) => out.push(line),
+        err: (line) => errors.push(line),
+      };
+      return { value, ran, out, errors };
+    }
+
+    it('sends each file with PUT /files and its own path, uploads by that path, refuses before sending, and downloads bytes alone', async () => {
+      const served = Buffer.from(Array.from({ length: 4096 }, (_, at) => at % 251));
+      const relay = fileRelay(served);
+      await new Promise<void>((resolve) => relay.server.listen(0, '127.0.0.1', resolve));
+      const { port } = relay.server.address() as AddressInfo;
+      try {
+        // a token file, as `tabrika pair` writes it on this computer (a remote one's tunnel answers the same)
+        const tokenFile = newPath();
+        writeFileSync(
+          tokenFile,
+          JSON.stringify({
+            v: 1,
+            relay: `http://127.0.0.1:${port}`,
+            pairing: randomId(),
+            token: relay.token,
+            agent: 'qa-remote',
+          }),
+          { mode: 0o600 },
+        );
+        const file = readTokenFile(tokenFile);
+        assert.ok(!isRemote(file));
+        const to = { port: file.port, token: file.token, version: '0.15.0' };
+
+        const x = join(folder, 'x');
+        mkdirSync(x);
+        const report = join(x, 'report.pdf');
+        const bytes = Buffer.from(Array.from({ length: 2048 }, (_, at) => (at * 7) % 256));
+        writeFileSync(report, bytes);
+        // named through a symlinked folder: the file's own path, every symlink followed, is what the relay notes it by,
+        // and what agent-browser, which checks the file on this computer, is given; never the person's saved path
+        const linked = join(folder, 'linked');
+        symlinkSync(x, linked);
+        const own = realpathSync(report);
+        const sent = io();
+        const named = join(linked, 'report.pdf');
+        assert.equal(await upload(to, file.agent, ['#file', named], sent.value), 0, sent.errors.join('\n'));
+        assert.deepEqual(
+          relay.seen.map(({ method, url, authorized }) => {
+            const { pathname, searchParams } = new URL(url, 'http://relay');
+            return { method, pathname, name: searchParams.get('name'), from: searchParams.get('from'), authorized };
+          }),
+          [{ method: 'PUT', pathname: '/files/qa-remote', name: 'report.pdf', from: own, authorized: true }],
+        );
+        assert.notEqual(own, named);
+        assert.ok(relay.seen[0]?.bytes.equals(bytes), 'the bytes of the file');
+        assert.deepEqual(sent.ran, [['upload', '#file', own]]);
+        assert.deepEqual(sent.out, ['✓ Done']);
+
+        // refused before anything is sent: a folder, a shared folder's path, a file over 100 MB, with a good one beside
+        const big = join(x, 'big.bin');
+        writeFileSync(big, '');
+        truncateSync(big, 100 * 1024 * 1024 + 1); // sparse: no disk taken
+        for (const [files, why] of [
+          [[report, x], /is a folder/],
+          [['\\\\host\\share\\a'], /shared folder/],
+          [['//host/share/a'], /shared folder/],
+          [[big, report], /over 100 MB/],
+          [[join(x, 'gone.pdf')], /is not there/],
+        ] as const) {
+          const refused = io();
+          assert.equal(await upload(to, file.agent, ['#file', ...files], refused.value), 2);
+          assert.match(refused.errors.join('\n'), why);
+          assert.deepEqual(refused.ran, []);
+        }
+        assert.equal(relay.seen.length, 1, 'nothing more was sent');
+
+        // a relay older than 0.15.0: by its version before anything is sent, or by its 404 on the route
+        const older = io();
+        assert.equal(await upload({ ...to, version: '0.14.0' }, file.agent, ['#file', report], older.value), 4);
+        assert.deepEqual(older.errors, [OLD_RELAY]);
+        assert.equal(relay.seen.length, 1);
+        const unknown = io();
+        assert.equal(await upload({ port, token: relay.token }, 'other-agent', ['#file', report], unknown.value), 4);
+        assert.deepEqual(unknown.errors, [OLD_RELAY]);
+
+        // download 7: the bytes the relay served, never the file at the path a record names
+        const decoy = join(x, 'person-downloads.csv');
+        writeFileSync(decoy, 'not these bytes');
+        const found: Download = {
+          id: '7',
+          agent: 'qa-remote',
+          url: 'https://crm.example.com/report.csv',
+          suggestedFilename: '../report.csv',
+          state: 'completed',
+          path: decoy,
+        };
+        const target = join(folder, 'got', 'report.csv');
+        const got = io();
+        assert.equal(await download(to, file.agent, found, target, got.value), 0, got.errors.join('\n'));
+        assert.ok(readFileSync(target).equals(served), 'the bytes the relay served');
+        assert.equal(statSync(target).mode & 0o777, 0o600);
+        assert.equal(relay.seen.at(-1)?.url, '/downloads/qa-remote/7');
+        assert.equal(relay.seen.at(-1)?.authorized, true);
+        // a target that is there: refused before the fetch, which the relay gives once
+        const fetched = relay.seen.length;
+        const inFolder = io();
+        assert.equal(await download(to, file.agent, found, `${join(folder, 'got')}/`, inFolder.value), 6);
+        assert.match(inFolder.errors.join('\n'), /already exists/, 'its own name in a folder, never over a file');
+        assert.equal(relay.seen.length, fetched, 'nothing fetched');
+        assert.ok(readFileSync(target).equals(served));
+        // a relay with no such route (older than 0.15.0) answers its plain 404: the person is asked to update
+        const missing = io();
+        assert.equal(
+          await download(to, file.agent, { ...found, id: '8' }, join(folder, 'got', 'b.csv'), missing.value),
+          4,
+        );
+        assert.deepEqual(missing.errors, [OLD_RELAY]);
+        assert.equal(existsSync(join(folder, 'got', 'b.csv')), false);
+        // a download given once in full already: refused as such, not as a pairing that ended
+        const taken = io();
+        assert.equal(
+          await download(to, file.agent, { ...found, id: '9' }, join(folder, 'got', 'c.csv'), taken.value),
+          6,
+        );
+        assert.match(taken.errors.join('\n'), /already took download 9/);
+        // the name a page chose is held to the names an upload may have, else it is `download`
+        assert.equal(savedName('../x/report.csv'), 'report.csv');
+        assert.equal(savedName('a\u0007b.pdf'), 'a_b.pdf');
+        for (const chosen of ['CON.txt', 'CON .txt', 'report..pdf', 'name.', '..', 'a:b']) {
+          assert.equal(savedName(chosen), 'download', chosen);
+        }
+      } finally {
+        relay.server.closeAllConnections();
+        await new Promise((resolve) => relay.server.close(resolve));
+      }
+    });
   });
 });

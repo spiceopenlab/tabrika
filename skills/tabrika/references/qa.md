@@ -64,5 +64,13 @@ A paired agent (`tabrika pair`, with or without `--remote`) runs the same pass o
 as a local agent does (0.14.0): screenshots, PDFs, network mocks (`network route`), extra headers, downloads into the
 person's downloads folder, and WebMCP. Its limit is the card: the sites it lists, each Read or Write, and a Write site's
 first change, which waits for the person's Allow (a mocked request to a Read site keeps its GET, with no body). What
-waits: uploads (0.15.0, `tabrika upload` sends the file), cookies and storage, frames' own sessions; a trace is refused,
-as it records the person's other tabs. Check each refusal names a site the card did not list, never one it did.
+waits: cookies and storage, frames' own sessions; a trace is refused, as it records the person's other tabs. Check each
+refusal names a site the card did not list, never one it did.
+
+Files cross to the agent's own computer (0.15.0), the same way local or remote:
+
+- Upload: `tabrika upload @e4 ./report.pdf` sends the file to the person's Tabrika, then puts it in the field; check the
+  site shows the file's name. A folder and a file over 100 MB are refused before anything is sent, and a path on the
+  person's computer that the agent did not send is refused by the relay ("uploads only files it sent").
+- Download: `tabrika download @e6 <your folder>/` leaves the file in the person's downloads folder and its bytes in
+  yours; compare their sizes. `tabrika downloads` lists your pairing's downloads alone, with no path.

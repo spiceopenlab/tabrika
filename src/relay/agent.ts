@@ -13,6 +13,7 @@ import {
   toCdpError,
 } from './cdp.ts';
 import { FETCH_ANSWERS, FetchGuard } from './fetch-guard.ts';
+import { sentPaths, withSavedPaths } from './files.ts';
 import { checkCommand, covers, redactEvent, SCOPED_DROPS, type ScopedGrant, type Site, Worlds } from './grant.ts';
 import { debug } from './log.ts';
 import type { Pace } from './pace.ts';
@@ -42,6 +43,11 @@ export interface PairedConnection {
   /** Whether the person allowed the first change on this Write site of the pairing (0.13.0): until then the site is
    * held as Read, a Fetch change included (fetch-guard.ts). */
   writeAllowed?(site: string): boolean;
+  /** The pairing's upload folder (files.ts, 0.15.0): its `DOM.setFileInputFiles` names only files there. */
+  readonly uploads?: string;
+  /** The saved path of the newest file the pairing sent from this path on its agent's computer (files.ts), which the
+   * browser gets in its place. */
+  savedFrom?(from: string): string | undefined;
 }
 
 export class Agent implements Client {
@@ -89,7 +95,14 @@ export class Agent implements Client {
     this.paired = paired;
     const sites = paired?.sites;
     this.scope =
-      sites === undefined ? undefined : { agent: name, sites, requestUrl: (requestId) => this.requests.get(requestId) };
+      sites === undefined
+        ? undefined
+        : {
+            agent: name,
+            sites,
+            requestUrl: (requestId) => this.requests.get(requestId),
+            ...(paired?.uploads === undefined ? {} : { uploads: paired.uploads }),
+          };
     this.fetch =
       sites === undefined
         ? undefined
@@ -195,7 +208,8 @@ export class Agent implements Client {
     }
   }
 
-  private async run({ method, params, sessionId }: CdpRequest): Promise<unknown> {
+  private async run({ method, params: asked, sessionId }: CdpRequest): Promise<unknown> {
+    const params = this.withSentFiles(method, asked);
     // A pairing that ended, or a name the person forgot, runs nothing more, whatever its connection still sends.
     const ended = this.endedWhy ?? this.paired?.ended();
     if (ended !== undefined) {
@@ -238,6 +252,17 @@ export class Agent implements Client {
     }
     if (this.scope !== undefined) this.ranScoped(method, params, sessionId, result);
     return result;
+  }
+
+  /** A scoped pairing's `DOM.setFileInputFiles` names its files by their paths on its agent's computer: the browser gets
+   * the copy the relay saved of each file the agent sent from that path (files.ts), each as the upload rule reads it,
+   * every symlink followed, so that the browser opens the path checked and no other. A command that names any other
+   * file keeps its paths, and the rule refuses it whole (grant.ts). */
+  private withSentFiles(method: string, params: Params): Params {
+    const folder = this.scope?.uploads;
+    if (method !== 'DOM.setFileInputFiles' || folder === undefined) return params;
+    const named = withSavedPaths(params.files, (from) => this.paired?.savedFrom?.(from));
+    return { ...params, files: sentPaths(folder, named) ?? named };
   }
 
   /** Notes what a scoped pairing's command that ran gave it: Fetch off in the session, a paused request answered, a

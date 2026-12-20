@@ -5,6 +5,28 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.15.0 (2026-12-20)
+
+- **A paired agent, local or remote, uploads files.** With `tabrika upload <selector> <file…>` the agent names its own
+  files: Tabrika sends each to your relay, through the meeting point for an agent on another computer, and puts your
+  relay's copy in the form's file field in place of the agent's path.
+- **A paired agent takes its downloads.** `tabrika download` saves the file in your downloads folder as before, then
+  brings its bytes to the path the agent named, on its own computer. An agent with the relay token uploads and
+  downloads as before.
+- **Uploads stay in the pairing's own folder.** Your relay writes the files a pairing sends in `uploads/<pairing>/` in
+  Tabrika's folder, private to you, each a new file noted by the path it was sent from. The browser gets only files
+  there: a path the agent names that it did not send is refused, never another file of your computer.
+- **Uploads have caps.** At most 100 MB a file and 500 MB and 100 files a pairing, with 1 GB always left free on your
+  disk. A file name that could reach out of the folder, or that Windows keeps for itself, is refused, and a file cut
+  short, stalled or sent too slowly is deleted. The folder goes when the pairing ends, and at the relay's start for a
+  pairing that no longer exists.
+- **A download's bytes go only to the pairing whose tab started it, once.** They come from a regular file with one
+  name, never through a symlink, at most 4 at a time, and never again after a fetch that sent every byte. Another
+  pairing, under any name, gets none. A fetch the agent stops reading for a minute is cut, and so is every fetch and
+  upload when the pairing ends.
+- **An older Tabrika on your computer is named.** Against a relay older than 0.15.0, `tabrika upload` and a paired
+  agent's `tabrika download` ask the agent to have you update Tabrika.
+
 ## 0.14.0 (2026-12-20)
 
 - **A paired agent, local or remote, does on its sites what an agent on your computer does.** On the sites you kept on

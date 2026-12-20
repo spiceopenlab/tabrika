@@ -19,8 +19,8 @@ public issue for it.
 - **A paired agent gets the sites you kept, by your click.** An agent paired by a link holds no relay token: its token
   works only for its agent name, in the profile where you clicked Allow on the extension's own page, on its own tabs and
   on the sites you kept (no `file:` page, so it cannot read this computer's token through the browser, and no file of
-  this computer in a form), until it lapses or you end it, and your computer shows a notification at every Allow and
-  every end.
+  this computer in a form but the ones it sent itself), until it lapses or you end it, and your computer shows a
+  notification at every Allow and every end.
 - **A pairing names its sites (0.11.0).** The agent asks for sites, each Read or Write, and a length of at most 7 days;
   you may keep fewer sites, lower Write to Read, or pick another length, never more than it asked. A link that names no
   sites pairs nothing. The browser holds the rules, not the agent: while the pairing lives, the agent's tabs (and only
@@ -36,8 +36,27 @@ public issue for it.
   first change, which waits for your Allow. A tab that leaves its sites takes nothing but a way out. The relay still
   refuses it a sign-in: cookies and site data (refused to every agent), response bodies and paused requests of other
   sites, pasting from your clipboard, and a trace, which taken from a tab records your other tabs; the cookie and
-  `Authorization` headers are taken out of the network events it hears. Uploads come in 0.15.0, of files the agent
-  sent itself (`tabrika upload`); a tab's frames and workers get no session of their own yet.
+  `Authorization` headers are taken out of the network events it hears. A tab's frames and workers get no session of
+  their own yet.
+- **A paired agent's files cross through the relay, each pairing's apart (0.15.0).** Local or remote, it uploads only
+  files it sent: the agent names its own files, and `tabrika upload` sends each one to the relay, which writes it on
+  this computer in the pairing's own folder, `uploads/<pairing>/` in Tabrika's folder (mode 700, each file new with
+  mode 600), noted by the path it was sent from. In the pairing's `DOM.setFileInputFiles` the relay puts the saved copy
+  in place of each path it noted; any other path must be, with every symlink followed, a file in that folder, or the
+  whole command is refused. The browser gets saved copies alone, each as the relay checked it, never a path of this
+  computer the agent named. The relay keeps the paths files were sent from while it runs (an absolute path of either
+  system, at most 1024 characters, with no control character or shared folder's form), forgets them when the pairing
+  ends, and after a restart the agent sends again. The relay counts the bytes as they arrive, never trusting the length
+  a request claims, and refuses a name with `/`, `\`, `:`, `..` or a control character, one ending in a dot or a space,
+  one of Windows' device names, and one over 200 characters. Caps: 100 MB a file, 500 MB and 100 files a pairing, and
+  1 GB always left free on the disk; a file that passes one, stops for 60 seconds, arrives slower than 64 KB a second,
+  breaks off or outlives its pairing is deleted. The folder goes when the pairing ends, and at the relay's start for a
+  pairing that no longer exists. A download's bytes reach the agent from the relay (`tabrika download`), only for a
+  download its own pairing's tab started, only from a regular file with one name, never through a symlink, and once:
+  after a fetch that sent every byte, never again. A pairing takes at most 4 at a time, a fetch the agent stops reading
+  for 60 seconds is cut, and every fetch and upload in flight is cut when the pairing ends. An agent with the relay
+  token may take its own downloads the same way, and sends no upload (it uploads its own files). Another pairing's
+  connection gets neither.
 - **A remote pairing is end to end.** An agent on another computer reaches the relay through a meeting point
   (broker/), which passes TLS records it cannot read. Tabrika names none of its own: you deploy yours on your own
   Cloudflare account and save its address (`tabrika meeting-point`), and your browsers take remote links on that
@@ -114,8 +133,12 @@ agent's tabs; they are not a sandbox, and these are what they leave:
   `127.0.0.1`), the agent's tabs can still load scripts, styles, images, fonts and media, without cookies.
 - _Downloads._ From 0.14.0 a pairing's tabs download as yours do, into your downloads folder, where the browser saves
   them. Each download belongs to the pairing whose tab started it: its agent hears of its own alone, never another
-  pairing's under the same name, and not where the file was saved (the file itself reaches the agent from 0.15.0). A
-  kept site, or a response the agent mocked on one, can save a file there.
+  pairing's under the same name, and not where the file was saved; from 0.15.0 its bytes reach the agent, on its own
+  computer, through the relay. What a kept site lets you download, the agent takes away, and keeps after the pairing
+  ends. A kept site, or a response the agent mocked on one, can save a file there.
+- _Uploads._ The files an agent sends are written on this computer, in its pairing's folder, under the caps above, until
+  the pairing ends: a file there is the agent's, never yours, and the agent can put it in a form on a kept site only.
+  Tabrika never looks inside them.
 - _Network mocks and extra headers._ The agent hears the paused requests of its sites alone; the relay lets every other
   one go on, unseen. Its answers run only on a request it was shown, keep it on its own host, and on a Read site, or a
   Write site before you allowed its first change, change no method, send no body and no method-override header. Extra

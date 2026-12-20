@@ -16,6 +16,7 @@ import { Agent } from './agent.ts';
 import { Browser, type PairingEvent } from './browser.ts';
 import { type Config, proofOf, savedMeetingPoint, savedOsCheck, saveOsCheck } from './config.ts';
 import { type ExtensionListener, listenForExtensions, listenOn } from './extension-link.ts';
+import { DOWNLOADS_AT_ONCE, Downloads, UPLOAD_LIMITS, type UploadLimits, Uploads, uploadFolder } from './files.ts';
 import {
   ASK_FOR_MS,
   checkCommand,
@@ -65,6 +66,11 @@ const RESERVED = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProper
 const isAgentName = (name: string): boolean => AGENT_NAME.test(name) && !RESERVED.has(name);
 const NONCE = /^[0-9a-f]{32,128}$/;
 const ROUTE = /^\/(devtools\/browser|done|downloads|status|proof|pairings|unpair|meeting-point|stop)(?:\/([^/]+))?$/;
+/** A file's routes (0.15.0), a segment longer than `ROUTE`'s: `/files/<agent>` (an upload, its name in `?name=` and the
+ * path it is sent from on the agent's computer in `&from=`) and `/downloads/<agent>/<id>` (a finished download's bytes). */
+const FILE_ROUTE = /^\/(?:files\/([^/]+)|downloads\/([^/]+)\/([^/]+))$/;
+/** A download's id as the browser gives it (a guid). */
+const DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** `/pair` (ask), `/pair/<id>` (the link's page), `/pair/<id>/state` and `/pair/<id>/ack` (the asker's). */
 const PAIR_ROUTE = /^\/pair(?:\/([^/]+)(?:\/(state|ack))?)?$/;
 /** The largest body a request may carry. */
@@ -122,6 +128,8 @@ type Route =
     }
   | { kind: 'done'; agent: string; auth: Auth }
   | { kind: 'downloads'; agent: string; auth: Auth }
+  | { kind: 'upload'; agent: string; name: string | null; from: string | null; pairing: Pairing }
+  | { kind: 'downloadFile'; agent: string; id: string; auth: Auth }
   | { kind: 'status'; agent: string | undefined; browser: string | undefined; auth: Auth }
   | { kind: 'proof'; nonce: string; pairing: string | undefined }
   | { kind: 'pair' }
@@ -175,6 +183,10 @@ export interface RelayOptions {
   /** How the relay asks the computer at Allow when the person turned the check on (os-check.ts, 0.13.1): this system's
    * own helpers by default; tests pass a system and a fake `run`, so no test asks the real computer. */
   osCheck?: { platform?: NodeJS.Platform; run?: OsRun; env?: Env };
+  /** What a pairing may upload (files.ts, `UPLOAD_LIMITS` by default; tests set small ones). */
+  uploads?: Partial<UploadLimits>;
+  /** How long a request but a file's may take to arrive whole (`REQUEST_MS`, Node's own limit). */
+  requestMs?: number;
 }
 
 /** One command of an agent connects several times in a row: newer code waits until none has been connected this long,
@@ -300,6 +312,10 @@ export class Relay {
   private readonly memory: Memory;
   /** Agents paired with one browser profile by a link the person allowed (pairing.ts). */
   private readonly pairings: Pairings;
+  /** The files pairings' agents sent, each pairing's in its own folder (files.ts). */
+  private readonly uploads: Uploads;
+  /** The bytes of finished downloads it gives paired agents (files.ts). */
+  private readonly downloads: Downloads;
   /** The tabs showing each pairing link's page, to update when it is answered or runs out. */
   private readonly prompts = new Map<string, { browser: Browser; tabId: number }[]>();
   /** The connections of each live pairing, closed when it ends. */
@@ -371,7 +387,11 @@ export class Relay {
       },
       { sitesRequired: this.sitesRequired },
     );
-    this.http = createServer((req, res) => void this.serve(req, res));
+    this.uploads = new Uploads(config.home, options.uploads ?? {}, (id) => this.pairings.live(id) !== undefined);
+    this.downloads = new Downloads(options.uploads?.stallMs ?? UPLOAD_LIMITS.stallMs);
+    // Node's limit on a whole request's time is set on each request instead (`limitRequest`), as a file's routes have
+    // their own clocks: an upload of 100 MB from another computer may take longer than its 5 minutes (files.ts).
+    this.http = createServer({ requestTimeout: 0 }, (req, res) => void this.serve(req, res));
     this.http.on('upgrade', (req, socket, head) => {
       try {
         this.upgrade(req, socket, head);
@@ -392,6 +412,10 @@ export class Relay {
     this.endAtLoad();
     // The port first: when another relay runs, it fails here, before this relay takes the other's link.
     await listenOn(this.http, this.config.port);
+    // The uploads of pairings that ended while the relay was stopped go, once the port is this relay's: a second relay
+    // that fails above removes nothing of the first's.
+    const swept = this.uploads.sweep(new Set(this.pairings.allowed().map(({ id }) => id)));
+    if (swept > 0) log(`removed the uploads of ${swept} pairing(s) that ended`);
     this.extensions = await listenForExtensions(this.config, (socket) => void this.connectExtension(socket));
     log(`Tabrika relay on 127.0.0.1:${this.config.port}, extensions on ${this.extensions.where}`);
     const idleMs = this.options.idleMs ?? IDLE_MS;
@@ -919,6 +943,8 @@ export class Relay {
               ended: () => this.pairingGone(pairing),
               unheld: () => this.notHeld(pairing),
               writeAllowed: (site) => this.pairings.live(pairing.id)?.writeAllowed?.includes(site) === true,
+              uploads: uploadFolder(this.config.home, pairing.id),
+              savedFrom: (from) => this.uploads.savedFrom(pairing.id, from),
               ...(pairing.sites === undefined ? {} : { sites: pairing.sites }),
             },
       );
@@ -957,9 +983,23 @@ export class Relay {
     let body: unknown;
     try {
       const route = this.route(req);
+      const fileBytes =
+        (route?.kind === 'upload' && req.method === 'PUT') || (route?.kind === 'downloadFile' && req.method === 'GET');
+      if (!fileBytes) limitRequest(req, this.options.requestMs ?? REQUEST_MS);
       const only = (auth: Auth) => (auth.by === 'pairing' ? auth.pairing : undefined);
       if (route?.kind === 'pairPage' && req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(PAIR_PAGE);
+        return;
+      }
+      if (route?.kind === 'upload' && req.method === 'PUT') {
+        // streamed into the pairing's folder, never read whole; a refused body is not read to its end
+        const said = Number(req.headers['content-length']);
+        const upload = { name: route.name, from: route.from, ...(Number.isSafeInteger(said) ? { bytes: said } : {}) };
+        const [code, answer] = await this.uploads.save(route.pairing.id, upload, req);
+        if (code === 201) log(`${route.agent}: saved a file it sent`);
+        res
+          .writeHead(code, { 'content-type': 'application/json', ...(code === 201 ? {} : { connection: 'close' }) })
+          .end(JSON.stringify(answer));
         return;
       }
       if (route?.kind === 'stop' && req.method === 'POST') {
@@ -993,6 +1033,36 @@ export class Relay {
           // a pairing's own downloads alone, without where the browser saved them; the relay token's, every one of the name
           const pairing = only(route.auth)?.id;
           body = { downloads: browsers.flatMap((browser) => browser.downloadsOf(route.agent, pairing)) };
+        }
+      } else if (route?.kind === 'downloadFile' && req.method === 'GET') {
+        // the bytes of a finished download: a pairing's own alone, the relay token's of the name; once in full each
+        const browsers = await this.servedFor(route.agent, only(route.auth));
+        const pairing = only(route.auth)?.id;
+        const whose = pairing === undefined ? route.agent : `${route.agent}'s pairing`;
+        const path = browsers
+          ?.map((browser) => browser.savedFile(route.agent, route.id, pairing))
+          .find((each) => each !== undefined);
+        const live = () => pairing === undefined || this.pairings.live(pairing) !== undefined;
+        const served =
+          browsers === undefined
+            ? 'refused'
+            : await this.downloads.send(pairing ?? `agent ${route.agent}`, route.id, path, res, live);
+        if (served === 'cut') log(`${route.agent}: a download's bytes were cut short`);
+        if (served === 'sent' || served === 'cut') return;
+        if (served === 'refused') [status, body] = [403, { error: notAllowedText(route.agent) }];
+        else if (served === 'missing') {
+          [status, body] = [404, { error: `tabrika: ${whose} has no finished download ${route.id}` }];
+        } else if (served === 'busy') {
+          const error = `tabrika: ${whose} takes at most ${DOWNLOADS_AT_ONCE} downloads at once: wait for one to end`;
+          [status, body] = [429, { error }];
+        } else if (served === 'fetching') {
+          const error = `tabrika: ${whose} is taking download ${route.id} already: wait for that fetch to end`;
+          [status, body] = [409, { error }];
+        } else if (served === 'ended') {
+          [status, body] = [410, { error: `tabrika: ${whose} ended before download ${route.id} was given` }];
+        } else {
+          const error = `tabrika: ${whose} already took download ${route.id}: each is given once, in full`;
+          [status, body] = [410, { error, taken: true }];
         }
       } else if (route?.kind === 'pair' && req.method === 'POST') [status, body] = await this.ask(await readBody(req));
       else if (route?.kind === 'pairState' && req.method === 'GET') {
@@ -1317,6 +1387,9 @@ export class Relay {
       void end.end();
     }
     this.keyRefusalsTold.delete(pairing.id);
+    // the files its agent sent go, those still arriving with them, and the downloads it is taking are cut
+    this.uploads.end(pairing.id);
+    this.downloads.end(pairing.id);
     // the computer's prompts about it stop: its link's, and its first changes'
     this.osEnd(pairing.id);
     this.writesEnded(pairing.id);
@@ -2112,9 +2185,9 @@ export class Relay {
   }
 
   /**
-   * `/devtools/browser/<agent>[?browser=<name>][&tabs=all]`, `/done/<agent>`, `/downloads/<agent>`, `/status` or
-   * `/proof/<nonce>`, from this
-   * user's own programs only: never from a web page (it sends an Origin) or through another host name (DNS rebinding).
+   * `/devtools/browser/<agent>[?browser=<name>][&tabs=all]`, `/done/<agent>`, `/downloads/<agent>`, `/status`,
+   * `/proof/<nonce>`, `/files/<agent>?name=<name>` or `/downloads/<agent>/<id>`, from this user's own programs only:
+   * never from a web page (it sends an Origin) or through another host name (DNS rebinding).
    */
   private route(req: IncomingMessage): Route | undefined {
     // A connection through the meeting point is its pairing's, by the key its TLS was made with: no Host to check, no
@@ -2152,6 +2225,25 @@ export class Relay {
     if (auth === 'unconfirmed') return { kind: 'refused', reason: UNCONFIRMED, unconfirmed: true };
     if (auth === undefined) return undefined;
     const paired = auth.by === 'pairing' ? auth.pairing : undefined;
+    const file = FILE_ROUTE.exec(pathname);
+    if (file !== null) {
+      const [, sender, owner, id = ''] = file;
+      const agent = sender ?? owner ?? '';
+      if (!isAgentName(agent) || (owner !== undefined && !DOWNLOAD_ID.test(id))) return undefined;
+      if (paired !== undefined && agent !== paired.agent) {
+        return { kind: 'refused', reason: `tabrika: this pairing is for ${paired.agent} only` };
+      }
+      if (owner !== undefined) return { kind: 'downloadFile', agent, id, auth };
+      // An upload goes to a pairing's own folder. An agent with the relay token, or the MCP server's (the web only),
+      // works on this computer and needs none.
+      if (paired === undefined || paired.sites === undefined || searchParams.get('web') === 'only') {
+        return {
+          kind: 'refused',
+          reason: 'tabrika: only a paired agent sends files to Tabrika; an agent on this computer uploads its own',
+        };
+      }
+      return { kind: 'upload', agent, name: searchParams.get('name'), from: searchParams.get('from'), pairing: paired };
+    }
     if (kind === 'pairings' || kind === 'unpair' || kind === 'meeting-point') {
       if (paired !== undefined)
         return { kind: 'refused', reason: 'tabrika: a paired agent cannot list, end or set up pairings' };
@@ -2265,6 +2357,21 @@ const endedText = (pairing: Pairing): string =>
   `tabrika: ${pairing.agent}'s pairing ended (${pairing.why ?? 'it ended'}): ask the person again`;
 
 /** A request's JSON body, at most MAX_BODY bytes; undefined when it is empty or not JSON. */
+/** Node's own limit on receiving a whole request (5 minutes), on one request: the relay's server has none, so that a
+ * file's routes keep their own clocks (files.ts). */
+const REQUEST_MS = 300_000;
+
+/** Cuts a request whose body has not all arrived within `ms`. */
+function limitRequest(req: IncomingMessage, ms: number): void {
+  if (req.complete) return;
+  const timer = setTimeout(() => {
+    if (!req.complete) req.socket.destroy();
+  }, ms);
+  timer.unref();
+  req.once('end', () => clearTimeout(timer));
+  req.once('close', () => clearTimeout(timer));
+}
+
 async function readBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;

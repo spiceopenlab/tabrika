@@ -542,7 +542,7 @@ describe('what a scoped pairing runs', () => {
     // a paused request it was shown and a stream it was given (fetch-guard.ts, agent.ts)
     const shown = { ...grant, fetch: () => undefined, stream: () => true };
     for (const method of SCOPED_METHODS) {
-      if (method === 'DOM.setFileInputFiles') continue; // its own refusal until uploads (below)
+      if (method === 'DOM.setFileInputFiles') continue; // only the files it sent (files.test.ts)
       assert.equal(checkCommand(shown, method, params[method] ?? {}, 'crm.example.com'), undefined, method);
       assert.equal(verdict(method), 'run', `${method} is on the relay's own list`);
     }
@@ -1081,8 +1081,7 @@ describe("a scoped pairing's tabs and events", () => {
 });
 
 describe('what a pairing runs on its sites, as a local agent does (0.14.0)', () => {
-  const UPLOAD =
-    'tabrika: my-agent uploads only files it sent: run tabrika upload, which sends them (Tabrika 0.15.0 or later)';
+  const UPLOAD = 'tabrika: my-agent uploads only files it sent: run tabrika upload, which sends them';
 
   it('is no longer held to the web only: an upload gets the upload refusal, a file: page and a local address stay refused (AT1)', () =>
     withRelay({}, async (ctx) => {

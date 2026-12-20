@@ -5,6 +5,7 @@
 // pairing. From 0.14.0 a pairing runs what an agent with the relay token runs, on its sites alone.
 import type { PairGrant, Site } from '../../extension/src/protocol.ts';
 import { hasMethodOverride } from './fetch-guard.ts';
+import { onlySentFiles } from './files.ts';
 import { ALLOWED_METHODS } from './policy.ts';
 
 export type { PairGrant, Site };
@@ -268,11 +269,12 @@ export const SCOPED_DROPS: ReadonlySet<string> = new Set([
 
 /** A scoped pairing as its commands are checked: its agent and sites; the address of each request its tabs made, by
  * request id, as the relay heard it; the execution contexts and world names it may name (`Worlds`); why its answer to a
- * paused request is refused in this session (fetch-guard.ts); and whether a stream handle is one the relay gave it in
- * this session (`Page.printToPDF`). */
+ * paused request is refused in this session (fetch-guard.ts); whether a stream handle is one the relay gave it in
+ * this session (`Page.printToPDF`); and its upload folder, where the files it sent are (files.ts). */
 export interface ScopedGrant {
   agent: string;
   sites: readonly Site[];
+  uploads?: string;
   requestUrl?: (requestId: string) => string | undefined;
   context?: (context: unknown) => boolean;
   worldName?: (name: string) => boolean;
@@ -396,7 +398,9 @@ export function checkCommand(
       if (params.grantUniversalAccess === true) return `${notHere('Page.createIsolatedWorld with universal access')}`;
       break;
     case 'DOM.setFileInputFiles':
-      return `tabrika: ${agent} uploads only files it sent: run tabrika upload, which sends them (Tabrika 0.15.0 or later)`;
+      return grant.uploads !== undefined && onlySentFiles(grant.uploads, params.files)
+        ? undefined
+        : `tabrika: ${agent} uploads only files it sent: run tabrika upload, which sends them`;
     case 'Network.setExtraHTTPHeaders':
       if (hasMethodOverride(params.headers))
         return `${notHere('Network.setExtraHTTPHeaders with a method-override header')}: it would change what a request does`;
