@@ -30,6 +30,7 @@ import { browserNames, shownName, workingFor } from './device-home.ts';
 import { type Drawn, endedWhy, type FailedWhy, LinkLook, type Told } from './device-look.ts';
 import { FAILED_WHY, type TalkHome, type TalkLink, type TalkTaker } from './device-talk.ts';
 import { isLater, keyOf, type Placed, partsOf, signingOf, type Visit } from './device-visit.ts';
+import type { WriteRequest } from './device-writes.ts';
 import { askAgain } from './first-contact.ts';
 import { ago, type Request } from './home-room.ts';
 import { CODE_TRIES } from './key-proof.ts';
@@ -62,7 +63,7 @@ interface Waits extends Placed {
   takers: RemoteCard[];
 }
 
-type LinkRequest = Exclude<Request, { t: 'stop' | 'remove' }>;
+type LinkRequest = Exclude<Request, WriteRequest | { t: 'stop' | 'remove' }>;
 type Allowed = Extract<Request, { t: 'allow' }>;
 
 export class DeviceLinks {

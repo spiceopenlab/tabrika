@@ -377,6 +377,40 @@ describe("the local addresses a pairing names, and the relay's own port (AT20)",
     }
   });
 
+  it('keeps the device whose Allow this profile took with its pairing, and drops one that is none, not the pairing', () => {
+    const device = { hub: 'A'.repeat(22), credential: 'c'.repeat(27) };
+    const list = [{ id: ID, agent: 'my-agent', until: AT_1045, sites: [CRM] }];
+    const start = (named: object, allowedBy?: Parameters<typeof pairingsPlan>[5]): HeldGrant => {
+      const [step] = pairingsPlan([], [{ ...list[0], ...named } as (typeof list)[0]], NOW, PORT, undefined, allowedBy);
+      assert.ok(step !== undefined && 'hold' in step);
+      return step.hold;
+    };
+    const lie = { device: { credential: device.credential, name: 'iPhone' } };
+    assert.ok(!('device' in start(lie)), 'the word of the list is kept nowhere');
+    assert.ok(!('device' in start(lie, (link) => (link === OTHER ? device : undefined))));
+    const taken = { ...device, link: ID };
+    const held = start({}, (link) => (link === ID ? taken : undefined));
+    assert.deepEqual(held.device, device);
+    const stored = JSON.parse(JSON.stringify([held])) as unknown[];
+    assert.deepEqual(grantsAtStart(stored, true), [held]);
+    assert.deepEqual(grantsAtStart(stored, false)[0]?.device, device, 'over a browser restart too');
+    const { device: _, ...alone } = held;
+    for (const bad of [
+      null,
+      'iPhone',
+      [],
+      { hub: device.hub },
+      { ...device, hub: 'a b' },
+      { ...device, credential: 'x' },
+    ])
+      assert.deepEqual(heldGrantsIn([{ ...held, device: bad }]), [alone], JSON.stringify(bad));
+    // a pairing held already takes no device from a later list
+    assert.deepEqual(
+      pairingsPlan([alone], list, NOW, PORT, undefined, () => device),
+      [],
+    );
+  });
+
   it("takes a tab on a kept address as the pairing's, exactly, and closes one on the relay's own port", () => {
     const sites = read('192.168.1.10', '[fd00::1]', 'nas', 'localhost');
     for (const [url, on] of [

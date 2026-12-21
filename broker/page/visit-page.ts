@@ -9,6 +9,7 @@ import type { Act, Press, Row, VisitView } from './view.ts';
 import { Visit, type Visited } from './visit.ts';
 import { visitView } from './visit-words.ts';
 import type { Kind } from './words.ts';
+import { writeCards } from './writes-part.ts';
 
 const LOOKS = {
   primary: 'sp-btn',
@@ -54,6 +55,7 @@ export function startVisit(kind: Kind, kept: Kept): void {
   const under = new List(byId('buttons'), (first: Press) => button(first, false));
   const inDialog = new List(byId('dialog-buttons'), (first: Press) => button(first, false));
   const stopAll = new List(byId('stop-all'), (first: Press) => button(first, true));
+  const writes = writeCards(byId('writes'), (first) => button(first, false));
   const [waiting, working, devices] = ['waiting', 'working', 'devices'].map((id) => new List(byId(id), () => row()));
 
   // ---- what a press does -------------------------------------------------------------------------------------------
@@ -90,6 +92,8 @@ export function startVisit(kind: Kind, kept: Kept): void {
     else if (to.does === 'stop') visit.stop(to.pairings);
     else if (to.does === 'ask-removal') visit.askRemoval(to.credential);
     else if (to.does === 'keep-device') visit.keepDevice();
+    else if (to.does === 'allow-write') void visit.allowChange(to.pairing, to.site);
+    else if (to.does === 'keep-write') visit.keepChange(to.pairing, to.site);
     else if (to.does === 'copy') void copy();
     else if (to.does === 'sign-in') location.assign(HOME);
     else if (to.does === 'other-email') location.assign(SIGN_OUT);
@@ -129,6 +133,7 @@ export function startVisit(kind: Kind, kept: Kept): void {
   }
 
   function draw(view: VisitView): void {
+    writes.draw(view.writes ?? []);
     drawTitle(view.title);
     sayOrHide(byId('calls'), view.calls);
     sayOrHide(byId('lead'), view.lead);

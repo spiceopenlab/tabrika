@@ -15,6 +15,11 @@ const ALLOWS_SINCE = '0.22.0';
 export const takesDevices = (browser: Browser): boolean =>
   browser.install !== '' && madeSince(browser.version, ALLOWS_SINCE);
 
+/** The first extension whose agents' first changes the device that allowed them may answer, and the requests about one. */
+const WRITES_SINCE = '0.23.0';
+export const answersWrites = (browser: Browser): boolean =>
+  browser.install !== '' && madeSince(browser.version, WRITES_SINCE);
+
 /** What a browser says of itself to a device: what it is called there, never with its account, and whether the device
  * may allow an agent it does not know. */
 export interface Facts {

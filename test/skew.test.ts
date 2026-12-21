@@ -13,7 +13,7 @@ import { HOME_START } from '../extension/src/home-view.ts';
 import type { DeviceChange, PairingItem } from '../extension/src/protocol.ts';
 import { randomSecret, seatHash } from '../src/relay/remote.ts';
 import { A, Rig } from './device-rig.ts';
-import { BrowserPart, Link, Phone } from './device-side.ts';
+import { BrowserPart, Link, Phone, pairings } from './device-side.ts';
 import { events, HOME, ID, OWN_TAB, pass, settled, startWorker, type Worker } from './fake-worker.ts';
 import {
   answer,
@@ -43,6 +43,8 @@ const HOME_0210 = ['devices', 'host', 'hub', 'key', 'owner', 'room', 'seat', 'se
 const DEVICE_0210 = ['added', 'addedIn', 'alg', 'credential', 'email', 'installs', 'key', 'name', 'shared', 'used'];
 /** The requests of 0.22.0, about a device that was added. */
 const OF_0220 = ['deviceEntered', 'deviceOpened', 'deviceNonce', 'deviceAllow'] as const;
+/** Those of 0.23.0, about an agent's first change, which a device may answer. */
+const OF_0230 = ['deviceWrites', 'deviceWrite'] as const;
 
 describe('a relay of this release with an extension that is older', () => {
   let rig: Rig;
@@ -121,7 +123,7 @@ describe('a relay of this release with an extension that is older', () => {
       assert.deepEqual(rig.devices(now)?.length, 1, 'still there');
       assert.equal(rig.verifier.asks().length, 2, 'asked for the two of this release alone');
       const ops = new Set(old.requests.map(({ op }) => op));
-      for (const op of ['deviceChanged', 'deviceHello', 'deviceKnock', 'inviteOver', ...OF_0220] as const)
+      for (const op of ['deviceChanged', 'deviceHello', 'deviceKnock', 'inviteOver', ...OF_0220, ...OF_0230] as const)
         assert.ok(!ops.has(op), op);
       for (const list of old.sent('pairings')) assert.ok(!('devices' in list) && !('relay' in list));
     });
@@ -155,13 +157,21 @@ describe('a relay of this release with an extension that is older', () => {
       await phone.ask(link, 'allowed');
       const listed = await until(() => now.sent('pairings').at(-1)?.list[0], 'its pairing');
       assert.equal(listed.device?.name, 'iPhone');
+      // its agent's first change is asked as ever: that profile, of 0.22.0, hears of no device that answers one
+      const change = { pairing: link.id, site: 'crm.example.com' };
+      now.send({ event: 'firstWriteAsk', ...change });
+      await phone.page.say({ t: 'numbers' });
+      await phone.wasRead();
+      for (const op of OF_0230) assert.equal(now.sent(op).length, 0, op);
+      now.send({ event: 'firstWriteAnswer', ...change, allow: true });
+      await until(() => pairings(mine)[0]?.writeAllowed, 'the Allow of its card');
       // that profile goes back to 0.21.0: the same pairing, with no part it does not know
       now.close();
       const back = await mine.profile('p1');
       const [again] = back.sent('pairings')[0]?.list ?? [];
       assert.deepEqual([again?.id, again !== undefined && 'device' in again], [link.id, false]);
       const ops = new Set([...old.requests, ...back.requests].map(({ op }) => op));
-      for (const op of OF_0220) assert.ok(!ops.has(op), op);
+      for (const op of [...OF_0220, ...OF_0230]) assert.ok(!ops.has(op), op);
     } finally {
       await mine.stop();
     }

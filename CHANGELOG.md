@@ -5,6 +5,18 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.23.0 (2026-12-22)
+
+- **An agent's first change on a site can be answered on your phone.** When an agent you allowed from a phone or another
+  browser first tries to save, edit or delete something, that device shows the question too while its page is open:
+  **Allow changes**, with your passkey, or **Keep it read-only**. Your computer still asks as before, and the first answer
+  counts, wherever you give it.
+- Only the device that allowed the agent sees the question, and only for that agent. Your browser checks the passkey
+  itself before it opens the site.
+- When the device answered, the question on your computer goes, or says which device answered if you had it open.
+- The page before a phone's sign-in no longer promises a code by email: a hub's owner may have chosen another way in.
+- Both the hub and your computer need 0.23.0 for it. With an older one, the question stays on your computer.
+
 ## 0.22.1 (2026-12-21)
 
 - **Tabrika installs on a Windows 11 PC whose Smart App Control is on.** Windows blocks programs there that their makers

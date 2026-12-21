@@ -1504,6 +1504,25 @@ describe('the card before the first change on a site (AT11)', () => {
   });
 });
 
+describe('a first change answered on a device', () => {
+  it('says so on the card left open here, with what it can do now, whatever the card said before', () => {
+    const now = new Date(2026, 11, 18, 9, 0);
+    const until = new Date(2026, 11, 18, 10, 45).toISOString();
+    const card = { tabId: 12, link: '', agent: 'my-agent', until, site: 'crm.example.com' };
+    for (const before of ['first-write', 'confirming', 'unavailable', 'holding', 'failed'] as const) {
+      const model = pageState({ ...card, state: before }, PAGE_START_MODEL, now.getTime());
+      const said = (state: 'allowed' | 'refused') => {
+        const { title, detail, allow, refuse } = pageView(pageState({ ...card, state, by: 'iPhone' }, model), now);
+        assert.deepEqual([title, allow, refuse], ['Answered from iPhone', undefined, undefined], before);
+        return detail;
+      };
+      assert.match(said('allowed'), /^my-agent can now change things on crm\.example\.com, until .+ 10:45\./);
+      assert.match(said('allowed'), /If that was not you, .*choose End, then remove that device/);
+      assert.match(said('refused'), /^my-agent can still only look at crm\.example\.com\./);
+    }
+  });
+});
+
 describe('tabrika pair', () => {
   it('reads its options', () => {
     assert.deepEqual(

@@ -1,7 +1,8 @@
 // The hub's page on a device that was added (0.22.0), once the computer let it in (entry.ts): the agent's link it was
 // opened with, the person's answer to it, the agents that work, and the other devices. What a passkey signs is ask.ts's,
 // of exactly what the page shows at the click, and is made before that click, since a browser refuses a passkey asked
-// later. An answer that comes for an ask that changed meanwhile goes nowhere. It draws nothing, so Node runs every rule.
+// later. An answer that comes for an ask that changed meanwhile goes nowhere. The first changes of the agents it allowed
+// are writes.ts's (0.23.0). It draws nothing, so Node runs every rule.
 import type { Bytes } from '../../extension/src/bytes.ts';
 import { allowChallenge, allowText, NONCE_AGAIN_MS, removeChallenge } from '../../extension/src/device-allow.ts';
 import { type PageChange, type RemoteLink, remoteLinkText } from '../../extension/src/pairing.ts';
@@ -9,6 +10,7 @@ import type { TalkAsk, TalkHome, TalkLink } from '../../src/relay/device-talk.ts
 import { type Asked, allowed, changed, changedAll, cutOff, heard, isStale, lookedAt, picked, typed } from './ask.ts';
 import { Entry, type Place, type Told, type World } from './entry.ts';
 import { answerOf } from './passkey.ts';
+import { type Waiting, Writes } from './writes.ts';
 
 /** How long the computer may take to do what a stop or a removal asks. */
 const DONE_MS = 10_000;
@@ -28,7 +30,8 @@ export interface Removing {
 /** All the page draws from. `link`: whether the computer is heard now; `about`: the link it is about, by the name its
  * agent gives and, once known, when it ends; `copy`: that link is there to copy; `asked`: it is open; `ask`: how it
  * stands in any other state; `mine`: the person refused it here; `over`: the agent it allowed works no more, stopped
- * here or not; `stopping`: the pairings asked to stop; `armsAt`: when the lists answer a press. */
+ * here or not; `stopping`: the pairings asked to stop; `armsAt`: when the lists answer a press; `writes`: the first changes
+ * the page asks about, or says how they ended. */
 export interface Visited {
   place: Place;
   link: Entry['link'];
@@ -44,6 +47,7 @@ export interface Visited {
   stopping: ReadonlySet<string>;
   removing?: Removing;
   armsAt: number;
+  writes: Waiting;
 }
 
 const untilOf = ({ until }: { until?: string }): { until?: string } => (until === undefined ? {} : { until });
@@ -52,6 +56,7 @@ export class Visit {
   readonly #world: World;
   readonly #draw: (visited: Visited) => void;
   readonly #entry: Entry;
+  readonly #writes: Writes;
   /** The link this page was opened with, and the one it is about now: `open` is what to say of it. */
   #given: RemoteLink | undefined;
   #current: { id: string; open: TalkLink | { id: string }; agent: string; until?: string } | undefined;
@@ -85,6 +90,17 @@ export class Visit {
       settled: () => this.#settled(),
       show: () => this.show(),
     });
+    this.#writes = new Writes({
+      now: () => world.now(),
+      later: (ms, work) => world.later(ms, work),
+      seen: () => world.seen(),
+      signing: () => this.#entry.signing,
+      confirm: (challenge, credential) => this.#entry.confirm(challenge, credential),
+      forget: () => this.#entry.forget(),
+      touch: () => this.#entry.touch(),
+      say: (message) => this.#entry.say(message),
+      show: () => this.show(),
+    });
   }
 
   // ---- the way in --------------------------------------------------------------------------------------------------
@@ -113,7 +129,9 @@ export class Visit {
   async wake(): Promise<void> {
     await this.#entry.wake();
     const [asked, now] = [this.#asked, this.#world.now()];
-    if (asked === undefined || !this.#entry.in) return;
+    if (!this.#entry.in) return;
+    this.#writes.wake();
+    if (asked === undefined) return this.show();
     if (this.#unseen && asked.doing === undefined) this.#asked = lookedAt(asked, now);
     this.#unseen = false;
     if (now - asked.numbersAt >= YOUNG_MS) this.#fresh(0);
@@ -190,6 +208,10 @@ export class Visit {
     this.show();
     this.#entry.say({ t: 'refuse', link: asked?.ask.link ?? ask?.link ?? '' });
   }
+
+  /** The person's click about an agent's first change on a site: their passkey allows it, or it stays at Read. */
+  allowChange = (pairing: string, site: string): Promise<void> => this.#writes.allow(pairing, site);
+  keepChange = (pairing: string, site: string): void => this.#writes.keep(pairing, site);
 
   /** The person's click on a link that waits: the page shows it. */
   open(link: string): void {
@@ -301,6 +323,7 @@ export class Visit {
     if (lists !== this.#lists) this.#armsAt = this.#world.now() + LIST_ARM_MS;
     this.#lists = lists;
     this.#home = home;
+    this.#writes.heard(home);
     this.#stands(home);
     if (home.devices.every(({ credential }) => credential !== this.#removing?.credential)) this.#removing = undefined;
     // an open ask is drawn with the browsers' names, which are this list's
@@ -370,18 +393,26 @@ export class Visit {
     this.#asksNumbers = false;
     if (this.#ask?.state !== 'refused') this.#mine = false;
     this.#noFresh();
+    this.#writes.cut();
     if (this.#asked !== undefined) this.#before = cutOff(this.#asked);
     this.#asked = undefined;
   }
 
-  /** The link the page shows is over, and nothing it did is left to stop. */
+  /** The link the page shows is over, and nothing it did is left to stop, or to answer. */
   #settled(): boolean {
     const ask = this.#ask;
+    if (this.#writes.waited) return false;
     if (ask === undefined || ask.state === 'checking') return false;
     return this.#over !== undefined || !('pairing' in ask) || ask.pairing === undefined;
   }
 
   // ---- what is drawn -----------------------------------------------------------------------------------------------
+
+  /** Whether no link is open here: the person answers one thing at a time, and the link was opened first. */
+  get #free(): boolean {
+    if (this.#asked !== undefined) return false;
+    return this.#current === undefined || (this.#ask !== undefined && this.#ask.state !== 'checking');
+  }
 
   /** Makes what the passkey would sign now, so that the click asks for it at once. */
   #prepare(): void {
@@ -402,9 +433,11 @@ export class Visit {
     this.#prepare();
     const [asked, ask, current, { place, link, email }] = [this.#asked, this.#ask, this.#current, this.#entry];
     if (asked !== undefined && isStale(asked, this.#world.now()) && !this.#asksNumbers) this.#fresh(0);
+    const writes = this.#writes.stand(this.#free);
     this.#draw({
-      ...{ place, link, host: this.#world.host, copy: this.#given !== undefined, mine: this.#mine },
-      ...{ stopping: new Set(this.#stopping), armsAt: this.#armsAt },
+      ...{ place, link, host: this.#world.host, copy: this.#given !== undefined, mine: this.#mine, writes },
+      // a card above the lists moves them
+      ...{ stopping: new Set(this.#stopping), armsAt: Math.max(this.#armsAt, writes.armsAt) },
       ...(email === undefined ? {} : { email }),
       ...(current === undefined ? {} : { about: { agent: current.agent, ...untilOf(current) } }),
       ...(this.#home === undefined ? {} : { home: this.#home }),

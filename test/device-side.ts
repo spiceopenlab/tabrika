@@ -16,6 +16,7 @@ import { AGENT_ALPN, type AgentProof, agentProof, fingerprintOf } from '../src/r
 import type { Pairing } from '../src/relay/pairing.ts';
 import { agentConnection, linkBrowserSeat, linkKey, randomId, randomSecret, seatHash } from '../src/relay/remote.ts';
 import { ANA, type Rig } from './device-rig.ts';
+import { Changes } from './device-writes-side.ts';
 import { FakePasskey, type Wrong } from './fake-passkey.ts';
 import { type DeviceRequest, type FakeExtension, testSigner, until } from './helpers.ts';
 import { TestDevice } from './home-hub.ts';
@@ -43,6 +44,8 @@ export class BrowserPart {
   says: Refused | undefined;
   /** The Allows it took. */
   readonly took: Operations['deviceAllow']['request'][] = [];
+  /** The first changes it asks about (0.23.0). */
+  readonly changes: Changes;
   extension: FakeExtension;
   private readonly rig: Rig;
   private readonly hub: Hub;
@@ -55,16 +58,23 @@ export class BrowserPart {
     this.extension = extension;
     this.hub = hub;
     this.name = name;
+    this.changes = new Changes({
+      extension: () => this.extension,
+      home: () => homeKept(rig, hub),
+      allowedBy: (pairing) => this.took.find(({ link }) => link === pairing)?.credential,
+      now: () => rig.now(),
+    });
     extension.device = (request) => this.answer(request);
   }
 
   /** The same browser again, once it was closed: its extension kept the devices and the agents. */
-  async back(name = 'p1'): Promise<FakeExtension> {
+  async back(name = 'p1', version = '0.22.0'): Promise<FakeExtension> {
     const { savedAgents } = this.extension;
     // in its memory alone
     this.links.clear();
     this.numbers.clear();
-    this.extension = await this.rig.profile(name, '0.22.0', (extension) => {
+    this.changes.forget();
+    this.extension = await this.rig.profile(name, version, (extension) => {
       for (const [key, saved] of savedAgents) extension.savedAgents.set(key, saved);
       extension.device = (request) => this.answer(request);
     });
@@ -86,6 +96,8 @@ export class BrowserPart {
     const { newAgents } = this;
     if (request.op === 'deviceEntered') return { name: this.name, newAgents };
     if (request.op === 'deviceOpened') return { ...this.opened(request), newAgents };
+    if (request.op === 'deviceWrites') return this.changes.list(request);
+    if (request.op === 'deviceWrite') return this.changes.answer(request, device);
     const of = `${request.link} ${request.credential}`;
     if (request.op === 'deviceNonce') {
       if (this.seen(request.link) === undefined) throw new Error('no such link');
@@ -149,16 +161,19 @@ export function homeKept(rig: Rig, hub: Hub): Home {
   return home;
 }
 
-/** Holds the checks of passkeys, the relay's and the browsers', until `release`; `held`: how many wait. */
-export function holdPasskeys(): { held: () => number; release: () => void } {
+/** Holds the checks of passkeys, the relay's and the browsers', until `release`: all of them, or the first `most`;
+ * `held`: how many wait. */
+export function holdPasskeys(most = Number.POSITIVE_INFINITY): { held: () => number; release: () => void } {
   const { subtle } = crypto;
   const { verify } = subtle;
   let held = 0;
   let release = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
   const method = mock.method(subtle, 'verify', async (...args: Parameters<typeof verify>) => {
-    held += 1;
-    await gate;
+    if (held < most) {
+      held += 1;
+      await gate;
+    }
     return verify.apply(subtle, args);
   });
   return {

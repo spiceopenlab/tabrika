@@ -3,7 +3,9 @@
 // so the tests run it in Node; background.ts applies the rules as session rules of chrome.declarativeNetRequest, one
 // change at a time. Each rule carries the pairing's tab ids, so the person's own tabs, other profiles and the
 // extension's own connections get none of them.
-import type { ExtensionMessage, OsCheck, PairEndWhy, PairingItem, PairPrompt, Site } from './protocol.ts';
+import { isCredential } from './device-knock.ts';
+import { isHubId } from './hubs.ts';
+import type { DeviceRef, ExtensionMessage, OsCheck, PairEndWhy, PairingItem, PairPrompt, Site } from './protocol.ts';
 import type { SitePermission } from './site-permissions.ts';
 
 /** The first rule id of the lowest block; each pairing takes the block of `BLOCK` ids from its `firstId`. */
@@ -147,7 +149,9 @@ export interface Rule {
  * Write site keeps the Read rules until the person allowed its first change (`writeAllowed`, sorted), and `writeAsks`
  * holds the asks of its Write sites (`firstWritePlan`). From 0.18.0 `port` is the relay's own, as its last list said it:
  * no rule opens a local address before it is known (`rulesFor`); and `permissions` holds the site permissions set for the
- * pairing, undone as it ends (site-permissions.ts). */
+ * pairing, undone as it ends (site-permissions.ts). From 0.23.0 `device` is the device whose passkey allowed the pairing
+ * in this profile, which alone may answer its first changes from elsewhere (device-writes.ts): kept from the Allow this
+ * profile took, never from the relay's list. A pairing allowed on the computer, or held since before, has none. */
 export interface HeldGrant {
   id: string;
   agent: string;
@@ -159,6 +163,7 @@ export interface HeldGrant {
   writeAsks: WriteAsk[];
   port?: number;
   permissions?: SitePermission[];
+  device?: DeviceRef;
 }
 
 /** The ask before the first change on a Write site (0.13.0): when the person was last asked (ms since the epoch), and
@@ -366,13 +371,16 @@ export const holdable = (sites: unknown): sites is Site[] =>
  * sites gets no rules. The relay's own port (`port`, 0.18.0) is kept with each, a pairing held before it was known
  * included, whose rules then no longer say what it needs, so the next check sets them again (`connectPlan`).
  * `ticked` (0.19.0): the sites the person ticked in this profile's own page for a link, whose first change is allowed
- * from the start on each that is a Write site of the pairing (first-ticks.ts); nothing the list itself says allows one. */
+ * from the start on each that is a Write site of the pairing (first-ticks.ts); nothing the list itself says allows one.
+ * `allowedBy` (0.23.0): the device whose Allow of a link this profile took, kept with the pairing; the list's own word
+ * of a device is kept nowhere. */
 export function pairingsPlan(
   grants: readonly HeldGrant[],
   list: readonly PairingItem[],
   now: number,
   port?: number,
   ticked: (link: string) => readonly string[] = () => [],
+  allowedBy: (link: string) => DeviceRef | undefined = () => undefined,
 ): GrantStep[] {
   const listed = new Set(list.map(({ id }) => id));
   const steps: GrantStep[] = [];
@@ -388,6 +396,7 @@ export function pairingsPlan(
     const when = Date.parse(until);
     if (!(when > now)) continue;
     const ticks = ticked(id);
+    const device = allowedBy(id);
     const grant: HeldGrant = {
       id,
       agent,
@@ -400,6 +409,7 @@ export function pairingsPlan(
       writeAllowed: sortedHosts(sites.filter(({ host, write }) => write && ticks.includes(host))),
       writeAsks: [],
       ...(port === undefined ? {} : { port }),
+      ...(device === undefined ? {} : { device: { hub: device.hub, credential: device.credential } }),
     };
     kept.push(grant);
     taken.push(grant);
@@ -715,16 +725,15 @@ export function restorePlan(
 /** The held pairings kept in storage, each field checked; anything else is dropped (and its pairing is then held by
  * none, so the relay runs none of its commands). A Write site allowed or asked about counts only when the pairing
  * names it Write; a pairing kept before 0.13.0 has none, so its Write sites start Read. A site permission counts only on
- * one of its sites. */
+ * one of its sites; and a device that is none is dropped alone: the pairing's first changes are then answered on the
+ * computer. */
 export function heldGrantsIn(stored: unknown): HeldGrant[] {
   if (!Array.isArray(stored)) return [];
   const held: HeldGrant[] = [];
   for (const each of stored as unknown[]) {
     if (typeof each !== 'object' || each === null) continue;
-    const { id, agent, sites, until, firstId, tabIds, writeAllowed, writeAsks, port, permissions } = each as Record<
-      string,
-      unknown
-    >;
+    const { id, agent, sites, until, firstId, tabIds, writeAllowed, writeAsks, port, permissions, device } =
+      each as Record<string, unknown>;
     if (typeof id !== 'string' || typeof agent !== 'string' || typeof until !== 'string') continue;
     if (!holdable(sites) || typeof firstId !== 'number' || !Number.isInteger(firstId)) continue;
     if (firstId < FIRST_ID || (firstId - FIRST_ID) % BLOCK !== 0) continue;
@@ -732,6 +741,7 @@ export function heldGrantsIn(stored: unknown): HeldGrant[] {
     const tabs = Array.isArray(tabIds) ? tabIds.filter((tab): tab is number => Number.isInteger(tab) && tab > 0) : [];
     const writes = new Set(sites.filter(({ write }) => write).map(({ host }) => host));
     const set = permissionsIn(permissions, sites);
+    const by = deviceKept(device);
     held.push({
       id,
       agent,
@@ -747,9 +757,17 @@ export function heldGrantsIn(stored: unknown): HeldGrant[] {
       writeAsks: writeAsksIn(writeAsks, writes),
       ...(typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65_536 ? { port } : {}),
       ...(set.length === 0 ? {} : { permissions: set }),
+      ...(by === undefined ? {} : { device: by }),
     });
   }
   return held;
+}
+
+/** The device kept with a pairing, both of its names checked; undefined for anything else. */
+function deviceKept(stored: unknown): DeviceRef | undefined {
+  if (typeof stored !== 'object' || stored === null) return undefined;
+  const { hub, credential } = stored as Record<string, unknown>;
+  return isHubId(hub) && isCredential(credential) ? { hub, credential } : undefined;
 }
 
 const PERMISSION_FIELDS = {

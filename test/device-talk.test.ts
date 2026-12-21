@@ -118,6 +118,9 @@ const HOME: ToDevice = {
   devices: [{ credential: filled(20, 2), name: 'iPhone', added: T, used: T, own: true }],
 };
 
+const WRITE = { pairing: ID, agent: 'research-bot', name: 'My bot', browser: OTHER, site: 'crm.example.com', until: T };
+const WAITS = { ...WRITE, state: 'open', ends: T, nonce: filled(16, 11) };
+
 describe('what a device that was added and the relay say to each other', () => {
   it('is read as it was said', () => {
     for (const message of [
@@ -130,6 +133,9 @@ describe('what a device that was added and the relay say to each other', () => {
       { t: 'fresh', link: ID },
       { t: 'refuse', link: ID },
       { t: 'stop', pairing: ID },
+      { t: 'write', pairing: ID, site: 'crm.example.com', assertion: ASSERTION },
+      { t: 'keep', pairing: ID, site: '[fd00::1]' },
+      { t: 'numbers' },
       ALLOW,
     ] as FromDevice[]) {
       assert.deepEqual(fromDevice(said(message)), message);
@@ -138,6 +144,17 @@ describe('what a device that was added and the relay say to each other', () => {
       { t: 'sign' },
       { t: 'no' },
       HOME,
+      { ...HOME, writes: [] },
+      {
+        ...HOME,
+        writes: [
+          WAITS,
+          { ...WAITS, failed: 'late' },
+          { ...WRITE, state: 'allowed', here: true },
+          { ...WRITE, state: 'kept', here: false },
+          { ...WRITE, state: 'late', here: false },
+        ],
+      },
       OPEN,
       { t: 'ask', ask: { link: ID, state: 'checking' } },
       { t: 'ask', ask: { link: ID, state: 'refused', by: 'iPad' } },
@@ -163,6 +180,11 @@ describe('what a device that was added and the relay say to each other', () => {
     }
   });
 
+  it('is read without a part it does not know, so that a page of an earlier version goes on with a later relay', () => {
+    const later = { ...HOME, later: [1], writes: [{ ...WAITS, later: { of: 1 } }] };
+    assert.deepEqual(toDevice(said(later as unknown as ToDevice)), { ...HOME, writes: [WAITS] });
+  });
+
   it('fits one message with the longest sites a link may ask', () => {
     const long = (at: number): string => `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.s${at}.example`;
     const sites = Array.from({ length: 20 }, (_, at) => ({ host: long(at), write: true }));
@@ -183,6 +205,10 @@ describe('what a device that was added and the relay say to each other', () => {
       { t: 'open', link: { ...LINK, sites: '' } },
       { t: 'code', link: ID, typed: '482 915' },
       { t: 'stop', pairing: 'all' },
+      { t: 'write', pairing: ID, site: 'crm.example.com' },
+      { t: 'write', pairing: 'all', site: 'crm.example.com', assertion: ASSERTION },
+      { t: 'write', pairing: ID, site: 'A b', assertion: ASSERTION },
+      { t: 'keep', pairing: ID },
       { ...ALLOW, browser: undefined },
       { ...ALLOW, assertion: undefined },
       { ...ALLOW, name: 'a\nb' },
@@ -199,6 +225,14 @@ describe('what a device that was added and the relay say to each other', () => {
       { ...HOME, browsers: [{ id: OTHER, name: 'a\u202eb', open: true }] },
       { ...HOME, waiting: Array.from({ length: 101 }, () => ({ link: ID, agent: 'a', until: T })) },
       { ...HOME, working: [{ pairing: ID }] },
+      { ...HOME, writes: 'none' },
+      { ...HOME, writes: [{ ...WAITS, nonce: 'x' }] },
+      { ...HOME, writes: [{ ...WAITS, ends: undefined }] },
+      { ...HOME, writes: [{ ...WAITS, failed: 'because' }] },
+      { ...HOME, writes: [{ ...WAITS, site: 'A b' }] },
+      { ...HOME, writes: [{ ...WAITS, name: 'a\u202eb' }] },
+      { ...HOME, writes: [{ ...WRITE, state: 'allowed' }] },
+      { ...HOME, writes: [{ ...WRITE, state: 'done', here: true }] },
       { t: 'ask', ask: { ...ask, takers: [] } },
       { t: 'ask', ask: { ...ask, takers: [{ browser: OTHER, nonce: 'x' }] } },
       { t: 'ask', ask: { ...ask, code: 'maybe' } },

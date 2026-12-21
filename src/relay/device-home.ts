@@ -1,8 +1,8 @@
 // What a device that signed in sees of this computer (0.22.0): its browsers, the links that wait on the person, the
-// agents that work in those browsers, and the devices of this hub. Of this hub alone, and never a browser's account, an
+// agents that work in those browsers, the first changes it may answer (0.23.0), and the devices of this hub. Of this hub alone, and never a browser's account, an
 // install id or an email: a browser has the name its extension says, and an id that connection's own.
 import type { AllowState } from './allow-state.ts';
-import { TALK_MAX, type TalkHome } from './device-talk.ts';
+import { TALK_MAX, type TalkHome, type TalkWrite } from './device-talk.ts';
 import type { Placed, Visit } from './device-visit.ts';
 import { browserText } from './devices.ts';
 import type { Pairing } from './pairing.ts';
@@ -42,18 +42,21 @@ export const workingFor = ({ home, device }: Placed, { host }: AllowState): Pair
     .allowed()
     .filter(({ remote, install }) => remote?.host === home.host && device.installs.includes(install ?? ''));
 
-/** All of it, whole. A list too long for one message loses its sites first, then its last entries. */
+/** All of it, whole. `writes`: the first changes that wait, the most pressing first, then the last that ended, the
+ * newest first. They are there even when there are none: that says the page may answer one. What is too long for one
+ * message loses the ended ones first, the oldest of them before, then the sites, then its last entries. */
 export function homeView(
   placed: Placed,
   visit: Visit,
   allow: AllowState,
   waiting: readonly TalkHome['waiting'][number][],
+  writes: readonly TalkWrite[],
 ): TalkHome {
   const { home, device } = placed;
   const names = browserNames(placed, visit);
   const open = new Set([...visit.facts.keys()].map(({ install }) => install));
   const works = workingFor(placed, allow).slice(0, LIST_MAX);
-  const view = (sites: number, count: number): TalkHome => ({
+  const view = (sites: number, count: number, asks: number): TalkHome => ({
     device: device.name,
     browsers: [...names].map(([install, name]) => ({ id: visit.idOf(install), name, open: open.has(install) })),
     waiting: waiting.slice(0, LIST_MAX),
@@ -75,13 +78,16 @@ export function homeView(
         const { credential, name, added, used } = each;
         return { credential, name, added, used, own: each === device };
       }),
+    writes: writes.slice(0, asks),
   });
   const fits = (one: TalkHome): boolean => Buffer.byteLength(JSON.stringify(one)) <= TALK_MAX - SPARE;
-  for (const sites of [SITES_SHOWN, 2, 0]) {
-    const one = view(sites, works.length);
-    if (fits(one)) return one;
+  const waits = writes.filter(({ state }) => state === 'open').length;
+  function* shorter(): Generator<TalkHome> {
+    for (let asks = writes.length; asks >= waits; asks -= 1) yield view(SITES_SHOWN, works.length, asks);
+    for (const sites of [2, 0]) yield view(sites, works.length, waits);
+    for (let count = works.length - 1; count >= 0; count -= 1) yield view(0, count, waits);
+    for (let asks = waits - 1; asks > 0; asks -= 1) yield view(0, 0, asks);
   }
-  let count = works.length;
-  while (count > 0 && !fits(view(0, count))) count -= 1;
-  return view(0, count);
+  for (const one of shorter()) if (fits(one)) return one;
+  return view(0, 0, 0);
 }

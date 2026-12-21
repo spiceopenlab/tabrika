@@ -531,6 +531,8 @@ export class FakeExtension {
       case 'deviceOpened':
       case 'deviceNonce':
       case 'deviceAllow':
+      case 'deviceWrites':
+      case 'deviceWrite':
         return { result: { taken: false } }; // answered in `handle`
       case 'sitePermission':
         return { result: this.permissionAnswer };
@@ -567,10 +569,13 @@ export class FakeExtension {
   }
 }
 
-/** The requests about a device that was added (0.22.0). */
-export type DeviceRequest = Extract<Request, { op: 'deviceEntered' | 'deviceOpened' | 'deviceNonce' | 'deviceAllow' }>;
-const isDeviceRequest = (request: Request): request is DeviceRequest =>
-  ['deviceEntered', 'deviceOpened', 'deviceNonce', 'deviceAllow'].includes(request.op);
+/** The requests about a device that was added (0.22.0), and about the first changes it may answer (0.23.0). */
+const OF_DEVICES = [
+  ...(['deviceEntered', 'deviceOpened', 'deviceNonce', 'deviceAllow'] as const),
+  ...(['deviceWrites', 'deviceWrite'] as const),
+];
+export type DeviceRequest = Extract<Request, { op: (typeof OF_DEVICES)[number] }>;
+const isDeviceRequest = (request: Request): request is DeviceRequest => OF_DEVICES.some((op) => op === request.op);
 
 /** A key signer on a Unix socket of mode 600 in a folder of mode 700: one line `{"sign"}` in, one line `{"key","sig"}`
  * out. It records every line it reads; `wrong` makes it sign another value, `other` answer with another key. */

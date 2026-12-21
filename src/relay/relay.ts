@@ -411,6 +411,7 @@ export class Relay {
       heardFrom: (pairing) => this.heardFrom(pairing),
       holders: (devices) => this.devices.visits.holders(devices),
       changed: () => this.devices.visits.changed(),
+      writeMoved: (...moved) => this.devices.visits.writeMoved(...moved),
       meetingPointAt: (host) => this.meetingPointAt(host),
       confirmRemote: (pairing) => this.confirmRemote(pairing),
       endRemote: (id) => this.endRemote(id),

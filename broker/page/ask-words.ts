@@ -9,10 +9,18 @@ import { type Asked, type Doing, type Failed, isStale, viewOfAsk } from './ask.t
 import { type Box, type Browsers, type Many, page, press, type VisitView } from './view.ts';
 
 /** Where the second question at a first change shows, when these sites have one (at Change, with no tick): the person who
- * reads this may be away from there. */
-export const secondAsk = (sites: readonly Site[], ticked: readonly string[] = []): string[] =>
+ * reads this may be away from there. A computer that says what waits of them (0.23.0) shows it here too. */
+export const secondAsk = (
+  home: TalkHome | undefined,
+  sites: readonly Site[],
+  ticked: readonly string[] = [],
+): string[] =>
   sites.some(({ host, write }) => write && !ticked.includes(host))
-    ? ['Your computer shows the question at a first change, not this page.']
+    ? [
+        home?.writes === undefined
+          ? 'Your computer shows the question at a first change, not this page.'
+          : 'Your computer shows the question at a first change, and this page can too while it is open.',
+      ]
     : [];
 
 /** Why nothing was allowed at the last try, and what Allow is called then. The ask itself stays under it. */
@@ -122,7 +130,7 @@ export function askView(asked: Asked, home: TalkHome | undefined, host: string, 
     hint: status === undefined ? view.hint : undefined,
     detail: [
       `${known?.name ?? ask.agent} works from another computer, through ${host}. Nothing is shared until you allow it.`,
-      ...secondAsk(kept, ticked),
+      ...secondAsk(home, kept, ticked),
       `This ${it} then asks for your face, your finger or its code.`,
     ],
     locked: doing !== undefined,

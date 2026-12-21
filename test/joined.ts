@@ -9,6 +9,7 @@ import type { MadePasskey, NewPasskey, OldPasskey, PasskeyAnswer } from '../brok
 import { KEPT, type Shown, Talk } from '../broker/page/talk.ts';
 import { Visit, type Visited } from '../broker/page/visit.ts';
 import { type Bytes, fromBase64url, toBase64url } from '../extension/src/bytes.ts';
+import { writeCardAddress, writeNoticeId } from '../extension/src/grant-rules.ts';
 import type { HomeAdding, HomeState } from '../extension/src/home.ts';
 import { ARM_MS } from '../extension/src/pairing.ts';
 import type { Site } from '../extension/src/protocol.ts';
@@ -55,7 +56,8 @@ export class Browser {
     };
   }
 
-  static async open(rig: Rig, email = ANA): Promise<Browser> {
+  /** `version`: its extension's own, which the relay asks no more of than it knows. */
+  static async open(rig: Rig, email = ANA, version = '0.23.0'): Promise<Browser> {
     // the extension keeps a pairing's rules until its tabs are closed, so closing one is part of the browser
     const closes = async (ids: unknown): Promise<void> => {
       for (const id of [ids].flat()) {
@@ -66,7 +68,7 @@ export class Browser {
     const worker: Worker = await startWorker(
       {},
       {
-        'runtime.getManifest': () => ({ version: '0.22.0' }),
+        'runtime.getManifest': () => ({ version }),
         'identity.getProfileUserInfo': async () => ({ email }),
         'tabs.remove': closes,
       },
@@ -136,6 +138,29 @@ export class Browser {
   answers(more: Record<string, unknown>, tab = 40): Promise<unknown> {
     const sender = { id: ID, url: PAIR, frameId: 0, tab: { id: tab } };
     return this.worker.ask(more, sender);
+  }
+
+  /** An agent has a tab here, and its page tries to change this site: the rules block it. */
+  async blocks(agent: string, site: string, tab = 7): Promise<void> {
+    if (!this.worker.tabs.some(({ id }) => id === tab)) {
+      this.worker.tabs.push({ id: tab, groupId: 5, windowId: 1, url: `https://${site}/` });
+      const owners = (this.worker.stored.local.owners ?? {}) as object;
+      this.worker.stored.local.owners = { ...owners, [tab]: { agent, groupId: 5 } };
+    }
+    this.worker.event('webRequest.onErrorOccurred').fire({
+      ...{ tabId: tab, method: 'POST', url: `https://${site}/contacts` },
+      ...{ initiator: `https://${site}`, error: 'net::ERR_BLOCKED_BY_CLIENT' },
+    });
+    await settled();
+  }
+
+  /** The person opens the question of a first change from its notification, and answers it on the computer. */
+  async answersWrite(link: string, site: string, allow: boolean): Promise<unknown> {
+    this.worker.event('notifications.onClicked').fire(writeNoticeId(link, site));
+    await settled();
+    const { id: tab = 0, url = '' } = this.worker.tabs.at(-1) ?? {};
+    assert.equal(url, writeCardAddress(PAIR, link, site));
+    return this.worker.ask({ kind: 'pairAnswer', allow }, { id: ID, url, frameId: 0, tab: { id: tab } });
   }
 
   /** What that tab's Allow page was last told: its state, `matched` once the relay took its code. */

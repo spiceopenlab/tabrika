@@ -7,6 +7,7 @@ import { askView, secondAsk } from './ask-words.ts';
 import type { Note, Stop } from './entry.ts';
 import { type Box, type Dialog, type Press, page, press, type Row, type VisitView } from './view.ts';
 import type { Visited } from './visit.ts';
+import { writesView } from './writes-words.ts';
 
 const CONFIRM_TEXT = "Confirm it's you";
 const COPY = press({ does: 'copy' }, 'Copy the link', 'secondary');
@@ -237,7 +238,7 @@ function answered(
   it: string,
   now: Date,
 ): VisitView {
-  const { over, stopping } = visited;
+  const { over, stopping, armsAt } = visited;
   const { agent, browser, pairing, until } = ask;
   if (over !== undefined) {
     return page('over', over === 'stopped' ? `${agent} is stopped` : `${agent} has finished`, {
@@ -248,34 +249,46 @@ function answered(
   }
   const buttons = [LIST];
   if (pairing !== undefined) {
-    const more = { about: agent, busy: stopping.has(pairing) };
+    // a card above it, as it comes or goes, moves it under the finger
+    const more = { about: agent, busy: stopping.has(pairing), off: now.getTime() < armsAt };
     buttons.unshift(press({ does: 'stop', pairings: [pairing] }, 'Stop it now', 'secondary', more));
   }
   const end = until === undefined ? undefined : `until ${whenText(until, now)}`;
+  const wakeAt = pairing !== undefined && now.getTime() < armsAt ? armsAt : undefined;
   if (ask.state === 'answered') {
     const works = `${agent} works in ${browser ?? 'your browser'}${end === undefined ? '' : ` ${end}`}.`;
     return page('answered', `Already answered ${whereOf(ask.by, visited, it)}`, {
       lead: pairing === undefined ? `This ${it} has nothing to do.` : works,
       buttons,
+      wakeAt,
     });
   }
-  const text = allowedText(ask);
+  const text = allowedText(ask, visited);
   return page('allowed', `${agent} can start`, {
     lead: `In ${browser ?? 'your browser'}${end === undefined ? '' : `, ${end}`}.`,
     notice: { tone: 'success', head: 'Allowed', text },
     buttons,
+    wakeAt,
   });
 }
 
-/** What was allowed, in the words of the computer's Allow page. */
-function allowedText({ link, agent, sites, writeNow }: Extract<TalkAsk, { state: 'allowed' | 'answered' }>): string {
+/** What was allowed, in the words of the computer's Allow page; a first change answered since is not asked again. */
+function allowedText(
+  { link, agent, sites, writeNow, pairing }: Extract<TalkAsk, { state: 'allowed' | 'answered' }>,
+  { home, writes }: Visited,
+): string {
   if (sites === undefined || sites.length === 0) return 'It works in background tabs.';
   const skipped = [...(writeNow ?? [])];
+  const answered = writes.cards.flatMap(({ write }) =>
+    write.pairing === pairing && (write.state === 'allowed' || write.state === 'kept') ? [write.site] : [],
+  );
   const { notice } = pageView({
     shown: 'allowed',
-    prompt: { tabId: -1, link, state: 'allowed', agent, sites, skipped },
+    prompt: { tabId: -1, link, state: 'allowed', agent, sites, skipped, answered },
   });
-  return [notice?.text ?? 'It works in background tabs.', ...secondAsk(sites, skipped)].join(' ');
+  return [notice?.text ?? 'It works in background tabs.', ...secondAsk(home, sites, [...skipped, ...answered])].join(
+    ' ',
+  );
 }
 
 // ---- all there is --------------------------------------------------------------------------------------------------
@@ -286,7 +299,16 @@ function sitesLine(sites: readonly Site[], more = 0): string[] {
   return [`${does} ${text}${more === 0 ? '' : `, and ${more} more site${more === 1 ? '' : 's'}`}.`];
 }
 
-function lists(home: TalkHome, { stopping, armsAt, host }: Visited, it: string, now: number): VisitView {
+/** What an agent may do now on its sites: one whose first change waits, or was not allowed, is only read. */
+const asItIs = (pairing: string, sites: readonly Site[], { cards }: Visited['writes']): Site[] =>
+  sites.map(({ host, write }) => ({
+    host,
+    write:
+      write &&
+      !cards.some(({ write: asks }) => asks.pairing === pairing && asks.site === host && asks.state !== 'allowed'),
+  }));
+
+function lists(home: TalkHome, { stopping, armsAt, host, writes }: Visited, it: string, now: number): VisitView {
   const [time, off] = [new Date(now), now < armsAt];
   const waiting = home.waiting.map(
     ({ link: key, agent: name, until }): Row => ({
@@ -298,9 +320,11 @@ function lists(home: TalkHome, { stopping, armsAt, host }: Visited, it: string, 
     const place = home.browsers.find(({ id }) => id === browser)?.name ?? 'your browser';
     return {
       ...{ key, name, badge: { tone: 'success', text: `Until ${whenText(until, time)}` } },
-      line: [`In ${place}.`, ...sitesLine(sites, more), ...(from === undefined ? [] : [`Allowed from ${from}.`])].join(
-        ' ',
-      ),
+      line: [
+        `In ${place}.`,
+        ...sitesLine(asItIs(key, sites, writes), more),
+        ...(from === undefined ? [] : [`Allowed from ${from}.`]),
+      ].join(' '),
       press: press({ does: 'stop', pairings: [key] }, 'Stop', 'secondary', {
         ...{ key, about: name, off, busy: stopping.has(key) },
       }),
@@ -350,8 +374,16 @@ function dialogOf({ removing }: Visited, it: string): Dialog | undefined {
   };
 }
 
-/** All the page shows, at `now`; `it`: what the page calls this device, "iPhone" or "computer". */
+/** All the page shows, at `now`, the first changes first; `it`: what the page calls this device, "iPhone" or "computer". */
 export function visitView(visited: Visited, it: string, now: number): VisitView {
+  const view = placeView(visited, it, now);
+  if (visited.writes.cards.length === 0) return view;
+  const { writes, wakeAt = Number.POSITIVE_INFINITY } = writesView(visited.writes, visited.home, it, now);
+  const next = Math.min(wakeAt, view.wakeAt ?? Number.POSITIVE_INFINITY);
+  return { ...view, writes, wakeAt: Number.isFinite(next) ? next : undefined };
+}
+
+function placeView(visited: Visited, it: string, now: number): VisitView {
   const { place, asked, ask, about, home, host } = visited;
   const time = new Date(now);
   if (place.at === 'stopped') return stopped(place.why, visited, it);

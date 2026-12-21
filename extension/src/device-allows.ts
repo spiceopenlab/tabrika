@@ -9,6 +9,7 @@
 import { allowChallenge } from './device-allow.js';
 import type { Devices } from './device-door.js';
 import {
+  countAnswered,
   listedAs,
   type NonceFor,
   Nonces,
@@ -24,8 +25,7 @@ import { plain } from './home-view.js';
 import { type AgentStore, isSaved, listAgents, lookup, nameFree } from './known-agents.js';
 import type { LinkKey, LinkKeys } from './link-keys.js';
 import { grantFrom } from './pairing.js';
-import type { KeyVerdict, Operations, PairGrant, PairingItem } from './protocol.js';
-import { assertionHolds, assertionIn } from './webauthn.js';
+import type { DeviceRef, KeyVerdict, Operations, PairGrant, PairingItem } from './protocol.js';
 
 /** What an Allow from a device needs of the background (background.ts). */
 export interface DeviceAllowsHost {
@@ -53,12 +53,20 @@ interface Vouched extends LinkKey {
   ask: NonNullable<LinkKey['ask']>;
 }
 
-/** What the list of a relay comes to here: the pairings to hold, what the person ticked in one a device allowed, and
- * those not held, each with what the person is told. */
+/** What the list of a relay comes to here: the pairings to hold, what the person ticked in one a device allowed, that
+ * device, as the Allow this profile took names it, and those not held, each with what the person is told. */
 export interface Given {
   list: PairingItem[];
   ticks: Map<string, readonly string[]>;
+  devices: Map<string, DeviceRef>;
   refused: { id: string; words: string }[];
+}
+
+/** The device this profile holds, its hub on here: an error for any other. */
+export async function deviceHeld(devices: Devices, of: DeviceName): Promise<HeldDevice> {
+  const held = await devices.held(of);
+  if (held === undefined) throw new Error(NOT_HELD);
+  return held;
 }
 
 /** The longest name of an agent or a device in a notification. */
@@ -145,11 +153,8 @@ export class DeviceAllows {
     return { taken: true };
   }
 
-  /** The device this profile holds, its hub on here: an error for any other. */
-  private async device(of: DeviceName): Promise<HeldDevice> {
-    const held = await this.host.devices.held(of);
-    if (held === undefined) throw new Error(NOT_HELD);
-    return held;
+  private device(of: DeviceName): Promise<HeldDevice> {
+    return deviceHeld(this.host.devices, of);
   }
 
   /** What this profile vouched for a link through this hub, when a device may allow its agent at all. */
@@ -206,7 +211,7 @@ export class DeviceAllows {
    * allowed is held to what its passkey signed, and its new agent is saved under the name signed with it; one that says
    * more, or that this profile took no such Allow of, is not held. */
   async given(list: readonly PairingItem[], held: (id: string) => boolean): Promise<Given> {
-    const given: Given = { list: [], ticks: new Map(), refused: [] };
+    const given: Given = { list: [], ticks: new Map(), devices: new Map(), refused: [] };
     const kept = list.every(({ id }) => held(id)) ? [] : await this.read();
     for (const item of list) {
       const { id } = item;
@@ -218,6 +223,7 @@ export class DeviceAllows {
       else if (await this.keeps(how.signed)) {
         given.list.push(how.held);
         given.ticks.set(id, how.signed.grant.writeNow ?? []);
+        given.devices.set(id, { hub: how.signed.hub, credential: how.signed.credential });
       } else given.refused.push({ id, words: refusedWords(item, signed, 'changed') });
     }
     return given;
@@ -270,22 +276,14 @@ function kindOf({ vouched: { verdict, noKey } }: LinkKey): 'saved' | 'unsaved' |
 }
 
 /** The count a device's passkey answered with over this very Allow; undefined when its answer does not hold. */
-async function answered(
+function answered(
   device: HeldDevice,
   { link, h, nonce, name, assertion }: Asked<'deviceAllow'>,
   { calls, fingerprint }: Vouched,
   grant: PairGrant,
 ): Promise<number | undefined> {
-  const said = assertionIn(assertion);
-  if (said === undefined || typeof h !== 'string') return undefined;
-  const { host, room, relayKey, credential } = device;
   const allow = { link, agent: calls, agentKey: fingerprint, nonce, grant, ...(name === undefined ? {} : { name }) };
-  try {
-    const challenge = await allowChallenge({ host, room, key: relayKey, h, credential }, allow);
-    return (await assertionHolds(device, host, challenge, said))?.count;
-  } catch {
-    return undefined; // a line no text can hold
-  }
+  return countAnswered(device, { h, assertion }, (signing) => allowChallenge(signing, allow));
 }
 
 /** What the person is told of a pairing that is not held. */

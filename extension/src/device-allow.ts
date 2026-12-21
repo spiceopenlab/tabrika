@@ -34,6 +34,15 @@ export interface DeviceAllow {
   name?: string;
 }
 
+/** The first change on a Change site of a pairing that device allowed, as it signs it (0.23.0). `agent`: the name its
+ * link gave; `nonce`: the browser's own number, which also names that browser. */
+export interface DeviceWrite {
+  pairing: string;
+  agent: string;
+  site: string;
+  nonce: string;
+}
+
 const sha256 = async (bytes: Bytes): Promise<Bytes> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 
 /** The lines as one text. None may hold a break, or two lists of lines would read the same. */
@@ -80,6 +89,12 @@ export const allowChallenge = async (signing: Signing, allow: DeviceAllow): Prom
   sha256(utf8(allowText(signing, allow)));
 export const removeChallenge = async (signing: Signing, other: string): Promise<Bytes> =>
   sha256(utf8(text([...lines('tabrika-device-remove/1', signing), other])));
+
+/** What the text of a first change says, and what a passkey signs to allow it. */
+export const writeText = (signing: Signing, { pairing, agent, site, nonce }: DeviceWrite): string =>
+  text([...lines('tabrika-device-write/1', signing), pairing, agent, site, nonce]);
+export const writeChallenge = async (signing: Signing, write: DeviceWrite): Promise<Bytes> =>
+  sha256(utf8(writeText(signing, write)));
 
 /** What a passkey signs to enter the page: it ties the person to the channel the page opened. */
 export async function enterChallenge(h: string): Promise<Bytes> {

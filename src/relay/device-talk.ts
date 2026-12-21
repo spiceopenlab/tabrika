@@ -30,7 +30,8 @@ export interface TalkLink {
  * be added. As a device that was (0.22.0), `here`: it will sign; `enter`: its passkey's answer for this channel. Then,
  * of a link: `open` (one it was given, or by its id alone one that waits already), `code` (the agent's code, typed),
  * `fresh` (new numbers for its Allow), `allow` (what the person kept, in which browser, signed: device-allow.ts) and
- * `refuse`; `stop`, a pairing; and `remove`, another device, signed. */
+ * `refuse`; `stop`, a pairing; and `remove`, another device, signed. Of the first change on a site (0.23.0), and only
+ * once a `home` told of some: `write`, allowed, signed; `keep`, it stays at Read; `numbers`, new ones for all of them. */
 export type FromDevice =
   | { t: 'hello'; proof: string }
   | ({ t: 'knock'; proof: string } & DeviceFacts)
@@ -42,7 +43,10 @@ export type FromDevice =
   | { t: 'allow'; link: string; browser: string; grant: PairGrant; name?: string; assertion: Assertion }
   | { t: 'refuse'; link: string }
   | { t: 'stop'; pairing: string }
-  | { t: 'remove'; credential: string; assertion: Assertion };
+  | { t: 'remove'; credential: string; assertion: Assertion }
+  | { t: 'write'; pairing: string; site: string; assertion: Assertion }
+  | { t: 'keep'; pairing: string; site: string }
+  | { t: 'numbers' };
 
 /** A browser of this computer that holds the device. `id`: this connection's own name for it. */
 export interface TalkBrowser {
@@ -51,8 +55,29 @@ export interface TalkBrowser {
   open: boolean;
 }
 
+/** Why the answer to a first change did not count: as `FAILED_WHY` says of an Allow. */
+export const WRITE_FAILED = ['passkey', 'late', 'changed', 'browser'] as const;
+/** How the ask about a first change ended: allowed, kept at Read, or with no answer in time. */
+export const WRITE_ENDS = ['allowed', 'kept', 'late'] as const;
+
+/** An agent this device allowed asks before its first change on `site` (0.23.0). `agent`: as its link names it, which is
+ * what is signed; `name`: what it is known as here; `until`: when the pairing ends. While it waits, `ends`: when the ask
+ * does; then how it ended, `here` when this device answered it. */
+export type TalkWrite = {
+  pairing: string;
+  agent: string;
+  name: string;
+  browser: string;
+  site: string;
+  until: string;
+} & (
+  | { state: 'open'; ends: string; nonce: string; failed?: (typeof WRITE_FAILED)[number] }
+  | { state: (typeof WRITE_ENDS)[number]; here: boolean }
+);
+
 /** All a device that entered sees of this computer: whole each time. `more`: the sites left out; `from`: the device that
- * allowed it; `own`: this very device. Times are ISO 8601. */
+ * allowed it; `own`: this very device. Times are ISO 8601. A page takes no message it does not know, and passes over a
+ * part it does not know: what a later relay adds is a part of this one. */
 export interface TalkHome {
   device: string;
   browsers: TalkBrowser[];
@@ -67,6 +92,8 @@ export interface TalkHome {
     from?: string;
   }[];
   devices: { credential: string; name: string; added: string; used: string; own: boolean }[];
+  /** The first changes that wait for this device, and the last that ended: none from a relay older than 0.23.0. */
+  writes?: TalkWrite[];
 }
 
 /** A browser that may take a link's Allow: what it holds of the agent's key (`known`, or nothing for a new agent), and
@@ -189,14 +216,11 @@ function listOf<T>(value: unknown, read: (each: Parts) => T | undefined, max = L
   return all.every((each) => each !== undefined) ? (all as T[]) : undefined;
 }
 
+const isHost = (value: unknown): value is string => typeof value === 'string' && HOST.test(value);
 const siteIn = ({ host, write }: Parts): Site | undefined =>
-  typeof host === 'string' && HOST.test(host) && typeof write === 'boolean' ? { host, write } : undefined;
+  isHost(host) && typeof write === 'boolean' ? { host, write } : undefined;
 const hostsIn = (value: unknown): string[] | undefined =>
-  Array.isArray(value) &&
-  value.length <= SITES_MAX &&
-  value.every((each) => typeof each === 'string' && HOST.test(each))
-    ? (value as string[])
-    : undefined;
+  Array.isArray(value) && value.length <= SITES_MAX && value.every(isHost) ? (value as string[]) : undefined;
 /** Sites, each host once. */
 function sitesIn(value: unknown): Site[] | undefined {
   const sites = listOf(value, siteIn, SITES_MAX);
@@ -259,6 +283,16 @@ export function fromDevice(message: Uint8Array): FromDevice | undefined {
       return isId(pairing) ? { t, pairing } : undefined;
     case 'allow':
       return allowIn(said);
+    case 'write': {
+      const assertion = assertionIn(said.assertion);
+      return isId(pairing) && isHost(said.site) && assertion !== undefined
+        ? { t, pairing, site: said.site, assertion }
+        : undefined;
+    }
+    case 'keep':
+      return isId(pairing) && isHost(said.site) ? { t, pairing, site: said.site } : undefined;
+    case 'numbers':
+      return { t };
     default:
       return undefined;
   }
@@ -331,7 +365,26 @@ function homeIn({ device, ...lists }: Parts): TalkHome | undefined {
       : undefined,
   );
   if (!goodName(device) || browsers === undefined || waiting === undefined) return undefined;
-  return working === undefined || devices === undefined ? undefined : { device, browsers, waiting, working, devices };
+  if (working === undefined || devices === undefined) return undefined;
+  const home = { device, browsers, waiting, working, devices };
+  if (lists.writes === undefined) return home;
+  const writes = listOf(lists.writes, writeIn);
+  return writes === undefined ? undefined : { ...home, writes };
+}
+
+function writeIn({ pairing, agent, name, browser, site, until, state, ...more }: Parts): TalkWrite | undefined {
+  if (!isId(pairing) || !isText(agent) || !isText(name) || !isId(browser) || !isHost(site) || !isTime(until)) {
+    return undefined;
+  }
+  const what = { pairing, agent, name, browser, site, until };
+  const ended = oneOf(WRITE_ENDS, state);
+  if (ended !== undefined)
+    return typeof more.here === 'boolean' ? { ...what, state: ended, here: more.here } : undefined;
+  const failed = oneOf(WRITE_FAILED, more.failed);
+  if (state !== 'open' || !isTime(more.ends) || !isNonce(more.nonce)) return undefined;
+  if (more.failed !== undefined && failed === undefined) return undefined;
+  const { ends, nonce } = more;
+  return { ...what, state, ends, nonce, ...(failed === undefined ? {} : { failed }) };
 }
 
 const takerIn = ({ browser, known, nonce }: Parts): TalkTaker | undefined => {

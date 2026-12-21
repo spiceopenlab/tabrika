@@ -88,12 +88,13 @@
       return;
     }
     const inside = insideAnApp();
-    byId('no-code').textContent = `No code in your mail? That address may not be on this hub's list. Ask ${owner}`;
+    byId('no-code').textContent =
+      `Not let in, or no code in your mail? That address may not be on this hub's list. Ask ${owner}`;
     byId('inside').hidden = inside;
     go.className = inside ? 'sp-btn sp-secondary' : 'sp-btn';
     draw(
       `Sign in to ${nameIn(part) || location.host} first`,
-      'Next, Cloudflare asks for your email and sends you a code.',
+      'Next you say who you are, with a code sent to your email or as the owner of this hub chose.',
       inside
         ? {
             head: 'Open it in Safari or Chrome',

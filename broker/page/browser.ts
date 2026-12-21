@@ -66,7 +66,8 @@ export const passkeys =
         get: async (ask: OldPasskey) => (await credentials.get(ask)) as unknown as PasskeyAnswer | null,
       };
 
-const LOOKS = {
+/** The classes of a coloured box, by its tone. */
+export const BOX_LOOKS = {
   info: 'sp-alert sp-info',
   success: 'sp-alert sp-success',
   warning: 'sp-alert sp-warning',
@@ -76,12 +77,12 @@ const LOOKS = {
 /** Draws a coloured box of the page, `id`, with its strong first line; hidden with none. */
 export function drawBox(
   id: string,
-  box: { tone: keyof typeof LOOKS; head?: string | undefined; text: string } | undefined,
+  box: { tone: keyof typeof BOX_LOOKS; head?: string | undefined; text: string } | undefined,
 ): void {
   const element = byId(id);
   element.hidden = box === undefined;
   if (box === undefined) return;
-  element.className = LOOKS[box.tone];
+  element.className = BOX_LOOKS[box.tone];
   byId(`${id}-head`).hidden = box.head === undefined;
   say(byId(`${id}-head`), box.head ?? '');
   say(byId(`${id}-text`), box.text);
@@ -94,7 +95,8 @@ export function drawTitle(title: string): void {
 }
 
 /** Moves the focus to a new screen's title, which a screen reader then says, and which comes into view. */
-export const toTitle = (id = 'title'): void => byId(id).focus({ focusVisible: false });
+export const toTitle = (id = 'title'): void => toFocus(byId(id));
+export const toFocus = (title: HTMLElement): void => title.focus({ focusVisible: false });
 
 /** Calls `back` as the person looks at the page again, or its network is back: a phone sleeps, and goes to other apps. */
 export function onReturn(back: () => void): void {

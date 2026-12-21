@@ -657,12 +657,14 @@ export type PageShown = Exclude<PairPrompt['state'], Retired> | 'loading' | 'sen
 /** What the extension passes the page for its tab: the relay's prompt as the extension checked it (`vouchedPrompt`);
  * on a card with a name field, the names this profile saved already, whose look-alikes the field refuses (`taken`);
  * while the tick of 0.19.0 is offered, whether the check at Allow is on (`osCheck`); once allowed, the sites whose
- * second question the person's own tick skips (`skipped`); and, for a link the relay never heard of (`unknown`), the hub
- * it is of, which is off in this profile (`hubOff`, 0.20.0), in words of one bounded line. */
+ * second question the person's own tick skips (`skipped`), and those whose first change they answered since
+ * (`answered`, 0.23.0); and, for a link the relay never heard of (`unknown`), the hub it is of, which is off in this
+ * profile (`hubOff`, 0.20.0), in words of one bounded line. */
 export type PagePrompt = PairPrompt & {
   taken?: string[];
   osCheck?: boolean;
   skipped?: string[];
+  answered?: string[];
   hubOff?: { name: string; host: string };
 };
 
@@ -1376,7 +1378,7 @@ export function pageView(model: PageModel, now = new Date()): PageView {
     arming && model.armsAt !== undefined ? { ...view, allowOff: true, refuseOff: true, wakeAt: model.armsAt } : view;
   // The card before an agent's first change on a site (0.13.0), and how it ended.
   const change = (at: string): PageView | undefined =>
-    firstWriteView(model.shown, { agent, browser, site: at, until }, arming ? model.armsAt : undefined);
+    firstWriteView(model.shown, { agent, browser, site: at, until, by: prompt?.by }, arming ? model.armsAt : undefined);
   const site = prompt?.site;
   if (site !== undefined) {
     const written = change(site);
@@ -1543,12 +1545,13 @@ function hubOffView({ name, host }: { name: string; host: string }): PageView {
 }
 
 /** What an Allow gave (0.19.0): what the agent does on its sites, and the sites it is asked about once more, those at
- * Change whose second question the person's own tick does not skip. */
+ * Change whose second question the person's own tick does not skip, nor was answered since. */
 function allowedText(prompt: PagePrompt & { sites: Site[] }): string {
   const { does, text } = doesText(prompt.sites);
   const changed = hostsOf(prompt.sites, true);
-  const skipped = changed.filter((host) => prompt.skipped?.includes(host) === true);
-  const asked = changed.filter((host) => !skipped.includes(host));
+  const waiting = changed.filter((host) => prompt.answered?.includes(host) !== true);
+  const skipped = waiting.filter((host) => prompt.skipped?.includes(host) === true);
+  const asked = waiting.filter((host) => !skipped.includes(host));
   return [
     `${does} ${text}. It works in background tabs.`,
     ...(skipped.length === 0 ? [] : [`No second question on ${hostsText(skipped)}.`]),
@@ -1627,10 +1630,17 @@ function cardPage(model: PageModel, state: CardShown | 'code-wrong', now: Date):
 }
 
 /** The card before an agent's first change on a site (0.13.0), from a click on its notification, and how it ended:
- * Allow turns on `ARM_MS` after the card shows (`armsAt` while it waits). Undefined for a state it does not draw. */
+ * Allow turns on `ARM_MS` after the card shows (`armsAt` while it waits). `by` (0.23.0): the device it was answered on.
+ * Undefined for a state it does not draw. */
 function firstWriteView(
   shown: PageShown,
-  { agent, browser, site, until }: { agent: string; browser: string; site: string; until: string },
+  {
+    agent,
+    browser,
+    site,
+    until,
+    by,
+  }: { agent: string; browser: string; site: string; until: string; by: string | undefined },
   armsAt: number | undefined,
 ): PageView | undefined {
   switch (shown) {
@@ -1649,11 +1659,22 @@ function firstWriteView(
         ...(armsAt === undefined ? {} : { wakeAt: armsAt }),
       };
     case 'allowed':
+      if (by !== undefined)
+        return said(
+          `Answered from ${by}`,
+          `${agent} can now change things on ${site}, until its access ends at ${until}. You can close this tab. If ` +
+            "that was not you, right-click the Tabrika icon and choose End, then remove that device on Tabrika's page.",
+        );
       return said(
         `${agent} can now change things on ${site}.`,
         `Until its access ends at ${until}. You can close this tab.`,
       );
     case 'refused':
+      if (by !== undefined)
+        return said(
+          `Answered from ${by}`,
+          `${agent} can still only look at ${site}. It was told. You can close this tab.`,
+        );
       return said(`${agent} can still only look at ${site}.`, 'It was told. You can close this tab.');
     case 'expired':
       return said(

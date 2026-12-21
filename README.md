@@ -81,11 +81,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.22.1 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.23.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `node scripts/smoke.ts chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.22.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.23.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -190,7 +190,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.22.1 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.23.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -490,6 +490,8 @@ there until you have seen its first try:
 - **Keep it read-only**, or **no answer in 5 minutes**, keeps the site at Read, and the agent is told which. After no
   answer, a later try may ask you again, but never sooner than 10 minutes after the ask; after **Keep it read-only**, the
   site stays at Read for the rest of the pairing.
+- **From your phone (0.23.0):** an agent you allowed on a phone or another browser asks there too, while that page is
+  open (below). The first answer counts, wherever you give it.
 - **To answer it in advance (0.19.0)**, tick **Skip the second question at its first change on (the site)**, under that
   site on the Allow page. It is off at first, one per site set to Change, and Allow then counts for that site's first
   change too: the agent can save, edit and delete there, and read the site's sign-in cookies, from the start, with no
@@ -679,7 +681,8 @@ computer would show, with the sentence beside **Allow** that says what that clic
 
 - Each Allow takes one more look at your face, your finger or its code. If what is asked changes meanwhile, nothing is sent
   and the page says so.
-- A change on a site is still asked once more on the computer, unless you ticked **Skip the second question**.
+- An agent's first change on a site is asked once more, on the computer and here, unless you ticked **Skip the second
+  question** (next part).
 - With several browsers open, you pick the one that takes it. When none of them can, the page says to open the link on the
   computer.
 - Allowed, it says until when, with **Stop it now**. Answered in another place, over, or refused, it says that.
@@ -687,6 +690,20 @@ computer would show, with the sentence beside **Allow** that says what that clic
   again.
 - Open `/device` at the meeting point's address, with no link, to see the agents that wait and those that work, each with
   **Stop**, and your devices, each other one with **Remove**. The agents a device allowed go on when you remove it there.
+
+**An agent's first change, on the phone (0.23.0).** When an agent you allowed on that phone first tries to change
+something on a site, the phone's page shows a card at the top: which agent, which site, in which of your browsers, and
+until when it could then act as you there.
+
+- **Allow changes** asks for your face, your finger or your code, and opens that one site to that agent, as the same
+  button on the computer does. **Keep it read-only** asks for nothing. Your computer's own check at Allow is not asked too:
+  the phone's stands for it.
+- The page has to be open, at the meeting point's `/device` address: the phone does not notify you yet. The question waits
+  5 minutes, and the agent is told how it ended.
+- It is on your computer at the same time. Answered there first, the card on the phone says so, and the other way round.
+- Only the device that allowed the agent shows it. An agent you allowed on the computer asks there alone.
+- It needs 0.23.0 on the computer and at the meeting point. With an older one the phone shows no card, and your computer
+  asks as before.
 
 **Several, kept apart (0.20.0).** Tabrika's own page calls a meeting point a **hub**: they are the same thing. Save one
 for work and one for yourself, each deployed on its own account, up to 20, each with a name of 1 to 40 characters:

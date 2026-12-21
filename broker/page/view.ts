@@ -8,7 +8,8 @@ export type Act =
   | { does: 'allow' | 'refuse' | 'list' | 'keep-device' | 'remove' }
   | { does: 'open'; link: string }
   | { does: 'stop'; pairings: readonly string[] }
-  | { does: 'ask-removal'; credential: string };
+  | { does: 'ask-removal'; credential: string }
+  | { does: 'allow-write' | 'keep-write'; pairing: string; site: string };
 
 /** A button. `key`: what it means; `about`: what of, for a screen reader; `off`: it answers nothing now; `busy`: it was
  * pressed, and waits. */
@@ -63,6 +64,19 @@ export interface Dialog {
   presses: Press[];
 }
 
+/** The card of an agent's first change on a site (0.23.0). `failed`: what became of the last answer; `note`: what the
+ * press asks next. */
+export interface WriteCard {
+  key: string;
+  title: string;
+  lead?: string | undefined;
+  failed?: Box | undefined;
+  notice?: Box | undefined;
+  presses: Press[];
+  note?: string | undefined;
+  status?: string | undefined;
+}
+
 export interface VisitView {
   /** The screen: a new one takes the focus to its title. */
   key: string;
@@ -95,6 +109,8 @@ export interface VisitView {
   bar: Press[];
   buttons: Press[];
   dialog?: Dialog | undefined;
+  /** The first changes that wait for this device, above everything else, and how the last ones ended. */
+  writes?: WriteCard[] | undefined;
   /** When the page draws again by itself. */
   wakeAt?: number | undefined;
 }

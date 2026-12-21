@@ -16,6 +16,7 @@ import {
 import { BUILD } from './build.js';
 import { DeviceAllows } from './device-allows.js';
 import { Devices, devicesFailed } from './device-door.js';
+import { DeviceWrites } from './device-writes.js';
 import { claim, claimsOf, DOWNLOAD_CLOCK_SLACK_MS, pickDownload } from './downloads.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
 import { FirstTicks } from './first-ticks.js';
@@ -166,6 +167,7 @@ function connect(): void {
     devices.lost();
     linkKeys.clear();
     deviceAllows.lost();
+    deviceWrites.lost();
     lostPairPages();
     // a first-write Allow the relay was asked about and has not answered waits for the next connection (0.13.1)
     inGrantsTurn(() => firstWrites.holdConfirms()).catch(grantsFailed);
@@ -314,6 +316,10 @@ async function perform(request: Request): Promise<unknown> {
       return deviceAllows.nonce(request);
     case 'deviceAllow':
       return deviceAllows.allow(request);
+    case 'deviceWrites':
+      return deviceWrites.open(request);
+    case 'deviceWrite':
+      return deviceWrites.answer(request);
     case 'signExporter':
       return linkKeys.sign(request);
     case 'nameCheck':
@@ -1767,13 +1773,15 @@ const refusedTold = new Set<string>();
 /** The relay's list of this profile's live pairings and its own port: the rules follow them, then they are checked and
  * said held. A new pairing starts with the sites the person ticked in this profile's page for its link (`firstTicks`),
  * kept with it before any rule is set; the relay's list says nothing of them. One a device allowed (0.22.0) is held to
- * what its passkey signed, its ticks included, or is said lost, and the person is told (device-allows.ts). */
+ * what its passkey signed, its ticks included, and keeps that device, which may answer its first changes (0.23.0); or
+ * it is said lost, and the person is told (device-allows.ts). */
 function holdPairings(list: readonly PairingItem[], ownPort: number): Promise<void> {
   return inGrantsTurn(async () => {
     const holds = (id: string): boolean => grants.some((grant) => grant.id === id);
     const given = await deviceAllows.given(list, holds);
     const ticked = (link: string): readonly string[] => given.ticks.get(link) ?? firstTicks.of(link);
-    await applyGrantSteps(pairingsPlan(grants, given.list, Date.now(), ownPort, ticked));
+    const allowedBy = (link: string) => given.devices.get(link);
+    await applyGrantSteps(pairingsPlan(grants, given.list, Date.now(), ownPort, ticked, allowedBy));
     for (const { id } of list) if (holds(id)) firstTicks.held(id);
     for (const { id, words } of given.refused) {
       if (said[id] !== 'lost') tell('grantLost', id);
@@ -2186,6 +2194,9 @@ const firstWrites = new FirstWrites({
   changed: () => home.moved(),
 });
 firstWrites.listen();
+
+/** The answers of the device that allowed a pairing about its first changes (0.23.0): device-writes.ts. */
+const deviceWrites = new DeviceWrites({ devices, firstWrites, grants: () => grants, inTurn: inGrantsTurn });
 
 // ---- the home page and the badge (0.19.0): home.ts, home-door.ts -----------------------------------------------------
 

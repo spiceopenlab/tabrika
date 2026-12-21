@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.22.1 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.23.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.22.1 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.23.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. When the install ends with a line on
@@ -124,8 +124,9 @@ person for the sites you need in one browser profile, by a link.
    you to the list: a page outside it shows a blocked page, a Read site's forms and saves are blocked (a mocked request
    to it keeps its GET, with no body), and the browser shows you no sign-in header. Do not look for another way round.
 6. A Write site starts at Read until the person allows your first change there (0.13.0). Your first save, edit or
-   delete on it is blocked (`net::ERR_BLOCKED_BY_CLIENT`) and the person gets a notification to click; the blocked try
-   is not repeated for you. Wait for the event `Tabrika.firstWriteAllowed {site}` and redo the action then. On
+   delete on it is blocked (`net::ERR_BLOCKED_BY_CLIENT`) and the person gets a notification to click, or, when they
+   allowed you from a phone (0.23.0), a card on that phone's page while it is open; the blocked try is not repeated for
+   you. Wait for the event `Tabrika.firstWriteAllowed {site}` and redo the action then. On
    `Tabrika.firstWriteRefused {site, reason}`: with `refused`, stop writing on that site for the rest of the pairing and
    tell the person; with `no answer` (5 minutes passed), do not retry blindly: tell the person, and try again only after
    10 minutes or when they say so. Sends, posts and deletes still wait for the person's yes in your thread, as before.

@@ -366,6 +366,8 @@ not write on a site you did not look at. What it cannot do:
   the site the change goes to: a save from `app.example.com` to `api.example.com`, both Write, asks about
   `api.example.com`. A request a Read site's page or another site's page starts, or one from your tabs, asks nothing.
 - _It does not tell you what the change is:_ the notification names the agent and the site, not the form or the data.
+- _From 0.23.0 the device that allowed the agent may answer it too,_ with its passkey (below, "Who decides of a first
+  change").
 
 **The tick that skips that question (0.19.0).** Under each site set to Change, the Allow page has a tick, off at first:
 "Skip the second question at its first change on" the site. With it, Allow counts as that site's first change allowed: it
@@ -570,7 +572,8 @@ refuse, and nothing is allowed unless all three agree.
   Tabrika's page keeps that name beside the agent for as long as it works.
 - _A phone that is lost or stolen_ can do nothing without your face, your finger or its code. Whoever has the phone and
   its code can do what you can do from it: see which agents work here and on which sites, stop them, take your other
-  devices off this list, and allow an agent this browser knows, or any agent where you switched new ones on. It cannot
+  devices off this list, allow an agent this browser knows, or any agent where you switched new ones on, and let one
+  allowed on that phone change a site it asked to change (0.23.0). It cannot
   add a device, switch that on, or read a page of yours by itself. Remove it on Tabrika's page: its connections close at
   once, and the agents it allowed stop with it unless you untick that. Removed from another device, it is out the same
   way, but the agents it allowed go on: stop them in that page's list. A device nobody used for 90 days is removed by
@@ -581,10 +584,33 @@ refuse, and nothing is allowed unless all three agree.
   phone does not say that the agent stopped.
 - _A page that was changed_, by whoever controls the hub, stands where your phone's page should. It sees what the phone
   is told, and may ask your passkey for another thing than what it shows. Each check of your face or finger gives it one
-  thing: to come in, one Allow, or one removal; once in, it can stop an agent or refuse one, which takes no check. With
+  thing: to come in, one Allow, one removal, or one agent's changes on one site (0.23.0); once in, it can stop an agent or
+  refuse one, which takes no check. With
   new agents switched off, an Allow is only ever for an agent this browser already knows, on the sites that agent's own
   link asked and no others, for at most 7 days. With them on, it could be for an agent you have never seen: switch that on only for a hub run
   by someone you trust.
+
+**Who decides of a first change from a device (0.23.0).** The question stays the browser's: its rules hold the site at Read,
+and only it opens them. The device that allowed the agent may answer, and nobody else's.
+
+- _Which device._ The browser keeps, with each pairing, the device whose passkey it took the Allow of. It tells an ask to
+  that device alone and takes an answer from it alone, whatever the relay's list says. A pairing allowed on the computer,
+  or before 0.23.0, has none, and asks on the computer only.
+- _What the passkey signs._ One text: the hub, this computer's room and key there, that one connection, the device, the
+  pairing, the agent, the site, and a number the browser drew for this ask, good once and for 2 minutes. The relay checks
+  it, then the browser writes the text again from its own keeping and checks it once more. It opens that one site to that
+  one agent, until the pairing ends.
+- _Keep it read-only_ takes no passkey: it gives nothing. A page that was changed could press it for you; the agent is then
+  told no, and you see the site still at Read.
+- _The first answer counts._ The computer and the device show the question at once. The browser takes one answer, and each
+  place then says how it ended, and where. An answer that comes after the end changes nothing.
+- _Your computer's own check at Allow_ is not asked for an answer the device's passkey gave. For one given on the computer
+  it is, as before. When the browser closes, or says nothing in time, just after it was given such an answer, that passkey
+  still stands for the check until the question ends: the site may be open there, and Tabrika then keeps it as allowed only
+  once the browser says so. The browser says with each answer whether it was the device's or a click on the computer: the
+  passkey stands for the device's alone, and the computer's own check for the click.
+- _What the device hears of it:_ the agent, the site, which of your browsers and until when, once you came in with your
+  passkey. The hub passes it encrypted, and the relay's log says who answered, never the number or the passkey's answer.
 
 **What an invite is, and what each browser profile keeps of a device (0.21.0).** Add a device opens an invite in the
 browser profile where you clicked, one at a time. That profile's extension decides which device is added, and nothing else

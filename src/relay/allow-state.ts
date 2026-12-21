@@ -4,6 +4,7 @@
 import type { PairCard, SignedKey } from '../../extension/src/protocol.ts';
 import type { Agent } from './agent.ts';
 import type { Browser } from './browser.ts';
+import type { WRITE_ENDS } from './device-talk.ts';
 import { type CardState, type KeyCard, LinkCode } from './key-proof.ts';
 import { log } from './log.ts';
 import type { Pairing, Pairings, PromptState } from './pairing.ts';
@@ -111,9 +112,15 @@ export function recordInTurn<T>(remote: RemoteAsk, work: () => Promise<T>): Prom
 }
 
 /** The check at Allow of a first change: the computer is asked now (the answer it waits for, and what stops its
- * prompt), or it confirmed and the Allow is not recorded yet. A confirmation counts once, and goes when its ask ends;
- * only a check that ran leaves one, so a later turn-on reuses none. */
-export type WriteCheck = 'confirmed' | { answer: Promise<OsAnswer>; stop: AbortController };
+ * prompt), or it confirmed and the Allow is not recorded yet; or, in its place, the passkey of the device that allowed
+ * the pairing did, and the browser is asked now (0.23.0, device-writes.ts): `signed` settles once that is over, with
+ * whether the ask still waits. A confirmation counts once, and goes when its ask ends; only a check that ran leaves one,
+ * so a later turn-on reuses none. */
+export type WriteCheck =
+  'confirmed' | { answer: Promise<OsAnswer>; stop: AbortController } | { signed: Promise<boolean> };
+
+/** How the ask before a first change ended: allowed, kept at Read, or with no answer in time. */
+export type WriteEnd = (typeof WRITE_ENDS)[number];
 
 /** What waits on the person's Allow about one pairing. */
 export interface PairingAsk {
@@ -127,6 +134,10 @@ export interface PairingAsk {
   stop?: AbortController;
   /** The checks of its first changes, by Write site. */
   readonly writes: Map<string, WriteCheck>;
+  /** The Write sites whose first change the passkey of the device that allowed the pairing allowed, and whose browser did
+   * not say in time what it made of that (0.23.0): it may have opened the site, and says so later. That passkey stands
+   * for that answer alone, until the ask ends, whatever is clicked meanwhile. */
+  readonly signed: Set<string>;
 }
 
 /** A remote link as it was read where the person opened it. */
@@ -181,6 +192,9 @@ export interface AllowHost {
   holders(devices: readonly DeviceKey[]): DeviceHolder[];
   /** What waits or works changed: the pages of the devices that entered hear it. */
   changed(): void;
+  /** The ask about the first change on `site` of a pairing this browser holds was opened, moved on, or ended as said:
+   * the device that allowed the pairing hears it (0.23.0); `here`: that device's own answer ended it. */
+  writeMoved(browser: Browser, id: string, site: string, end?: WriteEnd, here?: boolean): void;
   meetingPointAt(host: string): MeetingPoint;
   /** Confirms the room of a remote link the person allowed. */
   confirmRemote(pairing: Pairing): void;
@@ -226,7 +240,7 @@ export function allowState(host: AllowHost): AllowState {
 export function askOf(allow: AllowState, id: string): PairingAsk {
   const known = allow.asks.get(id);
   if (known !== undefined) return known;
-  const ask: PairingAsk = { surfaces: [], writes: new Map() };
+  const ask: PairingAsk = { surfaces: [], writes: new Map(), signed: new Set() };
   allow.asks.set(id, ask);
   return ask;
 }

@@ -92,10 +92,11 @@ export class Rig {
     return rig;
   }
 
-  /** The same profile, its worker started again with what the browser keeps of it, and the relay's list as it connects. */
-  async restarted(list: readonly PairingItem[] = []): Promise<Rig> {
+  /** The same profile, its worker started again with what the browser keeps of it, and the relay's list as it connects;
+   * `browser`: the browser itself was started again, and keeps nothing of its session. */
+  async restarted(list: readonly PairingItem[] = [], { browser = false } = {}): Promise<Rig> {
     const { stored, keys } = this.profile.worker;
-    const kept: Kept = { local: stored.local, session: stored.session, keys };
+    const kept: Kept = { local: stored.local, session: browser ? {} : stored.session, keys };
     const first = await Profile.start(this.devices, kept, { relay: '0.22.0', list });
     const again = new Rig(first, this.passkey, this.devices, this.agent);
     await again.settles();

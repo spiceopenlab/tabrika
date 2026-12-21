@@ -250,6 +250,8 @@ export class TestDevice {
   closed: number | undefined;
   /** The hash of its channel's handshake, base64url. */
   h = '';
+  /** The last message that came, once it was read. */
+  private reading: Promise<void> = Promise.resolve();
   private readonly invite: Invite;
   private socket: FrameSocket | undefined;
   private channel: Channel | undefined;
@@ -278,14 +280,18 @@ export class TestDevice {
       const { channel } = page;
       if (channel === undefined) page.answer = bytes;
       else
-        void channel.open(bytes).then((message) => {
+        page.reading = channel.open(bytes).then((message) => {
           const told = toDevice(message);
           if (told !== undefined) page.heard.push(told);
           else page.unread += 1;
         });
     };
     socket.onClose = (code) => {
-      page.closed = code;
+      // what came before the close is heard first
+      const over = () => {
+        page.closed = code;
+      };
+      page.reading.then(over, over);
     };
     socket.resume?.();
     return page;

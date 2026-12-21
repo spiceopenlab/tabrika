@@ -137,6 +137,24 @@ export interface Operations {
     };
     result: { taken: true } | { taken: false; why: string };
   };
+  /** The first changes that wait for the person in the pairings that device allowed in this profile (0.23.0), each with a
+   * number of its own for one answer (`deviceNonce`'s rules). One whose Allow waits for the computer or for the relay is
+   * left out. This and the next are asked only of an extension of 0.23.0 or later. `until`: when the ask ends. */
+  deviceWrites: {
+    request: DeviceRef;
+    result: { writes: { pairing: string; site: string; until: string; nonce: string }[] };
+  };
+  /** That device's answer about the first change on `site` (0.23.0): `keep`, it stays at Read; else an Allow, with the
+   * passkey's answer over it on channel `h` (device-allow.ts, `writeText`). Only the device whose passkey allowed the
+   * pairing here may answer, which the extension reads in its own keeping. `taken`: it counted, as a click on the card
+   * does, and its `firstWriteAnswer` says so. `why`: `passkey`, `late` or `changed`. */
+  deviceWrite: {
+    request: DeviceRef & { pairing: string; site: string } & (
+        | { keep: true }
+        | { h: string; nonce: string; assertion: Assertion }
+      );
+    result: { taken: true } | { taken: false; why: string };
+  };
   /** A pairing ended (0.11.0): the extension closes every tab of pairing `pairing` and answers once they are closed,
    * and the relay sends the pairings without it only after that answer, or after 5 seconds; the extension drops the
    * pairing's rules once its tabs are closed. The pairing's id is `pairing`, never `id`, which is the request's own.
@@ -344,7 +362,8 @@ export interface OsCheck {
  * down or has not sent this connection's first list: it lifts nothing until the relay answers.
  * `writeNow` (0.19.0), with `sites` while the link waits: the relay takes `writeNow` in the answer's grant, so the page
  * may show the tick under each site set to Change. An older relay never sends it, and the page then shows none.
- * `by` (0.22.0), with `used`: the name of the device that answered the link. */
+ * `by`: the name of the device that answered: a link, with `used` (0.22.0), or a first change, with `allowed` or
+ * `refused` (0.23.0). */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -509,8 +528,17 @@ export type Event =
    * pairing; `refused`, the default) or did not answer in 5 minutes (`no answer`: asked again at the next change, at
    * most once in 10 minutes). The relay keeps an allowed site with the pairing and tells the agent's connections
    * `Tabrika.firstWriteAllowed {site}` (once per site: `grantHeld` may have carried it first) or
-   * `Tabrika.firstWriteRefused {site, reason}`. One sent while the link was down goes with the next connection. */
-  | { event: 'firstWriteAnswer'; pairing: string; site: string; allow: boolean; reason?: 'refused' | 'no answer' }
+   * `Tabrika.firstWriteRefused {site, reason}`. One sent while the link was down goes with the next connection.
+   * `device` (0.23.0): the answer was that of the device whose passkey allowed the pairing (`deviceWrite`), not a click
+   * in this profile. */
+  | {
+      event: 'firstWriteAnswer';
+      pairing: string;
+      site: string;
+      allow: boolean;
+      reason?: 'refused' | 'no answer';
+      device?: true;
+    }
   /** The person ticked or unticked "Ask Touch ID or Windows Hello at Allow" in the icon's menu (0.13.1): before the
    * relay turns the check on it asks the computer once, and only a yes turns it on; before it turns the check off it
    * asks the computer, while the computer can ask; then it sends `pairings` with `osCheck`. */

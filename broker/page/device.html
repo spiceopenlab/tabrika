@@ -14,8 +14,10 @@
   <body>
     <main class="sp-page">
       <div class="sp-stack" data-gap="5">
-        <!-- what changes by itself is announced -->
+        <!-- what changes by itself is announced: this part is always there, since one that comes with its words is not -->
         <div class="sp-stack" data-gap="5" aria-live="polite">
+          <!-- the first changes of the agents this device allowed (writes-part.ts), first on the page -->
+          <div id="writes" class="sp-stack" data-gap="5" hidden></div>
           <header class="sp-page-header">
             <h1 id="title" tabindex="-1">One moment…</h1>
             <p id="calls" hidden></p>
@@ -156,7 +158,7 @@
             <header><h2 id="waiting-title">Waiting for you</h2></header>
             <div>
               <div id="waiting-none" class="sp-stack" data-gap="1">
-                <b>No agent is waiting</b>
+                <b>No link is waiting</b>
                 <span class="sp-muted">A link you open, here or on your computer, shows here until it is answered.</span>
               </div>
               <ul id="waiting" class="sp-list" data-variant="rows"></ul>

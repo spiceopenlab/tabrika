@@ -1,8 +1,9 @@
 // The first change on each Write site (0.13.0). A Write site keeps the Read rules until the person allows its first
 // change (grant-rules.ts, `firstWritePlan`): a change an agent's tab starts there, from the site's own page, that those
 // rules block raises a notification; its click opens the card in a new tab, never by itself and never in one of the
-// person's own tabs. The relay hears the ask and its answer, and tells the agent. A request the browser does not report
-// blocked asks nothing: the site stays Read. The pairings and their rules are background.ts's.
+// person's own tabs. The device that allowed the pairing may answer it too (0.23.0, device-writes.ts): the first answer
+// counts. The relay hears the ask and its answer, and tells the agent. A request the browser does not report blocked asks
+// nothing: the site stays Read. The pairings and their rules are background.ts's.
 import { PAIR_PAGE, tellPage, writeTabs } from './allow-tabs.js';
 import {
   ASK_MS,
@@ -51,6 +52,9 @@ type WriteEvent = Extract<ExtensionMessage, { event: 'firstWriteAsk' | 'firstWri
 /** The states of a first-write card while its ask is open: the card, the check at Allow over it, and its Allow waiting
  * for the relay (0.13.1). */
 const WRITE_OPEN: readonly PairPrompt['state'][] = ['first-write', 'confirming', 'unavailable', 'holding'];
+/** Those and the card whose Allow the computer did not confirm: it takes no other answer, but its ask is open, and a
+ * device may still answer it (0.23.0). */
+const WRITE_NOT_ENDED: readonly PairPrompt['state'][] = [...WRITE_OPEN, 'failed'];
 
 /** How an ask still open stands once its Allow was clicked: where the Allow waits, or that it was not confirmed. */
 const STANDINGS = ['confirming', 'holding', 'unavailable', 'failed'] as const;
@@ -162,6 +166,22 @@ export class FirstWrites {
     });
   }
 
+  /** The answer of the device that allowed pairing `id` (0.23.0), called `by`, once device-writes.ts checked it: it counts
+   * in the rules' turn as a click on the card does, once, and the cards say where it came from. Its passkey stands for
+   * the computer's own check, so an Allow asks the relay nothing. `mayAnswer` is read in that turn: the wait for it may
+   * have changed what was checked. Whether it counted. */
+  deviceAnswer(
+    id: string,
+    site: string,
+    allow: boolean,
+    by: string,
+    mayAnswer: () => Promise<boolean>,
+  ): Promise<boolean> {
+    return this.host.inTurn(
+      async () => (await mayAnswer()) && (await this.answer(id, site, allow ? 'allow' : 'refuse', by)),
+    );
+  }
+
   /** How the ask about `site` in pairing `id` stands since its Allow was clicked; undefined while it waits for the
    * person. */
   standing(id: string, site: string): WriteStanding | undefined {
@@ -202,13 +222,13 @@ export class FirstWrites {
     });
   }
 
-  /** An answer to the ask about `site` in pairing `id`, or the end of its 5 minutes (in the rules' turn): whether it
-   * counted. */
-  async answer(id: string, site: string, answer: WriteAnswer['answer']): Promise<boolean> {
+  /** An answer to the ask about `site` in pairing `id`, given on the device `by` if any, or the end of its 5 minutes (in
+   * the rules' turn): whether it counted. */
+  async answer(id: string, site: string, answer: WriteAnswer['answer'], by?: string): Promise<boolean> {
     const grant = this.held(id);
     if (grant === undefined) return false;
     const steps = firstWritePlan(grant, { site, answer }, Date.now());
-    await this.apply(id, steps);
+    await this.apply(id, steps, by);
     return steps.length > 0;
   }
 
@@ -222,16 +242,17 @@ export class FirstWrites {
     return this.host.grants().find((each) => each.id === id);
   }
 
-  /** Applies a first-write plan's steps in order (in the rules' turn); one that fails does not stop the next. */
-  private async apply(id: string, steps: readonly FirstWriteStep[]): Promise<void> {
+  /** Applies a first-write plan's steps in order (in the rules' turn); one that fails does not stop the next. `by`: the
+   * device whose answer they are of. */
+  private async apply(id: string, steps: readonly FirstWriteStep[], by?: string): Promise<void> {
     for (const step of steps) {
-      await this.applyStep(id, step).catch((error: unknown) =>
+      await this.applyStep(id, step, by).catch((error: unknown) =>
         console.warn('tabrika: a step of a first-write ask failed:', error),
       );
     }
   }
 
-  private async applyStep(id: string, step: FirstWriteStep): Promise<void> {
+  private async applyStep(id: string, step: FirstWriteStep, by: string | undefined): Promise<void> {
     if ('hold' in step) {
       await this.host.hold(step.hold);
     } else if ('setRules' in step) {
@@ -257,23 +278,31 @@ export class FirstWrites {
       const noticeId = writeNoticeId(id, site);
       await chrome.alarms.clear(noticeId).catch(() => false);
       await chrome.notifications.clear(noticeId).catch(() => false);
-      const why = reason === undefined ? {} : { reason };
+      const why = {
+        ...(reason === undefined ? {} : { reason }),
+        ...(by === undefined ? {} : { device: true as const }),
+      };
       // the ask ended: an Allow still waiting for the relay's answer about it waits no more
       this.confirming.delete(writeKey(id, site));
       this.unheard.delete(writeKey(id, site));
       this.send({ event: 'firstWriteAnswer', pairing: id, site, allow: allowed, ...why });
-      await this.showCards(id, site, allowed ? 'allowed' : reason === 'refused' ? 'refused' : 'expired');
+      await this.showCards(id, site, allowed ? 'allowed' : reason === 'refused' ? 'refused' : 'expired', by);
     }
   }
 
   /** The first-write cards of the ask about `site` in pairing `id` (all of a pairing's with no site) say how it ended;
-   * also while the computer is asked, or cannot ask, about its Allow (0.13.1). */
-  private async showCards(id: string, site: string | undefined, state: PairPrompt['state']): Promise<void> {
+   * also while the computer is asked, or cannot ask, about its Allow (0.13.1); `by`, the device it was answered on. */
+  private async showCards(
+    id: string,
+    site: string | undefined,
+    state: PairPrompt['state'],
+    by?: string,
+  ): Promise<void> {
     this.stand(id, site, state);
+    const open = by === undefined ? WRITE_OPEN : WRITE_NOT_ENDED;
     for (const card of writeTabs.values()) {
-      if (card.id !== id || (site !== undefined && card.site !== site) || !WRITE_OPEN.includes(card.prompt.state))
-        continue;
-      card.prompt = { ...card.prompt, state };
+      if (card.id !== id || (site !== undefined && card.site !== site) || !open.includes(card.prompt.state)) continue;
+      card.prompt = { ...card.prompt, state, ...(by === undefined ? {} : { by }) };
       await tellPage(card.prompt);
     }
   }

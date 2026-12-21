@@ -1,37 +1,53 @@
 // What this browser profile takes of an Allow the person gave on a device (0.22.0): the numbers it draws for one, what a
 // link asks, and the grant the device's passkey signed, kept until the relay lists the pairing, which is then held to
-// that grant and to nothing the list says more. No browser call here, so the tests run it in Node; device-allows.ts runs
-// these rules.
-import { fromBase64url } from './bytes.ts';
-import { NONCE_MS, newNonce } from './device-allow.ts';
+// that grant and to nothing the list says more. And which first changes that device may then answer (0.23.0). No browser
+// call here, so the tests run it in Node; device-allows.ts and device-writes.ts run these rules.
+import { type Bytes, fromBase64url } from './bytes.ts';
+import { NONCE_MS, newNonce, type Signing } from './device-allow.ts';
 import { goodName, isCredential } from './device-knock.ts';
-import { type DeviceName, isNamed, partsOf } from './devices.ts';
-import { holdable } from './grant-rules.ts';
+import { type DeviceName, type HeldDevice, isNamed, partsOf } from './devices.ts';
+import { ASK_MS, type HeldGrant, holdable } from './grant-rules.ts';
 import { isHubId } from './hubs.ts';
 import { nameFree } from './known-agents.ts';
 import { isAgentName, validLength } from './pairing.ts';
 import type { PairGrant, PairingItem, Site } from './protocol.ts';
+import { assertionHolds, assertionIn } from './webauthn.ts';
 
 // ---- a browser's numbers -------------------------------------------------------------------------------------------
 
 /** The most numbers a profile keeps: a page in sight asks a new one every 90 seconds, for each of its links. */
 export const NONCES_MAX = 8;
+/** The most first changes a device is told of at once, and the numbers kept of each: every list has new ones, and the person may be
+ * at their passkey with one of those before. */
+export const ASKS_MAX = 8;
+export const NUMBERS_EACH = 16;
 
-/** What a number is for: one link, on one device. */
+/** What a number is for: one link, on one device; or, of a profile's other numbers, the ask about one site of a pairing,
+ * which `link` then names (device-writes.ts). */
 export interface NonceFor extends DeviceName {
   link: string;
 }
 
 /** The numbers drawn and not used yet, in the worker's memory alone: one that stopped has none, so nothing signed before
- * that counts any more. */
+ * that counts any more. `max`: how many in all; `each`: how many of one ask, so that those of another never push out the
+ * one the person is signing now. */
 export class Nonces {
   readonly #kept = new Map<string, NonceFor & { at: number }>();
+  readonly #max: number;
+  readonly #each: number;
+
+  constructor(max = NONCES_MAX, each = max) {
+    this.#max = max;
+    this.#each = each;
+  }
 
   give({ hub, credential, link }: NonceFor, now: number): string {
     const nonce = newNonce();
     this.#kept.set(nonce, { hub, credential, link, at: now });
+    const its = [...this.#kept].filter(([, of]) => isNamed({ hub, credential })(of) && of.link === link);
+    for (const [old] of its.slice(0, -this.#each)) this.#kept.delete(old);
     for (const oldest of this.#kept.keys()) {
-      if (this.#kept.size <= NONCES_MAX) break;
+      if (this.#kept.size <= this.#max) break;
       this.#kept.delete(oldest);
     }
     return nonce;
@@ -49,6 +65,26 @@ export class Nonces {
 
   clear(): void {
     this.#kept.clear();
+  }
+}
+
+// ---- a passkey's answer ----------------------------------------------------------------------------------------------
+
+/** The count a device's passkey answered with over `challengeOf`, a text this profile builds of its own keeping, on
+ * channel `h`; undefined when its answer does not hold. */
+export async function countAnswered(
+  device: HeldDevice,
+  { h, assertion }: { h: unknown; assertion: unknown },
+  challengeOf: (signing: Signing) => Promise<Bytes>,
+): Promise<number | undefined> {
+  const said = assertionIn(assertion);
+  if (said === undefined || typeof h !== 'string') return undefined;
+  const { host, room, relayKey, credential } = device;
+  try {
+    const challenge = await challengeOf({ host, room, key: relayKey, h, credential });
+    return (await assertionHolds(device, host, challenge, said))?.count;
+  } catch {
+    return undefined; // a line no text can hold
   }
 }
 
@@ -186,4 +222,29 @@ export function listedAs(item: PairingItem, signed: SignedAllow | undefined, inT
   if (!same || !within || !(until <= end + RECORD_MS)) return 'more';
   const held = { ...item, sites: signed.grant.sites, until: new Date(Math.min(until, end)).toISOString() };
   return { held, signed };
+}
+
+// ---- the first changes of a pairing a device allowed ---------------------------------------------------------------
+
+/** An agent's first change on `site` that waits for the person, in the pairing `grant`, until `until` (ms since the
+ * epoch). */
+export interface DeviceAsk {
+  grant: HeldGrant;
+  site: string;
+  until: number;
+}
+
+/** The first changes the device `of` may answer at `now` (0.23.0), the soonest to end first: the open ones, in their 5
+ * minutes, of the live pairings its own passkey allowed in this profile. What the relay says of a pairing's device
+ * counts for nothing here. */
+export function deviceAsks(grants: readonly HeldGrant[], of: DeviceName, now: number): DeviceAsk[] {
+  return grants
+    .filter(({ device }) => device !== undefined && isNamed(of)(device))
+    .flatMap((grant) =>
+      grant.writeAsks
+        .filter(({ answer }) => answer === undefined)
+        .map(({ site, at }) => ({ grant, site, until: Math.min(at + ASK_MS, Date.parse(grant.until)) })),
+    )
+    .filter(({ until }) => until > now)
+    .sort((a, b) => a.until - b.until);
 }

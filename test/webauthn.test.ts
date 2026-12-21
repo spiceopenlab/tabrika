@@ -6,11 +6,14 @@ import {
   allowChallenge,
   allowText,
   type DeviceAllow,
+  type DeviceWrite,
   enterChallenge,
   isNonce,
   newNonce,
   removeChallenge,
   type Signing,
+  writeChallenge,
+  writeText,
 } from '../extension/src/device-allow.ts';
 import { RS256 } from '../extension/src/device-knock.ts';
 import { assertionHolds, assertionIn } from '../extension/src/webauthn.ts';
@@ -24,6 +27,12 @@ const SIGNING: Signing = {
   key: filled(32, 2),
   h: filled(32, 3),
   credential: filled(20, 4),
+};
+const WRITE: DeviceWrite = {
+  pairing: filled(16, 5),
+  agent: 'research-bot',
+  site: 'crm.example.com',
+  nonce: filled(16, 7),
 };
 const ALLOW: DeviceAllow = {
   link: filled(16, 5),
@@ -142,6 +151,26 @@ describe('the text a device signs', () => {
     );
   });
 
+  it('says all of a first change, and is another text when any part of it is another', () => {
+    assert.equal(
+      writeText(SIGNING, WRITE),
+      [
+        'tabrika-device-write/1',
+        ...[HOST, SIGNING.room, SIGNING.key, SIGNING.h, SIGNING.credential],
+        ...[WRITE.pairing, 'research-bot', 'crm.example.com', WRITE.nonce],
+      ].join('\n'),
+    );
+    const texts = [
+      writeText(SIGNING, WRITE),
+      ...(['host', 'room', 'key', 'h', 'credential'] as const).map((part) =>
+        writeText({ ...SIGNING, [part]: 'x' }, WRITE),
+      ),
+      ...(['pairing', 'agent', 'site', 'nonce'] as const).map((part) => writeText(SIGNING, { ...WRITE, [part]: 'x' })),
+    ];
+    assert.equal(new Set(texts).size, texts.length);
+    assert.throws(() => writeText(SIGNING, { ...WRITE, site: 'a\nb' }));
+  });
+
   it('is another text when any part of it is another', async () => {
     const [crm, docs] = [
       { host: 'crm.example.com', write: true },
@@ -166,6 +195,7 @@ describe('the text a device signs', () => {
       await allowChallenge(SIGNING, ALLOW),
       await removeChallenge(SIGNING, filled(20, 8)),
       await removeChallenge(SIGNING, filled(20, 9)),
+      await writeChallenge(SIGNING, WRITE),
       await enterChallenge(SIGNING.h),
     ];
     assert.equal(new Set(challenges.map(toBase64url)).size, challenges.length);

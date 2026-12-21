@@ -73,9 +73,10 @@ From a terminal instead of the button, in this folder: `pnpm dlx wrangler@4.175.
 `pnpm dlx wrangler@4.175.0 delete --name tabrika-pair`; every pairing made through it then ends, and
 `tabrika meeting-point --off <its address>` stops your browsers waiting for its links.
 
-## Update a hub you deployed before (0.22.0)
+## Update a hub you deployed before (0.23.0)
 
-A hub updates by itself only where someone set that up (below, "A hub that updates itself"). One from before 0.22.0 works as it did, and has no **Allow from this device**:
+A hub updates by itself only where someone set that up (below, "A hub that updates itself"). One from before 0.22.0 works as it did, and has no **Allow from this device**; one from
+before 0.23.0 does not show an agent's first change on the phone:
 
 1. In this folder of a newer clone of this repository: `pnpm dlx wrangler@4.175.0 login`, then
    `pnpm dlx wrangler@4.175.0 deploy`. It asks nothing. A hub from before 0.21.0 gets its second Durable Object by
@@ -92,10 +93,12 @@ A hub updates by itself only where someone set that up (below, "A hub that updat
 
 The hub and the computer need not be updated together. Nothing is lost while they differ:
 
-| The hub       | The computer | What you see                                                                                                                                                                                                                                                          |
-| ------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| before 0.22.0 | 0.22.0       | Links open in the browser with Tabrika, and phones are added and removed, as before. On a phone, a link's page has no button and says to open it where Tabrika is installed: update the hub.                                                                          |
-| 0.22.0        | 0.21.0       | The same in the browser with Tabrika, and for adding and removing. On a phone the button is there, but after the sign-in the page says that the computer did not let it in, and to update its Tabrika: run `tabrika update` there, then ask the agent for a new link. |
+| The hub       | The computer  | What you see                                                                                                                                                                                                                                                          |
+| ------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| before 0.22.0 | 0.22.0        | Links open in the browser with Tabrika, and phones are added and removed, as before. On a phone, a link's page has no button and says to open it where Tabrika is installed: update the hub.                                                                          |
+| 0.22.0        | 0.21.0        | The same in the browser with Tabrika, and for adding and removing. On a phone the button is there, but after the sign-in the page says that the computer did not let it in, and to update its Tabrika: run `tabrika update` there, then ask the agent for a new link. |
+| before 0.23.0 | 0.23.0        | An agent's first change is asked on the computer alone, as before: the phone says nothing of it. Everything else works. Update the hub.                                                                                                                               |
+| 0.23.0        | before 0.23.0 | The same: the phone shows no question, and your computer asks. Run `tabrika update` there.                                                                                                                                                                            |
 
 ## A hub that updates itself
 
