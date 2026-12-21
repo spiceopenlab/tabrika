@@ -1,12 +1,12 @@
-// The installer on Windows: its own finder for git, pnpm and agent-browser (it can import nothing outside this folder),
+// The installer on Windows: its own finder for git and agent-browser (it can import nothing outside this folder),
 // Tabrika's folder under %LOCALAPPDATA%, and how git checks a signed release there. Updates use the same git setup.
 //
 // Windows meets two dangers a Mac does not. It runs a program found by its bare name from the current folder before
 // PATH, and npm installs tools as `.cmd` scripts that Node runs only through cmd.exe, where `&`, `|` and `%` in an
 // argument run commands: so each tool is found once, by an absolute path, and nothing runs through a shell. And git
 // reads a POSIX path in its config (`/usr/bin/ssh-keygen`, `/dev/null`) on the current drive, as `C:\usr\bin\...`, a
-// folder any user may create: so the signature check names Git for Windows' own ssh-keygen and `false.exe` by their
-// full paths, and an empty hooks folder inside Tabrika's own.
+// folder any user may create: so the signature check names Windows' own ssh-keygen (else Git for Windows') and Git for
+// Windows' `false.exe` by their full paths, and an empty hooks folder inside Tabrika's own.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, win32 } from 'node:path';
@@ -41,10 +41,23 @@ const fileThere = (path: string): boolean => statSync(path, { throwIfNoEntry: fa
 const readText = (path: string): string => readFileSync(path, 'utf8');
 
 /** Runs a program with no shell and no window, from its own folder, so nothing of the current folder is read. */
-const runTool: ToolRun = (file, args, env) => {
+export const runTool: ToolRun = (file, args, env) => {
   const result = spawnSync(file, args, { cwd: win32.dirname(file), encoding: 'utf8', env, windowsHide: true });
   return { status: result.error ? null : result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 };
+
+/** What `%SystemRoot%` may be: a drive's own `Windows` folder, in any case. */
+const WINDOWS_FOLDER = /^[A-Za-z]:\\Windows$/i;
+
+/** The full path of a program (or a folder) of Windows' own System32. `%SystemRoot%` counts only when it is the
+ * `\Windows` folder of a drive, any drive, as Windows may be on another than C:; else it is `C:\Windows`. So a relative
+ * path, a share or a folder of any other name is never taken for the system's. A `\Windows` folder that someone made on
+ * another drive would be: that takes a program that already sets this one's environment, and so runs as this user.
+ * src/platform/system.ts does the same for the rest of Tabrika, and a test holds the two together. */
+export function system32(env: Readonly<Record<string, string | undefined>>, program: string): string {
+  const root = env.SystemRoot ?? Object.entries(env).find(([name]) => name.toUpperCase() === 'SYSTEMROOT')?.[1];
+  return win32.join(root !== undefined && WINDOWS_FOLDER.test(root) ? root : 'C:\\Windows', 'System32', program);
+}
 
 /** Tabrika's own folder on Windows: %LOCALAPPDATA%\Tabrika, in the person's profile and out of its roaming part. */
 export function windowsHome(env: NodeJS.ProcessEnv, home: string): string {
@@ -109,7 +122,7 @@ export function findTool(
   return undefined;
 }
 
-/** What to install first on Windows, for the tools `missingTools` names: there is no Homebrew there. */
+/** What to install first on Windows, for the tools not found (starts.ts, `toolsProblem`): there is no Homebrew there. */
 export function windowsAdvice(missing: string[]): string {
   const lines: string[] = [];
   if (missing.includes('git')) lines.push('Git for Windows: https://git-scm.com/download/win');
@@ -166,8 +179,15 @@ export function sshTooOld(line: string): string | undefined {
   return `ssh-keygen ${major}.${minor} is too old to check a signed release (8.2 or later)`;
 }
 
-/** git's `-c` options on Windows, with Git for Windows' tools folder `usrBin` and the empty hooks folder `hooks`. */
-export function windowsOptions(usrBin: string, hooks: string): Pick<Git, 'always' | 'signing' | 'clone'> {
+/** git's `-c` options on Windows, with Git for Windows' tools folder `usrBin`, the empty hooks folder `hooks`, and the
+ * ssh-keygen that checks a signature: Git for Windows' own when none is given. */
+export function windowsOptions(
+  usrBin: string,
+  hooks: string,
+  sshKeygen: string = win32.join(usrBin, 'ssh-keygen.exe'),
+): Pick<Git, 'always' | 'signing' | 'clone'> {
+  // The program of every other kind of signature, which says no to all of them. git takes a signature only from a
+  // program that ran and passed it, so one that is not there, or that Windows does not start, says no as well.
   const never = win32.join(usrBin, 'false.exe');
   // Line ends and the file monitor as the release has them (a rewritten byte changes the build's fingerprint, and a
   // file monitor is a program git would run), and hooks from a folder of Tabrika's own that holds none.
@@ -185,7 +205,7 @@ export function windowsOptions(usrBin: string, hooks: string): Pick<Git, 'always
     always,
     signing: [
       '-c',
-      `gpg.ssh.program=${win32.join(usrBin, 'ssh-keygen.exe')}`,
+      `gpg.ssh.program=${sshKeygen}`,
       '-c',
       `gpg.program=${never}`,
       '-c',
@@ -198,10 +218,27 @@ export function windowsOptions(usrBin: string, hooks: string): Pick<Git, 'always
   };
 }
 
+/** Windows' own ssh-keygen when it can check a signed release: it is there, and its OpenSSH (`ssh.exe -V` beside it) is
+ * 8.2 or later. Microsoft signs it; nobody signs Git for Windows' own. Else why not, with what to do about it: an older
+ * Windows has an older one, or none, as one whose OpenSSH was taken off. */
+function ownSshKeygen(
+  env: NodeJS.ProcessEnv,
+  run: ToolRun,
+  isFile: (path: string) => boolean,
+): { keygen: string } | { why: string } {
+  const folder = system32(env, 'OpenSSH');
+  const [keygen, ssh] = [win32.join(folder, 'ssh-keygen.exe'), win32.join(folder, 'ssh.exe')];
+  if (!isFile(keygen) || !isFile(ssh))
+    return { why: 'Windows has none of its own: add "OpenSSH Client" in Windows\' Settings, Optional features' };
+  const { stdout, stderr } = run(ssh, ['-V'], gitEnv(env));
+  const old = sshTooOld(`${stderr}\n${stdout}`.trim());
+  return old === undefined ? { keygen } : { why: `Windows' own ${old}: install Windows' updates, in Settings` };
+}
+
 /**
  * git as Tabrika runs it on Windows: `git` (an absolute path), its `-c` options, and a cleaned environment; or why it
- * cannot check a signed release. ssh-keygen and `false.exe` come from Git for Windows' own `usr\bin`, and that
- * ssh-keygen must be OpenSSH 8.2p1 or later.
+ * cannot check a signed release. The ssh-keygen that checks one is Windows' own, else the one of Git for Windows' own
+ * `usr\bin`, OpenSSH 8.2p1 or later; `false.exe` comes from that `usr\bin`.
  */
 export function windowsGit(
   { git, hooks, env }: { git: string; hooks: string; env: NodeJS.ProcessEnv },
@@ -214,13 +251,17 @@ export function windowsGit(
   const usrBin = usrBinOf(where.stdout);
   if (usrBin === undefined)
     return `git at ${git} is not Git for Windows (its programs are in ${where.stdout.trim()}): install Git for Windows`;
+  const own = ownSshKeygen(env, run, isFile);
+  if ('keygen' in own) return { file: git, ...windowsOptions(usrBin, hooks, own.keygen), scrub: true };
   for (const tool of ['ssh-keygen.exe', 'false.exe', 'ssh.exe']) {
     if (!isFile(win32.join(usrBin, tool)))
       return `Git for Windows has no ${tool} in ${usrBin} to check a signed release: install Git for Windows with its own OpenSSH`;
   }
   const version = run(win32.join(usrBin, 'ssh.exe'), ['-V'], clean);
+  if (version.status === null)
+    return `Git for Windows' own ssh-keygen, which would check a signed release, does not start on this PC. ${own.why}, then run this again`;
   const old = sshTooOld(`${version.stderr}\n${version.stdout}`.trim());
-  if (old !== undefined) return old;
+  if (old !== undefined) return `${old}: update Git for Windows from https://git-scm.com/download/win`;
   return { file: git, ...windowsOptions(usrBin, hooks), scrub: true };
 }
 

@@ -29,11 +29,15 @@ import {
   regExe,
   type Run as WindowsRun,
 } from '../platform/windows.ts';
+import { LOCK, leftoverLocks, TAKING } from '../update/lock.ts';
+import { copiesIn } from '../update/pnpm.ts';
+import { UNFINISHED } from '../update/unfinished.ts';
 import { OPT_OUT, SIGNERS } from '../update/update.ts';
 import { BROWSER_FOLDERS, HOST_NAME, RELAY_LABEL, SKILL_FOLDERS } from './files.ts';
 
 /** The files Tabrika writes in its state folder (src/relay/config.ts, src/relay/memory.ts, src/setup/main.ts,
- * src/relay/pairing.ts, src/cli/main.ts, src/update), and nothing else of it. Removing pairings.json with the relay
+ * src/relay/pairing.ts, src/cli/main.ts, src/update), and nothing else of it but the copies of pnpm an update that did
+ * not finish keeps and what an update that died left of its lock, whose names change (src/update). Removing pairings.json with the relay
  * ends every pairing. */
 export const STATE_FILES: readonly string[] = [
   'token',
@@ -45,7 +49,9 @@ export const STATE_FILES: readonly string[] = [
   'memory.json.new',
   'pairings.json',
   'agents',
-  'update.lock',
+  LOCK,
+  TAKING,
+  UNFINISHED,
   'update-checked',
   OPT_OUT,
 ];
@@ -132,7 +138,7 @@ export function installedParts(where: Where): Part[] {
   }
   if (stateProblem(where) === undefined) {
     const code = real(root);
-    for (const name of STATE_FILES) {
+    for (const name of [...STATE_FILES, ...copiesIn(state), ...leftoverLocks(state)]) {
       const path = join(state, name);
       // a name of the list that is the code folder, or holds it, stays
       if (lstatSync(path, { throwIfNoEntry: false }) !== undefined && !within(code, real(path))) {
@@ -267,7 +273,7 @@ export function windowsParts(where: WindowsWhere, runner: WindowsRunner = window
   }
   if (stateProblem(where) === undefined) {
     const code = real(root);
-    for (const name of [...STATE_FILES, ...WINDOWS_STATE_FILES]) {
+    for (const name of [...STATE_FILES, ...copiesIn(state), ...leftoverLocks(state), ...WINDOWS_STATE_FILES]) {
       const path = join(state, name);
       if (lstatSync(path, { throwIfNoEntry: false }) !== undefined && !within(code, real(path))) {
         parts.push({ path, what: "Tabrika's state (token, memory, settings, logs)", kind: 'file' });

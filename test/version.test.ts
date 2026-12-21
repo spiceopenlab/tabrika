@@ -66,6 +66,34 @@ describe('versions', () => {
     assert.match(bare ?? '', /lists no change/);
   });
 
+  it("wants Tabrika's own pnpm, and the installer's, to be exactly the one packageManager names", () => {
+    const json = (packageManager: string | undefined, pnpm: string | undefined) =>
+      JSON.stringify({
+        version: '0.2.0',
+        ...(packageManager === undefined ? {} : { packageManager }),
+        dependencies: { ws: '^8.0.0', ...(pnpm === undefined ? {} : { pnpm }) },
+      });
+    const check = (packageJson: string, installer?: string) =>
+      problems({
+        packageJson,
+        manifest: manifest('0.2.0'),
+        changelog,
+        ...(installer === undefined ? {} : { installer }),
+      });
+    const own = json('pnpm@10.34.6', '10.34.6');
+    assert.deepEqual(check(own, json(undefined, '10.34.6')), []);
+    assert.deepEqual(check(json('pnpm@10.34.6+sha512.abc', '10.34.6')), [], 'a hash after the version is no version');
+    for (const other of ['10.34.5', '^10.34.6', 'latest', undefined]) {
+      const [app, ...more] = check(json('pnpm@10.34.6', other), json(undefined, '10.34.6'));
+      assert.match(app ?? '', /^package\.json depends on pnpm .* packageManager is pnpm@10\.34\.6/, String(other));
+      assert.deepEqual(more, []);
+      const [installer, ...rest] = check(own, json(undefined, other));
+      assert.match(installer ?? '', /^installer\/package\.json depends on pnpm .* pnpm@10\.34\.6/, String(other));
+      assert.deepEqual(rest, []);
+    }
+    assert.match(check(json(undefined, '10.34.6'))[0] ?? '', /packageManager is pnpm@\(none\)/);
+  });
+
   it("wants each install line's pin to be package.json's version, naming the file that pins another", () => {
     const tree = { packageJson: pkg('0.2.0'), manifest: manifest('0.2.0'), changelog };
     const line = (version: string) =>

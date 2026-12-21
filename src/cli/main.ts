@@ -38,8 +38,11 @@ import {
   stateProblem,
   windowsParts,
 } from '../setup/uninstall.ts';
+import { updateRuns } from '../update/lock.ts';
+import { checkEvery, unfinishedLine } from '../update/unfinished.ts';
 import { due } from '../update/update.ts';
 import { VERSION } from '../version/version.ts';
+import { atInstall, BLOCKED_INSTALL, notStarted } from './agent-browser.ts';
 import { agentName } from './agent-name.ts';
 import { EXTENSION_FOLDER, INSTALLABLE, isInstalled, openExtensionsPage, ROOT, setup } from './install.ts';
 import { keyCommand, keysCommand } from './keys.ts';
@@ -47,7 +50,7 @@ import { meetingPointCommand } from './meeting-point.ts';
 import { notAllowed } from './not-allowed.ts';
 import { outOfStep } from './out-of-step.ts';
 import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
-import { agentBrowserProblem, pathAdvice, windowsPathAdvice } from './prerequisites.ts';
+import { pathAdvice, windowsPathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
 import { downloadTarget, type TransferIo, type TransferRelay, download as takeDownload, upload } from './transfer.ts';
 import {
@@ -198,7 +201,10 @@ class RelayClient {
       (await this.ensure()) ??
       fail(
         4,
-        this.remote ? BROWSER_AWAY : 'tabrika: the relay is not running. Run `pnpm run setup` in the tabrika folder.',
+        this.remote
+          ? BROWSER_AWAY
+          : ((this.pairing === undefined ? unfinishedLine(this.config.home) : undefined) ??
+              'tabrika: the relay is not running. Run `tabrika install chrome` (or brave, edge): it starts it again.'),
       )
     );
   }
@@ -347,13 +353,8 @@ class AgentBrowser {
       argsOf(command, ['--session', this.agent, '--cdp', this.cdpUrl, ...args]),
       spawnOptions({ encoding: 'utf8', env: this.env, maxBuffer: 256 * 1024 * 1024 }),
     );
-    if (result.error) {
-      const missing = (result.error as NodeJS.ErrnoException).code === 'ENOENT';
-      return fail(
-        5,
-        `tabrika: ${missing ? agentBrowserProblem(undefined, SYSTEM) : `cannot run agent-browser: ${result.error.message}`}`,
-      );
-    }
+    const stopped = notStarted(result, command, { system: SYSTEM, env: process.env });
+    if (stopped !== undefined) return fail(5, stopped);
     return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
   }
 
@@ -522,6 +523,9 @@ async function uninstall(argv: string[]): Promise<number> {
       `tabrika: ${working} agent(s) work in the browser now. Run it again once they are done, or with --yes --now to cut them off.`,
     );
   }
+  // an update that runs now installs and sets up again what this takes away
+  if (problem === undefined && updateRuns(state))
+    return fail(3, 'tabrika: an update runs now. Run this again once it is done, in a few minutes.');
   // On Windows the relay is stopped first through its token-only route; one that does not answer has nothing to stop.
   const { done, failed } =
     windows === undefined || ofWindows === undefined
@@ -559,7 +563,7 @@ async function install(relay: RelayClient, key: string, profile?: string): Promi
     argsOf(agentBrowser, ['--version']),
     spawnOptions({ encoding: 'utf8' }),
   );
-  const problem = agentBrowserProblem(versionRun.error ? undefined : versionRun.stdout, SYSTEM);
+  const { blocked, problem } = atInstall(versionRun, agentBrowser, { system: SYSTEM, env: process.env });
   if (problem !== undefined) return fail(3, `tabrika: ${problem}`);
   if (!setup(SYSTEM, home)) return fail(5, 'tabrika: setup failed; its output is above.');
   const ofBrowser = (name: string) => name.toLowerCase().includes(key === 'chrome' ? 'chrome' : key);
@@ -582,19 +586,20 @@ async function install(relay: RelayClient, key: string, profile?: string): Promi
     found = await extensionIn();
   }
   const use = key === 'chrome' ? 'tabrika <command>' : `TABRIKA_BROWSER=${key} tabrika <command>`;
-  console.log(`✓ Tabrika ${VERSION} works in ${target.app}. Agents use it with \`${use}\`.`);
+  console.log(`✓ Tabrika ${VERSION} works in ${target.app}.${blocked ? '' : ` Agents use it with \`${use}\`.`}`);
   const advice = WINDOWS
     ? windowsPathAdvice(pathOf(process.env), windowsFolders(process.env).bin)
     : pathAdvice(process.env.PATH ?? '', homedir());
   if (advice !== undefined) console.log(advice);
-  console.log('Agents already running see the tabrika skill in their next session.');
+  console.log(blocked ? BLOCKED_INSTALL : 'Agents already running see the tabrika skill in their next session.');
   return 0;
 }
 
-/** At most every 6 hours, starts `tabrika update` in the background: the agent's command does not wait for it. */
+/** At most every 6 hours, sooner when an update did not finish, starts `tabrika update` in the background: the agent's
+ * command does not wait for it. */
 function checkForUpdate(config: Config): void {
   const stampFile = join(config.home, 'update-checked');
-  if (!due(statSync(stampFile, { throwIfNoEntry: false })?.mtimeMs, Date.now())) return;
+  if (!due(statSync(stampFile, { throwIfNoEntry: false })?.mtimeMs, Date.now(), checkEvery(config.home))) return;
   try {
     writeFileSync(stampFile, `${new Date().toISOString()}\n`);
     const logs = WINDOWS ? join(config.home, 'logs') : join(homedir(), 'Library/Logs');
@@ -734,6 +739,11 @@ async function main(args: string[]): Promise<number> {
     process.env.TABRIKA_WEB_ONLY === '1',
   );
   const browser = new AgentBrowser(agent, cdpUrl, relay.headers, paired === undefined ? config.home : undefined);
+  /** An update of this computer's Tabrika that did not finish: why the relay may not answer. */
+  const sayUnfinished = (): void => {
+    const line = paired === undefined ? unfinishedLine(config.home) : undefined;
+    if (line !== undefined) console.error(line);
+  };
 
   switch (argv[0]) {
     case undefined:
@@ -747,6 +757,7 @@ async function main(args: string[]): Promise<number> {
       return 0;
     case 'status': {
       const status = await relay.start();
+      sayUnfinished();
       if (status.browsers.length === 0) return fail(3, NO_BROWSER);
       const names = status.browsers.map(({ name }) => name).join(', ');
       console.log(`ok: relay on 127.0.0.1:${config.port}; browsers: ${names}; you are ${agent}`);
@@ -760,6 +771,7 @@ async function main(args: string[]): Promise<number> {
     case '-v': {
       const status = await relay.status();
       console.log(`tabrika ${VERSION}`);
+      sayUnfinished();
       if (status === undefined) {
         console.log('relay: not running');
         return 0;

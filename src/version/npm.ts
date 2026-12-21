@@ -9,18 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkTag, git } from '../update/release.ts';
 import { SIGNERS } from '../update/update.ts';
-import { declared } from './version.ts';
+import { declared, pnpmVersion } from './version.ts';
 
 export const PACKAGE = 'tabrika';
-/** What would make npm run code at publish or at `npx` (the installer has none: it needs only Node and git). */
-const RUNS_CODE = [
-  'scripts',
-  'dependencies',
-  'optionalDependencies',
-  'peerDependencies',
-  'bundleDependencies',
-  'gypfile',
-];
+/** What would make npm run code at publish, or run or fetch other code at `npx`: the installer has none. */
+const RUNS_CODE = ['scripts', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'gypfile'];
 /** The oldest npm with trusted publishing. */
 export const NPM_MIN = '11.5.1';
 
@@ -60,6 +53,13 @@ export function buildInstaller(root: string, version: string, into?: string): { 
   const runs = RUNS_CODE.filter((key) => key in (JSON.parse(manifest) as Record<string, unknown>));
   if (runs.length > 0)
     return { problem: `installer/package.json has ${runs.join(', ')}: the installer runs no package code` };
+  // its one dependency: the pnpm it installs Tabrika's packages with, a script with no dependency and no install script
+  const wanted = JSON.stringify({ pnpm: pnpmVersion(readFileSync(join(root, 'package.json'), 'utf8')) });
+  const { dependencies } = JSON.parse(manifest) as { dependencies?: unknown };
+  if (JSON.stringify(dependencies) !== wanted)
+    return {
+      problem: `installer/package.json must depend on ${wanted} alone: it depends on ${JSON.stringify(dependencies)}`,
+    };
   const dir = into ?? mkdtempSync(join(tmpdir(), 'tabrika-installer-'));
   mkdirSync(join(dir, 'dist'), { recursive: true });
   const sources = join(root, 'installer/src');

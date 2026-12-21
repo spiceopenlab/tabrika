@@ -135,15 +135,23 @@ public issue for it.
   port the system picks. Before any message passes, each side proves it holds the token: a program that took the port
   gets none of the extension's bytes, and a program that only connects gets no message. The proofs are bound to the
   connection's two ports, so a program that takes the port and passes the bytes on to the relay gets nothing either.
-- **On Windows, commands run by absolute path, with no shell.** Each tool (git, pnpm, agent-browser, the browsers) is
+- **On Windows, commands run by absolute path, with no shell.** Each tool (git, agent-browser, the browsers) is
   found once, in absolute PATH folders only, and run as an `.exe`, or as the program a `.cmd` names from its own folder;
   a batch file is refused. Nothing is ever run from the current folder, so a program in a repository you cloned is not
-  picked up. A signature on a release is checked with the `ssh-keygen` and `false` of Git for Windows' own `usr\bin`,
-  never a copy found on the drive's root.
+  picked up. A signature on a release is checked with Windows' own `ssh-keygen` (`System32\OpenSSH`, 8.2 or
+  later), which Microsoft signs, else with the one of Git for Windows' own `usr\bin`, never a copy found on the drive's
+  root. Any other kind of signature goes to a program that says no (`false`, of that `usr\bin`). When Windows blocks
+  either program, or it is gone, no signature passes.
+- **Its own pnpm.** Tabrika installs its packages, on the first install and at each update, with its own copy of pnpm, at
+  one exact version, run by Node. An update runs a copy of it that it makes in Tabrika's folder, and checks that the copy
+  runs; when the packages hold none whole at that version (an install that stopped half way), a copy an earlier update
+  kept there, of any version. It takes the one on your PATH only when there is neither, as in a folder an older version
+  installed, and only one that answers. That copy never fetches another version of itself to run instead.
 - **Signed updates only.** An installed copy updates itself only to a release tag that is that version's own tag
   object, signed with an SSH key in the `release-signers.txt` the installed copy already holds (checked by
   `git verify-tag`, with no other kind of signature accepted), naming a commit on `main` that comes after its own and
-  declares that version. A merge to `main` reaches no installed copy until its release is signed.
+  declares that version. A merge to `main` reaches no installed copy until its release is signed. An update
+  that did not finish is finished with the code already there, which was checked before it moved.
 
 ## What it does not promise
 
@@ -674,9 +682,10 @@ could take its id and reach the relay's host; load only the Tabrika folder you c
 
 **A first install trusts npm or GitHub.** `npx tabrika install` takes `release-signers.txt` from the npm package
 `tabrika` (published from this repository's release job, with npm's trusted publishing), and runs nothing it cloned
-until the clone's `main` is a release signed with one of those keys and not older than the package. `git clone` over
-HTTPS takes `main` as GitHub serves it, with its `release-signers.txt`. From then on, only signed releases. Compare the
-key in that file with this fingerprint:
+until the clone's `main` is a release signed with one of those keys and not older than the package. That package has one
+dependency, pnpm at an exact version, which npm brings with it and which installs Tabrika's packages by the checksums of
+the release's lockfile. `git clone` over HTTPS takes `main` as GitHub serves it, with its `release-signers.txt`. From
+then on, only signed releases. Compare the key in that file with this fingerprint:
 
     SHA256:ZNjPuOFGUH+evwOVmjkzwivhANm1vgQtvS8B6fBdo0Y tabrika-release (ED25519)
 
@@ -695,4 +704,4 @@ deleted), and the key in an environment only `main` may use.
 3. Give the release environment the new key, then remove the old line in the next release, signed with the new key.
 
 An installed copy that missed step 2 cannot take a release signed only with the new key: it keeps its version until
-someone runs `git pull && pnpm run setup` in its folder.
+someone runs `git pull` in its folder, then `tabrika install chrome` (or `brave`, `edge`).

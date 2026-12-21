@@ -22,7 +22,6 @@ import {
   type Git,
   installedAt,
   MAC_GIT,
-  missingTools,
   type Run,
   systemProblem,
 } from '../installer/src/release.ts';
@@ -38,7 +37,6 @@ import {
   sshTooOld,
   type ToolRun,
   usrBinOf,
-  windowsAdvice,
   windowsGit,
   windowsHome,
   windowsOptions,
@@ -58,14 +56,6 @@ import { VERSION } from '../src/version/version.ts';
 const ROOT = join(import.meta.dirname, '..');
 
 describe('the npm installer', () => {
-  it('names the Homebrew packages to install first, an agent-browser older than 0.45 included', () => {
-    assert.deepEqual(missingTools({}), ['git', 'pnpm', 'agent-browser']);
-    assert.deepEqual(missingTools({ git: 'git 2.50', pnpm: '10.1.0', agentBrowser: 'agent-browser 0.44.2' }), [
-      'agent-browser',
-    ]);
-    assert.deepEqual(missingTools({ git: 'git 2.50', pnpm: '10.1.0', agentBrowser: 'agent-browser 0.45.0' }), []);
-  });
-
   describe('checks the clone is a signed release before any of its code runs', () => {
     const saved = { ...process.env };
     let dir = '';
@@ -132,11 +122,76 @@ describe('the npm installer', () => {
       assert.equal(checkRelease(repo, signers).problem, "v1.0.3's package.json declares 1.0.2");
     });
 
+    it('refuses a tag changed after a release key signed it', () => {
+      commit('1.0.9');
+      ok(signTag(repo, 'v1.0.9', 'Tabrika 1.0.9', keyOf('release')));
+      assert.deepEqual(checkRelease(repo, signers), { tag: 'v1.0.9' });
+      const signed = git(repo, 'cat-file', 'tag', 'v1.0.9').out;
+      const changed = signed.replace('\n\nTabrika 1.0.9\n', '\n\nTabrika 1.0.9, and more\n');
+      assert.notEqual(changed, signed);
+      const text = join(dir, 'changed-tag');
+      writeFileSync(text, `${changed}\n`);
+      const made = git(repo, 'hash-object', '-t', 'tag', '-w', '--no-filters', text);
+      ok(made);
+      ok(git(repo, 'update-ref', 'refs/tags/v1.0.9', made.out));
+      assert.equal(
+        checkRelease(repo, signers).problem,
+        "v1.0.9's signature is not one of the release keys this package carries",
+      );
+    });
+
     it('refuses a signed release older than the installer itself', () => {
       commit('1.1.0');
       ok(signTag(repo, 'v1.1.0', 'Tabrika 1.1.0', keyOf('release')));
       assert.deepEqual(checkRelease(repo, signers, '1.1.0'), { tag: 'v1.1.0' });
       assert.equal(checkRelease(repo, signers, '1.2.0').problem, 'v1.1.0 is older than this installer, 1.2.0');
+    });
+
+    it('lets no signature pass when the program that checks it, or refuses it, is not there or does not start', () => {
+      // the person's own git config names a gpg that finds every signature good
+      const yes = join(dir, 'yes');
+      const good = '[GNUPG:] NEWSIG\\n[GNUPG:] GOODSIG 0123456789ABCDEF Anyone\\n[GNUPG:] TRUST_ULTIMATE 0 pgp\\n';
+      writeFileSync(yes, `#!/bin/sh\ncat > /dev/null\nprintf '${good}'\n`, { mode: 0o755 });
+      const config = join(dir, 'yes-config');
+      writeFileSync(config, `[gpg]\n\tprogram = ${yes}\n[gpg "x509"]\n\tprogram = ${yes}\n`);
+      const head = git(repo, 'rev-parse', 'HEAD').out;
+      const tagged = (kind: string): string => {
+        const text = `object ${head}\ntype commit\ntag v9.0.0\ntagger Test <test@example.com> 1765800000 +0000\n\nTabrika\n-----BEGIN ${kind}-----\n\nxx\n-----END ${kind}-----\n`;
+        const made = spawnSync('git', ['mktag'], { cwd: repo, input: text, encoding: 'utf8' });
+        assert.equal(made.status, 0, made.stderr);
+        return made.stdout.trim();
+      };
+      // Windows' list with this computer's paths: <tools>/false.exe says no to every other kind of signature
+      const usrBin = join(dir, 'usr-bin');
+      mkdirSync(usrBin);
+      const never = join(usrBin, 'false.exe');
+      const list = (sshKeygen: string): string[] =>
+        windowsOptions(usrBin, join(dir, 'hooks'), sshKeygen).signing.map((option) => option.replaceAll('\\', '/'));
+      const passes = (object: string, options: string[]): boolean => git(repo, ...options, 'verify-tag', object).ok;
+      const kinds = [tagged('PGP SIGNATURE'), tagged('SIGNED MESSAGE')];
+      process.env.GIT_CONFIG_GLOBAL = config;
+      try {
+        for (const object of kinds) assert.ok(passes(object, []), "the person's own gpg passes it");
+        for (const [state, mode] of [
+          ['not there', undefined],
+          ['refused by the system', 0o644],
+          ['there, saying no', 0o755],
+        ] as const) {
+          rmSync(never, { force: true });
+          if (mode !== undefined) writeFileSync(never, '#!/bin/sh\nexit 1\n', { mode });
+          for (const object of kinds) assert.ok(!passes(object, list('/usr/bin/ssh-keygen')), state);
+        }
+        // the same for the ssh-keygen of a tag a release key did sign
+        const tools = (sshKeygen: string): Git => ({ ...MAC_GIT, signing: list(sshKeygen) });
+        assert.deepEqual(checkRelease(repo, signers, '0.0.0', tools('/usr/bin/ssh-keygen')), { tag: 'v1.1.0' });
+        const refused = join(usrBin, 'ssh-keygen.exe');
+        const unsigned = "v1.1.0's signature is not one of the release keys this package carries";
+        assert.equal(checkRelease(repo, signers, '0.0.0', tools(refused)).problem, unsigned, 'not there');
+        writeFileSync(refused, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+        assert.equal(checkRelease(repo, signers, '0.0.0', tools(refused)).problem, unsigned, 'refused by the system');
+      } finally {
+        process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+      }
     });
 
     it('moves a checked release into place, and leaves nothing of one that fails the check', () => {
@@ -279,6 +334,22 @@ describe('the npm installer', () => {
         buildInstaller(copy, VERSION).problem,
         'installer/package.json has scripts: the installer runs no package code',
       );
+      // its own pnpm, at the version this repository uses, and nothing else
+      cpSync(join(ROOT, 'package.json'), join(copy, 'package.json'));
+      for (const dependencies of [
+        { ...manifest.dependencies, other: '1.0.0' },
+        { pnpm: '^10.0.0' },
+        { pnpm: 'latest' },
+        {},
+        undefined,
+      ]) {
+        writeFileSync(join(copy, 'installer/package.json'), JSON.stringify({ ...manifest, dependencies }));
+        assert.match(
+          buildInstaller(copy, VERSION).problem ?? '',
+          /^installer\/package\.json must depend on \{"pnpm":"\d+\.\d+\.\d+"\} alone: /,
+          JSON.stringify(dependencies),
+        );
+      }
     } finally {
       rmSync(copy, { recursive: true, force: true });
     }
@@ -441,16 +512,6 @@ describe('the npm installer on Windows', () => {
     );
   });
 
-  it('says what to install first: Git for Windows and npm packages, never Homebrew', () => {
-    const all = windowsAdvice(missingTools({}));
-    assert.match(
-      all,
-      /^install these first, then run this again:\n {2}Git for Windows: https:\/\/git-scm\.com\/download\/win\n {2}npm install --global pnpm agent-browser/,
-    );
-    assert.doesNotMatch(all, /brew/);
-    assert.doesNotMatch(windowsAdvice(['agent-browser']), /Git for Windows/);
-  });
-
   it('finds ssh-keygen and false.exe in <Git>\\usr\\bin from git --exec-path, never beside git.exe', () => {
     assert.equal(usrBinOf('C:/Program Files/Git/mingw64/libexec/git-core\n'), USR_BIN);
     // newer Git for Windows releases, as on GitHub's Windows runner
@@ -526,13 +587,94 @@ describe('the npm installer on Windows', () => {
     }
   });
 
+  describe("with Windows' own ssh-keygen, which Microsoft signs", () => {
+    const OPENSSH = 'C:\\Windows\\System32\\OpenSSH';
+    /** git and each ssh.exe as they answer: Git for Windows' own is one Smart App Control does not start. */
+    const pcWith = (windowsSsh: string, gitSsh: string | null = null) => {
+      const ran: string[] = [];
+      const run: ToolRun = (file, args) => {
+        ran.push([file, ...args].join(' '));
+        if (file === GIT) return { status: 0, stdout: 'C:/Program Files/Git/mingw64/libexec/git-core\n', stderr: '' };
+        const said = file.startsWith(USR_BIN) ? gitSsh : windowsSsh;
+        return said === null
+          ? { status: null, stdout: '', stderr: '' }
+          : { status: 0, stdout: '', stderr: `${said}\r\n` };
+      };
+      return { ran, run };
+    };
+    const every = (path: string) => gitForWindows(path) || path.startsWith(`${OPENSSH}\\`);
+    const signer = (setup: Git | string): string | undefined =>
+      typeof setup === 'string' ? undefined : setup.signing.find((option) => option.startsWith('gpg.ssh.program='));
+
+    it("checks a release with it when it is 8.2 or later, and starts nothing of Git for Windows' own tools", () => {
+      for (const version of [
+        'OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2',
+        'OpenSSH_for_Windows_8.6p1, LibreSSL 3.4.3',
+      ]) {
+        const { ran, run } = pcWith(version);
+        const setup = windowsGit({ git: GIT, hooks: HOOKS, env: { SystemRoot: 'C:\\Windows' } }, run, every);
+        assert.ok(typeof setup !== 'string', String(setup));
+        assert.deepEqual(setup.signing, [
+          '-c',
+          `gpg.ssh.program=${OPENSSH}\\ssh-keygen.exe`,
+          '-c',
+          `gpg.program=${USR_BIN}\\false.exe`,
+          '-c',
+          `gpg.openpgp.program=${USR_BIN}\\false.exe`,
+          '-c',
+          `gpg.x509.program=${USR_BIN}\\false.exe`,
+        ]);
+        assert.deepEqual(ran, [`${GIT} --exec-path`, `${OPENSSH}\\ssh.exe -V`]);
+      }
+    });
+
+    it("falls back to Git for Windows' own when Windows has none, or one before 8.2", () => {
+      const git = 'OpenSSH_9.9p1, OpenSSL 3.2.3 3 Sep 2024';
+      const old = pcWith('OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2', git);
+      const gits = `gpg.ssh.program=${USR_BIN}\\ssh-keygen.exe`;
+      assert.equal(signer(windowsGit({ git: GIT, hooks: HOOKS, env: {} }, old.run, every)), gits);
+      const none = pcWith('', git);
+      assert.equal(signer(windowsGit({ git: GIT, hooks: HOOKS, env: {} }, none.run, gitForWindows)), gits);
+      // an ssh-keygen with no ssh.exe beside it cannot say its version, and is not used
+      const alone = (path: string) => gitForWindows(path) || path === `${OPENSSH}\\ssh-keygen.exe`;
+      assert.equal(signer(windowsGit({ git: GIT, hooks: HOOKS, env: {} }, none.run, alone)), gits);
+    });
+
+    it("names it from %SystemRoot% only when that is a drive's own Windows folder", () => {
+      const { run } = pcWith('OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2');
+      const from = (SystemRoot: string) =>
+        signer(windowsGit({ git: GIT, hooks: HOOKS, env: { SystemRoot } }, run, () => true));
+      assert.equal(from('D:\\Windows'), 'gpg.ssh.program=D:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe');
+      for (const elsewhere of ['C:\\Users\\me\\evil', '\\\\server\\Windows', 'Windows', ''])
+        assert.equal(from(elsewhere), `gpg.ssh.program=${OPENSSH}\\ssh-keygen.exe`, elsewhere);
+    });
+
+    it("says which Windows has, none or an old one, when Git for Windows' own does not start", () => {
+      const from = (windowsSsh: string, isFile: (path: string) => boolean) =>
+        String(windowsGit({ git: GIT, hooks: HOOKS, env: {} }, pcWith(windowsSsh).run, isFile));
+      const none = from('', gitForWindows);
+      assert.match(none, /ssh-keygen, which would check a signed release, does not start on this PC\./);
+      assert.match(
+        none,
+        /Windows has none of its own: add "OpenSSH Client" in Windows' Settings, .*, then run this again$/,
+      );
+      const old = from('OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2', every);
+      assert.match(old, /Windows' own ssh-keygen 8\.1 is too old .*: install Windows' updates, in Settings, then run/);
+      assert.doesNotMatch(old, /none of its own|OpenSSH Client/);
+      for (const line of [none, old]) assert.doesNotMatch(line, /turn|unblock|administrator/i);
+    });
+  });
+
   it('stops on Windows when ssh-keygen is too old, missing, or git is not Git for Windows', () => {
     const old = windowsGit(
       { git: GIT, hooks: HOOKS, env: {} },
       answers('OpenSSH_for_Windows_7.7p1').run,
       gitForWindows,
     );
-    assert.equal(`tabrika: ${old}`, 'tabrika: ssh-keygen 7.7 is too old to check a signed release (8.2 or later)');
+    assert.equal(
+      `tabrika: ${old}`,
+      'tabrika: ssh-keygen 7.7 is too old to check a signed release (8.2 or later): update Git for Windows from https://git-scm.com/download/win',
+    );
     assert.match(
       String(windowsGit({ git: GIT, hooks: HOOKS, env: {} }, answers('OpenSSH_9.9p1').run, () => false)),
       /no ssh-keygen\.exe in C:\\Program Files\\Git\\usr\\bin/,

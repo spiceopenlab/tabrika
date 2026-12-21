@@ -75,7 +75,7 @@ From a terminal instead of the button, in this folder: `pnpm dlx wrangler@4.175.
 
 ## Update a hub you deployed before (0.22.0)
 
-Nothing updates a hub by itself. One from before 0.22.0 works as it did, and has no **Allow from this device**:
+A hub updates by itself only where someone set that up (below, "A hub that updates itself"). One from before 0.22.0 works as it did, and has no **Allow from this device**:
 
 1. In this folder of a newer clone of this repository: `pnpm dlx wrangler@4.175.0 login`, then
    `pnpm dlx wrangler@4.175.0 deploy`. It asks nothing. A hub from before 0.21.0 gets its second Durable Object by
@@ -96,6 +96,33 @@ The hub and the computer need not be updated together. Nothing is lost while the
 | ------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | before 0.22.0 | 0.22.0       | Links open in the browser with Tabrika, and phones are added and removed, as before. On a phone, a link's page has no button and says to open it where Tabrika is installed: update the hub.                                                                          |
 | 0.22.0        | 0.21.0       | The same in the browser with Tabrika, and for adding and removing. On a phone the button is there, but after the sign-in the page says that the computer did not let it in, and to update its Tabrika: run `tabrika update` there, then ask the agent for a new link. |
+
+## A hub that updates itself
+
+A copy of this repository on GitHub can keep your hub up to date. After each push to its `main` whose checks pass, its
+workflow's `hub` job deploys the hub if the hub changed, tests it, and puts the version before back if the test fails.
+
+First deploy it once by hand (above), so the Worker `tabrika-pair` is on your account and your hub's address leads to it.
+A hub from before 0.21.0 needs that hand deploy too, if you want a way back at every later one: 0.21.0 adds a kind of
+room, and Cloudflare takes no version back across that. Then:
+
+1. In Cloudflare: My Profile, API Tokens, Create Token, Custom token. One permission, **Account**, **Workers Scripts**,
+   **Edit**, on the one account the Worker is on. Whoever holds this key can change every Worker of that account.
+2. In your copy's settings on GitHub: **Environments**, **New environment**, `hub`, with `main` as its only deployment
+   branch. Add the key as its secret `CLOUDFLARE_API_TOKEN`, and two variables: `HUB_HOST`, your hub's address
+   (`tabrika.example.com`), and `CLOUDFLARE_ACCOUNT_ID`, your account's ID: 32 characters, which Workers & Pages shows.
+   With a sign-in for phones, add `ACCESS_TEAM` and `ACCESS_AUD` too (next part), and the job sets them on the Worker.
+3. Run the workflow on `main`, by hand (Actions, ci, Run workflow) or with a push. With no `HUB_HOST` or no key, the job
+   does nothing and says so.
+
+What to know:
+
+- A deploy restarts the hub: open pairings drop their connection for a moment, and take it up again by themselves.
+- A setting changed in Cloudflare stays, but the ones the job sets win. To take a sign-in away, delete the two variables
+  here **and** in Cloudflare: the job never removes one from the Worker.
+- A version put back is not remembered: each later push tries it again, and drops the connections for a moment each time,
+  until `main` has a hub that passes. The job is red until then.
+- One thing deploys a hub. If the button made you a repository that Cloudflare deploys, disconnect it there first.
 
 ## Let people add a phone (0.21.0)
 

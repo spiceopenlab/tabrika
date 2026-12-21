@@ -727,6 +727,7 @@ describe('the hub’s addresses for devices', () => {
     assert.deepEqual(await says(hub()), { v: 1, devices: 'ready' });
     assert.deepEqual(await says(hub({ ACCESS_AUD: '' })), { v: 1, devices: 'no-email' });
     assert.deepEqual(await says(hub({ ACCESS_TEAM: '' })), { v: 1, devices: 'no-email' });
+    assert.deepEqual(await says(hub({ HUB_BUILD: 'hub-1' })), { v: 1, devices: 'ready', build: 'hub-1' });
     const wrong = hub({ ACCESS_TEAM: 'https://team.cloudflareaccess.com' });
     assert.deepEqual(await says(wrong), { v: 1, devices: 'no-keys' });
     assert.equal(wrong.team.asked.length, 0, 'nothing is asked of an address that is not a team’s');

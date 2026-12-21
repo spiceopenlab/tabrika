@@ -83,6 +83,19 @@ describe('the install guide an agent reads from npx tabrika', () => {
     assert.deepEqual(signerFingerprints('someone@example.com namespaces="git" ssh-ed25519\n# ssh-ed25519 AAAA\n'), []);
   });
 
+  it('asks for no pnpm: the package brings its own', () => {
+    for (const places of [WINDOWS_PLACES, MAC_PLACES]) assert.doesNotMatch(installGuide(places), /pnpm/);
+  });
+
+  it('says on a PC what Smart App Control stops and what still works, and never to turn it off', () => {
+    const guide = installGuide(WINDOWS_PLACES);
+    assert.match(guide, /Smart App Control blocks agent-browser", agents on this PC cannot browse yet/);
+    assert.match(guide, /works for an agent on another computer, by a remote link/);
+    assert.match(guide, /Leave Smart App Control on/);
+    assert.doesNotMatch(guide, /turn (?:it|Smart App Control) off|turn off Smart/i);
+    assert.doesNotMatch(installGuide(MAC_PLACES), /Smart App Control|spawn UNKNOWN/);
+  });
+
   it('spells the command for Git Bash, and leaves a path it cannot read as it is', () => {
     assert.equal(gitBashCommand('D:\\Data\\Tabrika\\bin\\tabrika.cmd'), '/d/Data/Tabrika/bin/tabrika');
     assert.equal(gitBashCommand('\\\\server\\share\\tabrika.cmd'), '\\\\server\\share\\tabrika.cmd');
@@ -90,7 +103,7 @@ describe('the install guide an agent reads from npx tabrika', () => {
 
   it("gives a Mac Homebrew, the folder dialog's key and the PATH folder", () => {
     const guide = installGuide(MAC_PLACES);
-    assert.match(guide, /brew install git node pnpm agent-browser/);
+    assert.match(guide, /brew install git node agent-browser/);
     assert.match(guide, /Cmd\+Shift\+G/);
     assert.ok(guide.includes(MAC_PLACES.extension));
     assert.ok(guide.includes(`${MAC_PLACES.command} status`));

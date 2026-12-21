@@ -40,6 +40,16 @@ jobs:
         run: pnpm -s check
       - name: Tests
         run: pnpm -s test
+      # The hub's Worker, built and run here by the tool that deploys it (the `hub` job, below), then tested as the live one
+      # is: no key, and nothing is deployed. A first deploy with a new kind of room cannot be taken back.
+      - name: The hub runs
+        run: |
+          npm ci --prefix scripts/hub --ignore-scripts --no-audit --no-fund
+          (cd broker && exec node ../scripts/hub/node_modules/wrangler/bin/wrangler.js dev --port 8787) > "$RUNNER_TEMP/hub.log" 2>&1 &
+          for _ in $(seq 60); do curl -fsS -o /dev/null http://localhost:8787/v1/hub 2> /dev/null && break; sleep 1; done
+          node scripts/broker-smoke.ts localhost:8787 || { cat "$RUNNER_TEMP/hub.log"; exit 1; }
+        env:
+          WRANGLER_SEND_METRICS: "false"
       # a pull request that ships code (src, extension, skills) needs a version newer than its base's (CHANGELOG.md)
       - name: Version
         if: github.event_name == 'pull_request'
@@ -152,3 +162,53 @@ jobs:
           package-manager-cache: false
       - name: Publish the installer to npm
         run: node --disable-warning=ExperimentalWarning src/version/main.ts npm-release
+
+  # The hub of whoever holds this repository, kept at main's version (scripts/hub-deploy.ts says what it does, and when it
+  # changes nothing). The `hub` environment, which only main may use, names it (HUB_HOST) and holds its key; a copy of
+  # this repository that sets neither deploys nothing. It needs no release, so a copy that signs none has it too, and a
+  # run started by hand on main deploys a setting that changed. One at a time, never cut halfway.
+  hub:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: hub
+    concurrency:
+      group: hub
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Main as it is now
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          path: main-now
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # a run that ends late never puts an older hub back: a newer hub on main deploys in its own run
+      - name: Whether main has a newer hub than this run
+        id: newest
+        run: |
+          hub() { git -C "$1" rev-parse HEAD:broker/src HEAD:broker/wrangler.toml HEAD:scripts/hub HEAD:scripts/hub-deploy.ts HEAD:scripts/broker-smoke.ts; }
+          if [ "$(hub .)" = "$(hub main-now)" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::main has a newer hub: its own run deploys it"; fi
+      # wrangler alone, from its lockfile, with no install script and no key in reach
+      - name: The tool that deploys it
+        if: steps.newest.outputs.yes == 'true'
+        run: npm ci --prefix scripts/hub --ignore-scripts --no-audit --no-fund
+      - name: Deploy the hub, then test it
+        if: steps.newest.outputs.yes == 'true'
+        run: node --disable-warning=ExperimentalWarning scripts/hub-deploy.ts
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          HUB_HOST: ${{ vars.HUB_HOST }}
+          ACCESS_TEAM: ${{ vars.ACCESS_TEAM }}
+          ACCESS_AUD: ${{ vars.ACCESS_AUD }}

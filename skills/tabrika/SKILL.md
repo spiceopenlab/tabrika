@@ -37,12 +37,13 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.22.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.22.1 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.22.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.22.1 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
-  as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
+  as administrator, and never turn off an antivirus or unblock files. When the install ends with a line on
+  Smart App Control, tell the person what it says. Agents see this skill from their next session.
 
 On Windows in PowerShell, `tabrika` is a `.cmd` command: put a second pair of quotes around an argument that holds `&`,
 `|`, `<` or `>`, such as a link with a query (`tabrika open '"https://example.com/?a=1&b=2"'`). Git Bash needs none.
@@ -247,6 +248,9 @@ try another way round: say what you needed.
 | `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                                                                                                            |
 | `tabrika: command not found`                              | On a Mac run `~/.local/bin/tabrika` instead, and tell the person the PATH line the README's install step 4 gives; on Windows, open a new terminal (the install added `%LOCALAPPDATA%\Tabrika\bin` to the PATH) |
 | `agent-browser is not installed` (or `is older than`)     | On a Mac ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again; on Windows, to install or update it, then try again                                             |
+| `Windows' Smart App Control blocks agent-browser`         | You cannot browse from this PC: tell the person, and that this browser works for an agent on another computer, by a remote link ("A paired agent", above). Never ask them to turn Smart App Control off        |
+| `agent-browser is installed` and `did not start`          | Tell the person what the line says; it is installed, so do not install it again without their yes                                                                                                              |
+| `the update to v… did not finish`                         | Run `tabrika update`, then your command again. `is being finished now`: wait a minute and try again                                                                                                            |
 | `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                                                                                                                   |
 | `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                                                                                                                      |
 | `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                                                                                                            |

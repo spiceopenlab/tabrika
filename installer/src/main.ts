@@ -15,11 +15,13 @@ import {
   type Git,
   installedAt,
   MAC_GIT,
-  missingTools,
+  ownPnpmEnv,
+  pnpmBeside,
   REPOSITORY,
   type Run,
   systemProblem,
 } from './release.ts';
+import { type Start, smartAppControlOn, startOf, toolsProblem } from './starts.ts';
 import {
   findTool,
   gitEnv,
@@ -28,7 +30,6 @@ import {
   markInstall,
   moveHeld,
   type Tool,
-  windowsAdvice,
   windowsGit,
   windowsHome,
 } from './windows.ts';
@@ -43,7 +44,9 @@ const APP =
     : installedAt(homedir(), HOME) || join(HOME, 'app'));
 const PACKAGE = new URL('../', import.meta.url);
 const SIGNERS = fileURLToPath(new URL('release-signers.txt', PACKAGE));
-const OWN_VERSION = (JSON.parse(readFileSync(new URL('package.json', PACKAGE), 'utf8')) as { version: string }).version;
+const { version: OWN_VERSION, dependencies: OWN_PACKAGES } = JSON.parse(
+  readFileSync(new URL('package.json', PACKAGE), 'utf8'),
+) as { version: string; dependencies: { pnpm: string } };
 const CLI = join(APP, 'src/cli/main.ts');
 
 function fail(code: number, message: string): never {
@@ -60,17 +63,19 @@ function tool(name: string): Tool | undefined {
   return found;
 }
 
-/** What a tool prints for --version, run from the home folder (npx puts this folder's own tools first on PATH). */
-const printed = (found: Tool | undefined, env?: NodeJS.ProcessEnv): string | undefined => {
-  if (found === undefined) return undefined;
-  const result = spawnSync(found.file, [...found.prefix, '--version'], {
-    cwd: homedir(),
-    encoding: 'utf8',
-    env,
-    windowsHide: true,
-  });
-  return result.error || result.status !== 0 ? undefined : result.stdout;
-};
+/** How a tool answers --version, run from the home folder (npx puts this folder's own tools first on PATH). */
+const started = (found: Tool | undefined, env?: NodeJS.ProcessEnv): Start =>
+  found === undefined
+    ? { is: 'absent' }
+    : startOf(
+        spawnSync(found.file, [...found.prefix, '--version'], {
+          cwd: homedir(),
+          encoding: 'utf8',
+          env,
+          windowsHide: true,
+        }),
+        () => WINDOWS && smartAppControlOn(process.env),
+      );
 
 const run: Run = (command, args, cwd, env) =>
   spawnSync(command, args, { cwd, stdio: 'inherit', env, windowsHide: true }).status === 0;
@@ -99,20 +104,27 @@ const unsupported = systemProblem(process.platform, release());
 if (unsupported !== undefined) fail(3, unsupported);
 if (Number(process.versions.node.split('.')[0]) < 24)
   fail(3, `Tabrika needs Node 24 or later; this is ${process.version}.`);
-const [git, pnpm, agentBrowser] = [tool('git'), tool('pnpm'), tool('agent-browser')];
-const missing = missingTools({
-  git: printed(git, WINDOWS ? gitEnv(process.env) : undefined),
-  pnpm: printed(pnpm),
-  agentBrowser: printed(agentBrowser),
-});
-if (missing.length > 0)
-  fail(
-    3,
-    WINDOWS ? windowsAdvice(missing) : `install these first, then run this again:\n  brew install ${missing.join(' ')}`,
-  );
+// This package's own pnpm, run by this Node: the person installs none, and Windows has no program of it to block. One
+// that npm left out or half put there gives way to the person's.
+const ownPnpm = pnpmBeside(fileURLToPath(PACKAGE), OWN_PACKAGES.pnpm);
+const own: Tool | undefined = ownPnpm === undefined ? undefined : { file: process.execPath, prefix: [ownPnpm] };
+const ownRuns = own !== undefined && started(own, ownPnpmEnv(process.env)).is === 'running';
+const pnpm = ownRuns ? own : tool('pnpm');
+const pnpmEnv = ownRuns ? ownPnpmEnv(process.env) : undefined;
+const [git, agentBrowser] = [tool('git'), tool('agent-browser')];
+const problem = toolsProblem(
+  WINDOWS,
+  [
+    { name: 'git', tool: git, start: started(git, WINDOWS ? gitEnv(process.env) : undefined) },
+    { name: 'pnpm', tool: pnpm, start: started(pnpm, pnpmEnv) },
+    { name: 'agent-browser', tool: agentBrowser, start: started(agentBrowser) },
+  ],
+  OWN_PACKAGES.pnpm,
+);
+if (problem !== undefined) fail(3, problem);
 
-/** How git checks the release: on Windows by its absolute path, with Git for Windows' own ssh-keygen and an empty
- * hooks folder of Tabrika's own (windows.ts). */
+/** How git checks the release: on Windows by its absolute path, with a signed ssh-keygen and an empty hooks
+ * folder of Tabrika's own (windows.ts). */
 function gitHere(found: Tool | undefined): Git {
   if (!WINDOWS || HOME === undefined || found === undefined) return MAC_GIT;
   if (found.prefix.length > 0) fail(3, `git on PATH is a script (${found.prefix[0]}), not Git for Windows`);
@@ -132,7 +144,7 @@ if (existsSync(APP)) {
 } else {
   mkdirSync(dirname(APP), { recursive: true, mode: 0o700 });
   console.log(`Getting Tabrika from ${REPOSITORY}...`);
-  const { tag, problem } = fetchRelease(
+  const fetched = fetchRelease(
     {
       app: APP,
       repository: REPOSITORY,
@@ -143,15 +155,15 @@ if (existsSync(APP)) {
     },
     run,
   );
-  if (problem !== undefined)
-    fail(5, `the copy is not a signed release (${problem}): nothing of it ran, and it is removed.`);
+  if (fetched.problem !== undefined)
+    fail(5, `the copy is not a signed release (${fetched.problem}): nothing of it ran, and it is removed.`);
   if (WINDOWS) markInstall(APP);
-  console.log(`✓ ${tag} is signed by a Tabrika release key, and is in ${APP}.`);
+  console.log(`✓ ${fetched.tag} is signed by a Tabrika release key, and is in ${APP}.`);
 }
 const install = pnpm ?? { file: 'pnpm', prefix: [] };
 if (
   !existsSync(join(APP, 'node_modules')) &&
-  !run(install.file, [...install.prefix, 'install', '--frozen-lockfile'], APP)
+  !run(install.file, [...install.prefix, 'install', '--frozen-lockfile'], APP, pnpmEnv)
 ) {
   fail(5, `pnpm install failed in ${APP}; its output is above. Run this again once it is fixed.`);
 }

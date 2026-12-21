@@ -43,11 +43,11 @@ agent-browser ──WebSocket, 127.0.0.1, token──▶ relay ──local link�
 
 ## Install (macOS)
 
-**1. What the Mac needs.** macOS, Chrome, Brave or Edge 125 or later, git, Node 24 or later, pnpm, and
+**1. What the Mac needs.** macOS, Chrome, Brave or Edge 125 or later, git, Node 24 or later, and
 [agent-browser](https://github.com/vercel-labs/agent-browser) 0.45 or later. With [Homebrew](https://brew.sh):
 
 ```sh
-brew install git node pnpm agent-browser
+brew install git node agent-browser
 ```
 
 **2. Install, one line.** It downloads Tabrika into `~/.tabrika/app`, checks that it is a signed release before
@@ -58,7 +58,7 @@ copy):
 npx tabrika install chrome
 ```
 
-Or the same with git, by hand:
+Or the same with git, by hand (this way needs [pnpm](https://pnpm.io) too, for this one command):
 
 ```sh
 git clone https://github.com/spiceopenlab/tabrika.git ~/.tabrika/app && cd ~/.tabrika/app && pnpm install && node src/cli/main.ts install chrome
@@ -73,18 +73,19 @@ then on Tabrika's card click **Details** and turn on **Allow access to file URLs
 (a new Mac's is not), the install says so and gives the line to add:
 `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`, then open a new terminal.
 
-**5. Check.** `tabrika status` lists the connected browsers. `cd ~/.tabrika/app && pnpm smoke chrome` drives a small
-page in a background tab (open, read, click, type, phone format, screenshot) and checks that your screen never changed.
+**5. Check.** `tabrika status` lists the connected browsers. `cd ~/.tabrika/app && node scripts/smoke.ts chrome` drives
+a small page in a background tab (open, read, click, type, phone format, screenshot) and checks that your screen never
+changed.
 Agents see the `tabrika` skill from their next session (a session already running loads skills only when it starts).
 
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.22.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.22.1 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
-> the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
+> the install says so, then run `tabrika status` and `node scripts/smoke.ts chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.22.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.22.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -102,22 +103,24 @@ company manages, so this click is the one step left to you, once per browser. Ru
 
 **If the install stops.**
 
-| It says                                             | Do                                                                                          |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `install these first` and a `brew install` line     | Run that line, then the install line again                                                  |
-| `agent-browser is not installed` or `is older than` | `brew install agent-browser` (or `brew upgrade agent-browser`), then the install line again |
-| `the copy is not a signed release`                  | Nothing of it ran and it is removed; try again later, and tell us if it says so again       |
-| `Google Chrome is not installed on this Mac`        | Install the browser, or name one you have: `tabrika install brave`                          |
-| `tabrika: command not found` after the install      | `~/.local/bin` is not on the PATH: add the line of step 4 and open a new terminal           |
-| It waits, and the extension never connects          | Check the three clicks of step 3, Allow access to file URLs included; it waits 10 minutes   |
-| `no browser is connected` later                     | Open the browser; Tabrika connects when it starts                                           |
+| It says                                             | Do                                                                                                                               |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `install these first` and a `brew install` line     | Run that line, then the install line again                                                                                       |
+| `agent-browser is not installed` or `is older than` | `brew install agent-browser` (or `brew upgrade agent-browser`), then the install line again                                      |
+| `agent-browser is installed` and `did not start`    | Run `agent-browser --version` and read what it says; `brew reinstall agent-browser` puts a new copy, then the install line again |
+| `the copy is not a signed release`                  | Nothing of it ran and it is removed; try again later, and tell us if it says so again                                            |
+| `Google Chrome is not installed on this Mac`        | Install the browser, or name one you have: `tabrika install brave`                                                               |
+| `tabrika: command not found` after the install      | `~/.local/bin` is not on the PATH: add the line of step 4 and open a new terminal                                                |
+| It waits, and the extension never connects          | Check the three clicks of step 3, Allow access to file URLs included; it waits 10 minutes                                        |
+| `the update to v… did not finish`                   | Run `tabrika update`: it finishes it. If it stops again, do what its last lines say                                              |
+| `no browser is connected` later                     | Open the browser; Tabrika connects when it starts                                                                                |
 
 **Remove.** `tabrika uninstall` lists what Tabrika put on the Mac (the relay job, the native host's entries, the
 command, the skill's links, the files it writes in `~/.tabrika`, its logs); `tabrika uninstall --yes` removes them, and
-the MCP server `tabrika mcp add` gave Claude Code or Codex. It waits while agents work (`--now` cuts them off), keeps
-the relay job when the relay will not stop, and leaves anything else: a link or a file of another program, the code
-folder, and the extension in each browser, as a browser lets only you remove an extension (Remove, on Tabrika's card).
-It says what is left.
+the MCP server `tabrika mcp add` gave Claude Code or Codex. It waits while agents work (`--now` cuts them off) or an
+update runs, keeps the relay job when the relay will not stop, and leaves anything else: a link or a file of another
+program, the code folder, and the extension in each browser, as a browser lets only you remove an extension (Remove, on
+Tabrika's card). It says what is left.
 
 **Updates are automatic, and signed.** When an agent uses `tabrika`, at most every 6 hours, a folder that is a clean
 checkout of `main` fetches the release tags and moves to the highest one above its own version that it can trust: its
@@ -127,7 +130,8 @@ Then it sets itself up again (install, build, relay restart), and the extension 
 reloads itself from the folder. The tag must be that version's own (a signed tag copied under another name is
 refused) and carry an SSH signature (no other kind is accepted). Each release's tag is signed by the release job, with
 a key only `main` may use; a merge reaches no installed copy until its release is signed. A folder on another branch or with changes of its own (a developer's
-checkout) is left alone. `tabrika update` updates now; the log is `~/Library/Logs/tabrika-update.log` (in `logs`, in Tabrika's folder, on Windows), with the reason
+checkout) is left alone. An update that did not finish (no network, the computer turned off) is taken up again by the next
+check, its packages and its setup, before it looks for a newer release; `tabrika status` says so meanwhile. `tabrika update` updates now; the log is `~/Library/Logs/tabrika-update.log` (in `logs`, in Tabrika's folder, on Windows), with the reason
 for any release left aside; `touch ~/.tabrika/no-auto-update` turns it off. An update to 0.20.0 moves the meeting point
 you saved into a new file (`hubs.json`): a folder you take back to 0.19.0 yourself finds none, so save it there again.
 
@@ -149,8 +153,13 @@ page. After that click it updates itself.
 
 **1. What the PC needs.** Windows 10 (1809 or later) or Windows 11, x64; Chrome, Brave or Edge 125 or later;
 [Node](https://nodejs.org) 24 or later and [Git for Windows](https://git-scm.com/download/win), each from its own
-installer. The install checks the other tools it needs (pnpm, and
-[agent-browser](https://github.com/vercel-labs/agent-browser) 0.45 or later) and names any that is missing.
+installer; and [agent-browser](https://github.com/vercel-labs/agent-browser) 0.45 or later, which the install asks for
+when it is missing (`npm install --global agent-browser`).
+
+**With Smart App Control on**, as on many new Windows 11 PCs, Windows starts only programs that are signed or that
+Microsoft knows. Tabrika installs and runs, and your browser is ready for agents on another computer, by a remote link.
+Agents on this PC cannot browse yet: they run agent-browser, which its makers do not sign yet, so Windows may block it.
+The install says so at its end. Leave Smart App Control on.
 
 **2. Install, one line.** In PowerShell or Git Bash. It downloads Tabrika into `%LOCALAPPDATA%\Tabrika\app`, checks that
 it is a signed release before running any of it, sets it up, opens the browser and puts the extension's folder on the
@@ -174,14 +183,14 @@ whole PC's) and says so; open a new terminal. `tabrika` works the same from Powe
 In PowerShell, `tabrika` is a `.cmd` command, so an argument holding `&`, `|`, `<` or `>` (a link with a query, say)
 needs a second pair of quotes: `tabrika open '"https://example.com/?a=1&b=2"'`. Git Bash needs nothing more.
 
-**5. Check.** `tabrika status` lists the connected browsers. `pnpm smoke chrome` in `%LOCALAPPDATA%\Tabrika\app` drives
-a small page in a background tab. On Windows it skips its read of the front window and says so, so watch your screen
+**5. Check.** `tabrika status` lists the connected browsers. `node scripts/smoke.ts chrome` in
+`%LOCALAPPDATA%\Tabrika\app` drives a small page in a background tab. On Windows it skips its read of the front window and says so, so watch your screen
 while it runs.
 
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.22.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.22.1 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -199,8 +208,8 @@ relay and the host check it each time they start.
 scheduled task); at sign-in a console may show for a moment. `tabrika status` starts it when it is not running.
 Setup and the relay refuse to run in an administrator window: use a normal one.
 
-**Updates** are automatic and signed, as on the Mac (see Updates, above), with Git for Windows' own `ssh-keygen`
-checking each release's signature.
+**Updates** are automatic and signed, as on the Mac (see Updates, above), with Windows' own `ssh-keygen`
+checking each release's signature (Git for Windows' own on a PC where Windows has none, or one older than 8.2).
 
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it runs the
 install line and tells you the clicks of step 3:
@@ -213,19 +222,25 @@ cannot load, and the install names the policy that blocks it.
 
 **If the install stops.**
 
-| It says                                               | Do                                                                                    |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `run this in a normal window, not as administrator`   | Close that window and run the install line in a normal PowerShell or Git Bash         |
-| `the copy is not a signed release`                    | Nothing of it ran and it is removed; try again later, and tell us if it says so again |
-| `ssh-keygen 7.7 is too old to check a signed release` | Update Git for Windows from its own installer, then run the install line again        |
-| The access list is named in the message               | Run `tabrika install <browser>` again: it sets the list again                         |
-| `tabrika: command not found` after the install        | Open a new terminal: the PATH entry of step 4 reaches only programs started after it  |
-| It waits, and the extension never connects            | Check the clicks of step 3, Allow access to file URLs included; it waits 10 minutes   |
-| `no browser is connected` later                       | Open the browser; Tabrika connects when it starts                                     |
+| It says                                               | Do                                                                                                                                                                                  |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run this in a normal window, not as administrator`   | Close that window and run the install line in a normal PowerShell or Git Bash                                                                                                       |
+| `the copy is not a signed release`                    | Nothing of it ran and it is removed; try again later, and tell us if it says so again                                                                                               |
+| `Windows' Smart App Control blocks agent-browser`     | Nothing on this PC: use this browser from an agent on another computer, by a remote link. Agents here can browse once agent-browser's makers sign it                                |
+| `install these first`                                 | Install what it names, then run the install line again                                                                                                                              |
+| `agent-browser is installed` and `did not start`      | Run `agent-browser --version` and read what it says; `npm install --global agent-browser@latest` puts a new copy, then the install line again                                       |
+| `Git for Windows' own ssh-keygen` … `does not start`  | Do what the line says: add **OpenSSH Client** in Windows' **Settings**, **Optional features**, or install Windows' updates when its own is too old; then run the install line again |
+| `ssh-keygen 7.7 is too old to check a signed release` | Update Git for Windows from its own installer, then run the install line again                                                                                                      |
+| The access list is named in the message               | Run `tabrika install <browser>` again: it sets the list again                                                                                                                       |
+| `tabrika: command not found` after the install        | Open a new terminal: the PATH entry of step 4 reaches only programs started after it                                                                                                |
+| It waits, and the extension never connects            | Check the clicks of step 3, Allow access to file URLs included; it waits 10 minutes                                                                                                 |
+| `the update to v… did not finish`                     | Run `tabrika update`: it finishes it. If it stops again, do what its last lines say                                                                                                 |
+| `no browser is connected` later                       | Open the browser; Tabrika connects when it starts                                                                                                                                   |
 
 **Remove.** `tabrika uninstall` lists what Tabrika put on the PC (the relay, the native host's registry entries, the
-`Run` entry, the PATH entry, the skill's links, the folders it made); `tabrika uninstall --yes` removes them. The
-extension in each browser stays until you remove it on the browser's extensions page (Remove, on Tabrika's card).
+`Run` entry, the PATH entry, the skill's links, the folders it made); `tabrika uninstall --yes` removes them, once no
+update runs. The extension in each browser stays until you remove it on the browser's extensions page (Remove, on
+Tabrika's card).
 
 ## Use
 
@@ -821,7 +836,8 @@ the changelog section from the `feat:`, `fix:` and `perf:` commits since the las
 refuses a pull request that ships code with its base's version, and gives each new version on main its signed tag
 (`v0.4.0`) and its GitHub release. `tabrika version` prints the folder's version, the relay's and each browser's extension's; when one
 differs, `tabrika status` says how it comes level: the relay restarts itself and the extension reloads itself once no agent
-works, and it asks you for something only where one cannot (a relay from before 0.2.0 needs `pnpm run setup`).
+works, and it asks you for something only where one cannot (a relay from before 0.2.0 needs `tabrika install
+chrome` again).
 
 The relay logs to `~/Library/Logs/tabrika-relay.log` on macOS, and to `logs` in Tabrika's folder on Windows.
 On macOS, `kill -USR1 <relay pid>` turns on logging of each command.

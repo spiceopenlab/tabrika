@@ -44,8 +44,8 @@ export interface WindowsLookup {
 }
 
 /** git on Windows: its saved path, else found on PATH's absolute folders, then set up as the installer sets it up
- * (absolute ssh-keygen and `false.exe` from Git for Windows' `usr\bin`, line ends kept, no file monitor, the empty
- * hooks folder, a cleaned environment); or why it cannot check a signed release. */
+ * (Windows' own ssh-keygen by its full path, else Git for Windows', whose `false.exe` refuses other signatures; line
+ * ends kept, no file monitor, the empty hooks folder, a cleaned environment); or why it cannot check a release. */
 export function windowsGitSetup({
   path,
   node,
@@ -88,6 +88,8 @@ export function gitSetup(): Git | string {
   return found;
 }
 
+/** How long one local git command may take. */
+const GIT_MS = 5 * 60_000;
 /** Runs git in a folder: whether it worked, and its output (stderr when it failed). */
 export function git(dir: string, ...args: string[]): { ok: boolean; out: string } {
   const tools = gitSetup();
@@ -95,6 +97,8 @@ export function git(dir: string, ...args: string[]): { ok: boolean; out: string 
   const result = spawnSync(tools.file, [...tools.always, ...args], {
     cwd: dir,
     encoding: 'utf8',
+    // a git a scan or a prompt holds for long is a git that failed: an update never hangs on one
+    timeout: GIT_MS,
     env: tools.scrub ? gitEnv(process.env) : undefined,
     windowsHide: true,
   });

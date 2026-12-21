@@ -21,7 +21,10 @@ describe("code that is not the folder's", () => {
 
   it("is the person's to bring level where it cannot be: a relay before 0.2.0, an extension that said so", () => {
     const [relay, extension, ...more] = outOfStep({ relay: '', browsers: [browser('0.1.0', true)] }, '0.22.0');
-    assert.match(relay ?? '', /a version before 0\.2\.0 .*run `pnpm run setup` in the tabrika folder to restart it\.$/);
+    assert.match(
+      relay ?? '',
+      /a version before 0\.2\.0 .*run `tabrika install chrome` \(or brave, edge\) to restart it\.$/,
+    );
     assert.match(extension ?? '', /brave:\/\/extensions and click Reload/);
     assert.deepEqual(more, []);
   });

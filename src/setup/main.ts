@@ -27,6 +27,7 @@ import { pathAdvice, windowsPathAdvice } from '../cli/prerequisites.ts';
 import { makePrivateFolders, markRelayStarted, NO_SID, toolPath } from '../cli/windows.ts';
 import { currentSid, elevationRefusal } from '../platform/acl.ts';
 import { pathOf, readTools, resolveCommand, spawnOptions, writeTools } from '../platform/command.ts';
+import { toolsKept } from '../platform/pnpm.ts';
 import { requireSupported, windowsFolders } from '../platform/system.ts';
 import { configIfValid, configOrExit, homeOf } from '../relay/config.ts';
 import { relayAnswers, startRelay, stopRelay } from '../relay/start.ts';
@@ -188,9 +189,12 @@ async function setUpWindows(): Promise<number> {
     }
   }
 
-  // git, pnpm and agent-browser by their full paths, found again now: the update and the CLI run them from tools.json.
+  // git and agent-browser by their full paths, found again now: the update and the CLI run them from tools.json. pnpm
+  // too, only for a folder without Tabrika's own.
   const tools = readTools(config.home);
-  for (const name of ['git', 'pnpm', 'agent-browser']) {
+  const kept = toolsKept(ROOT);
+  if (!kept.includes('pnpm')) delete tools.pnpm;
+  for (const name of kept) {
     const found = resolveCommand(name, { system: 'win32', path: toolPath(env) });
     if (typeof found === 'string') {
       delete tools[name];

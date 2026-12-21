@@ -55,13 +55,12 @@ export function installGuide({
   const tools = windows
     ? `   node --version            24 or later: from https://nodejs.org, its own installer
    git --version             Git for Windows: from https://git-scm.com/download/win, its own installer
-   pnpm --version            if missing: npm install --global pnpm
-   agent-browser --version   0.45 or later; if missing: npm install --global agent-browser`
+   agent-browser --version   0.45 or later; if missing: npm install --global agent-browser
+                             "spawn UNKNOWN": it is there, and Windows blocks it. Go on: the install says what works`
     : `   node --version            24 or later
    git --version
-   pnpm --version
    agent-browser --version   0.45 or later
-   Any missing: brew install git node pnpm agent-browser   (brew upgrade agent-browser when too old)`;
+   Any missing: brew install git node agent-browser   (brew upgrade agent-browser when too old)`;
   const page = windows
     ? `Type chrome://extensions in the address bar of the browser it opened (edge://extensions,
       brave://extensions): Windows does not let a program open that page`
@@ -82,6 +81,11 @@ export function installGuide({
       : `
    The download must be signed by one of the release keys this package carries (SHA256 fingerprints):
 ${signers.map((fingerprint) => `     ${fingerprint}`).join('\n')}`;
+  const blocked = windows
+    ? `
+   When the install ended with "Windows' Smart App Control blocks agent-browser", agents on this PC cannot browse yet:
+   say so, and that the browser works for an agent on another computer, by a remote link. Leave Smart App Control on.`
+    : '';
   return `Tabrika lets AI agents use this person's own browser (Chrome, Brave or Edge), with their sign-ins, in
 background tabs that never take their screen. ${
     installed === undefined
@@ -114,7 +118,7 @@ ${tools}
    ${oldPath}
 
 5. Tell the person that agents get the tabrika skill from their next session: a session already running does not see
-   it. Then use the browser with tabrika open <url>, tabrika snapshot -i, tabrika click @e1, tabrika done.
+   it. Then use the browser with tabrika open <url>, tabrika snapshot -i, tabrika click @e1, tabrika done.${blocked}
 
 If a step stops, the command prints one line that says why and what to do: do it, then run step 2 again.
 Exit 3: a tool or the browser is missing${windows ? ', or this is an administrator window' : ''}. Exit 5: the download was not a signed

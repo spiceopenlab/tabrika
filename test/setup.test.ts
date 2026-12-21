@@ -107,6 +107,12 @@ describe('tabrika uninstall', () => {
     writeFileSync(join(state, 'token'), 'secret');
     writeFileSync(join(state, 'memory.json'), '{}');
     mkdirSync(join(state, 'agents'));
+    mkdirSync(join(state, 'update-pnpm-a1B2c3/bin'), { recursive: true }); // an update did not finish: its pnpm
+    writeFileSync(join(state, 'update-unfinished'), '{}'); // and its mark
+    writeFileSync(join(state, 'update.lock.taking'), ''); // an update died as it took a lock over
+    writeFileSync(join(state, 'update.lock.4321'), ''); // and one of 0.22.0, as it did
+    writeFileSync(join(state, 'update.lock.notes'), "the person's own file");
+    writeFileSync(join(state, 'update-pnpm-notes.txt'), "the person's own file");
     writeFileSync(join(state, 'notes.txt'), "the person's own file");
     mkdirSync(join(library, 'LaunchAgents'), { recursive: true });
     writeFileSync(join(library, 'LaunchAgents/dev.tabrika.relay.plist'), '<plist/>');
@@ -139,6 +145,10 @@ describe('tabrika uninstall', () => {
         '.tabrika/agents',
         '.tabrika/memory.json',
         '.tabrika/token',
+        '.tabrika/update-pnpm-a1B2c3',
+        '.tabrika/update-unfinished',
+        '.tabrika/update.lock.4321',
+        '.tabrika/update.lock.taking',
         'Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.tabrika.json',
         'Library/LaunchAgents/dev.tabrika.relay.plist',
         'Library/Logs/tabrika-relay.log',
@@ -836,7 +846,19 @@ describe('tabrika uninstall on Windows', () => {
     mkdirSync(join(root, 'skills/tabrika'), { recursive: true });
     mkdirSync(folders.bin, { recursive: true });
     mkdirSync(folders.logs, { recursive: true });
-    for (const name of ['token', 'host.bat', 'dev.tabrika.json', 'tools.json', 'link-port', 'port', 'relay-starting']) {
+    mkdirSync(join(state, 'update-pnpm-a1B2c3'));
+    for (const name of [
+      'update-unfinished',
+      'update.lock.taking',
+      'update.lock.4321',
+      'token',
+      'host.bat',
+      'dev.tabrika.json',
+      'tools.json',
+      'link-port',
+      'port',
+      'relay-starting',
+    ]) {
       writeFileSync(join(state, name), 'x');
     }
     writeFileSync(join(folders.bin, 'tabrika.cmd'), '@echo off\r\n');
@@ -888,6 +910,10 @@ describe('tabrika uninstall on Windows', () => {
           'Tabrika/relay-starting',
           'Tabrika/token',
           'Tabrika/tools.json',
+          'Tabrika/update-pnpm-a1B2c3',
+          'Tabrika/update-unfinished',
+          'Tabrika/update.lock.4321',
+          'Tabrika/update.lock.taking',
         ],
       );
       // the PATH entry as a PC names it, while the files stay this system's

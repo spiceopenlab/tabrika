@@ -72,8 +72,9 @@ export function isDrivePath(path: string): boolean {
 const WINDOWS_FOLDER = /^[A-Za-z]:\\Windows$/i;
 
 /** Windows' own folder, `%SystemRoot%`: the programs Tabrika runs from it (reg, icacls, whoami, PowerShell) are named by
- * their full path, never found on PATH or in the current folder. Taken only when it is a drive's `\Windows`, else
- * `C:\Windows`, so a value set elsewhere in the environment never picks which program runs as the system's own. */
+ * their full path, never found on PATH or in the current folder. Taken only when it is the `\Windows` folder of a
+ * drive, any drive, else `C:\Windows`: a relative path, a share or a folder of any other name is never taken for it. A
+ * `\Windows` that someone made on another drive would be, by a program that sets this one's environment. */
 export function systemRoot(env: Env): string {
   const root = envValue(env, 'SystemRoot');
   return root !== undefined && WINDOWS_FOLDER.test(root) ? root : 'C:\\Windows';

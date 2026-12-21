@@ -5,6 +5,21 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.22.1 (2026-12-21)
+
+- **Tabrika installs on a Windows 11 PC whose Smart App Control is on.** Windows blocks programs there that their makers
+  did not sign, and the install read a blocked program as a missing one. It now goes on, and your browser is ready for
+  agents on another computer, by a remote link.
+- **Agents on such a PC cannot browse yet**: Windows blocks agent-browser, which its makers do not sign yet. The install
+  says so at its end, and so does a `tabrika` command that needs it. An agent-browser that does not start for another
+  reason is no longer called missing: you read what it said.
+- **You no longer need pnpm**, on Windows or on a Mac: Tabrika brings its own, for the install and for each update.
+- **An update that was cut short is taken up again** by the next check, or by `tabrika update`: it used to be read as
+  done, and could leave Tabrika without its packages. `tabrika status` says when one did not finish. A second update
+  waits for the first one's install to end, however long it takes, and `tabrika uninstall --yes` waits too.
+- On Windows, a release's signature is checked with Windows' own `ssh-keygen`, which Microsoft signs. Git for Windows'
+  own checks it only where Windows has none, or one that is too old.
+
 ## 0.22.0 (2026-12-21)
 
 - **Allow an agent from your phone.** Open its link on a phone or another browser you added, press **Allow from this

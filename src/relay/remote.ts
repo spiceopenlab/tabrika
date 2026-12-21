@@ -10,7 +10,7 @@
 import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { Duplex } from 'node:stream';
 import { TLSSocket, type TLSSocketOptions, type TlsOptions, connect as tlsConnect } from 'node:tls';
-import WebSocket from 'ws';
+import type WebSocket from 'ws';
 import { HTTP_ALPN, KEYS_ALPN } from './key-proof.ts';
 
 const TLS_OPTIONS = {
@@ -169,9 +169,12 @@ export class HttpMeetingPoint implements MeetingPoint {
     return this.socket(`/v1/pairings/${id}/c/${connection}`, secret);
   }
 
-  private socket(path: string, secret: string): Promise<FrameSocket> {
+  private async socket(path: string, secret: string): Promise<FrameSocket> {
+    // Loaded here, not with this file: the `tabrika` command must start without any package, to finish an update that
+    // left none (src/update/unfinished.ts).
+    const { default: Client } = await import('ws');
     // The secret goes in a header, never in the address.
-    const ws = new WebSocket(`wss://${this.host}${path}`, {
+    const ws = new Client(`wss://${this.host}${path}`, {
       headers: { authorization: `Seat ${secret}` },
       perMessageDeflate: false,
       handshakeTimeout: 15_000,

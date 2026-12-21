@@ -1,9 +1,10 @@
 // What the npm installer checks before it runs any code of the copy it cloned: the computer's tools, and that the
-// copy's newest commit is a release signed by a key the package carries. No dependency: only Node and git.
+// copy's newest commit is a release signed by a key the package carries. Only Node and git run here; the package's one
+// dependency, pnpm, runs once the copy is checked.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { realpathSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { gitEnv, installedOnWindows } from './windows.ts';
 
 export const REPOSITORY = 'https://github.com/spiceopenlab/tabrika.git';
@@ -94,20 +95,39 @@ export function atLeast(version: string, min: string): boolean {
   return true;
 }
 
-/** The Homebrew packages to install first, from what each tool printed for `--version` (undefined: it did not run). */
-export function missingTools(printed: {
-  git?: string | undefined;
-  pnpm?: string | undefined;
-  agentBrowser?: string | undefined;
-}): string[] {
-  const missing: string[] = [];
-  if (printed.git === undefined) missing.push('git');
-  if (printed.pnpm === undefined) missing.push('pnpm');
-  const version = /(\d+\.\d+\.\d+)/.exec(printed.agentBrowser ?? '')?.[1];
-  if (printed.agentBrowser === undefined || (version !== undefined && !atLeast(version, AGENT_BROWSER_MIN))) {
-    missing.push('agent-browser');
+/** The script that runs the pnpm package at `folder`; undefined when the package is not there whole (an install that
+ * stopped half way leaves some of it), is another package, or, with `version`, is another version. */
+export function pnpmScript(folder: string, version?: string): string | undefined {
+  const isFile = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+  const script = join(folder, 'bin', 'pnpm.cjs');
+  if (!isFile(script) || !isFile(join(folder, 'dist', 'pnpm.cjs'))) return undefined;
+  try {
+    const own = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) as { name?: string; version?: string };
+    return own.name === 'pnpm' && (version === undefined || own.version === version) ? script : undefined;
+  } catch {
+    return undefined;
   }
-  return missing;
+}
+
+/** This package's own pnpm, exactly `version`, a script this Node runs, which npm put in the package's own
+ * `node_modules` or in the one the package is in; undefined when it is in neither (the pnpm beside a package installed
+ * with `--global` is the person's, of any version). Only those two are looked in: Node's own search goes on to every
+ * folder above, up to `C:\node_modules`, which any account of a PC may make. */
+export function pnpmBeside(folder: string, version: string): string | undefined {
+  const beside = dirname(join(folder, 'package.json'));
+  const above = dirname(beside);
+  for (const modules of [join(beside, 'node_modules'), ...(basename(above) === 'node_modules' ? [above] : [])]) {
+    const script = pnpmScript(join(modules, 'pnpm'), version);
+    if (script !== undefined) return script;
+  }
+  return undefined;
+}
+
+/** The environment that pnpm runs in: it stays the pnpm that runs, where it would else fetch and run the version a
+ * newer release's package.json names (a program of its own from pnpm 12 on, which Windows may not start); and the
+ * `node` of a script it runs is this Node, whatever PATH has. */
+export function ownPnpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, npm_config_manage_package_manager_versions: 'false', npm_config_scripts_prepend_node_path: 'true' };
 }
 
 /** The release the copy's newest commit is, checked as an update checks one: a tag `v<x.y.z>` on that commit, under

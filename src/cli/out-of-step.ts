@@ -11,7 +11,7 @@ export function outOfStep({ relay, browsers }: Pick<RelayStatus, 'relay' | 'brow
     lines.push(
       `tabrika: the relay runs ${relay || 'a version before 0.2.0'} and this folder holds ${version}: ` +
         (relay === ''
-          ? 'run `pnpm run setup` in the tabrika folder to restart it.'
+          ? 'run `tabrika install chrome` (or brave, edge) to restart it.'
           : 'it restarts itself once no agent works.'),
     );
   }

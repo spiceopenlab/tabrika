@@ -349,9 +349,13 @@ describe('the room of a computer', () => {
   let said: string[];
   let room: HomeRoom;
   const now = () => time;
-  /** Lets the hub hear what was sent and answer it. */
+  /** Lets the hub hear what was sent and answer it. The hub hashes a seat before it answers, on another thread: so each
+   * turn waits for a hash of its own, which on a slow machine takes longer than any number of empty turns. */
   const settle = async () => {
-    for (let at = 0; at < 10; at++) await new Promise((resolve) => setImmediate(resolve));
+    for (let at = 0; at < 10; at++) {
+      await crypto.subtle.digest('SHA-256', new Uint8Array(1));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   };
   /** The relay looks at its rooms this much later. */
   const later = async (ms: number) => {

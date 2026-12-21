@@ -38,6 +38,7 @@ describe('automatic updates', () => {
     assert.equal(due(now - CHECK_EVERY_MS + 60_000, now), false);
     assert.equal(due(now - CHECK_EVERY_MS, now), true);
     assert.equal(due(now + 3_600_000, now), true);
+    assert.equal(due(now - 60_000, now, 60_000), true, 'a shorter wait, for an update left unfinished');
   });
 
   it('take the highest release above their own that passes, and say why each higher one was left aside', () => {
@@ -131,6 +132,27 @@ describe('git for updates', () => {
       );
   });
 
+  it("checks with Windows' own ssh-keygen when it is there and recent, with the very list the installer uses", () => {
+    const own = 'C:\\Windows\\System32\\OpenSSH';
+    const at = 'C:\\Program Files\\Git\\cmd';
+    const old = 'OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2';
+    const recent = 'OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2';
+    for (const [windows, git, program] of [
+      [recent, old, `${own}\\ssh-keygen.exe`],
+      [old, recent, `${USR_BIN}\\ssh-keygen.exe`],
+    ] as const) {
+      const run: ToolRun = (file, ...rest) => answers(file.startsWith(own) ? windows : git)(file, ...rest);
+      const isFile = (file: string) =>
+        files.has(file) || file === `${own}\\ssh-keygen.exe` || file === `${own}\\ssh.exe`;
+      const setup = windowsGitSetup({ ...lookup(at, git), run, isFile });
+      assert.ok(typeof setup !== 'string', String(setup));
+      assert.ok(setup.signing.includes(`gpg.ssh.program=${program}`), setup.signing.join(' '));
+      for (const kind of ['gpg.program', 'gpg.openpgp.program', 'gpg.x509.program'])
+        assert.ok(setup.signing.includes(`${kind}=${USR_BIN}\\false.exe`), kind);
+      assert.deepEqual(setup, windowsGit({ git: GIT, hooks: HOOKS, env: {} }, run, isFile));
+    }
+  });
+
   it("finds git on Windows by an absolute PATH folder and checks with Git for Windows' own ssh-keygen (AT7)", () => {
     for (const version of ['OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2', 'OpenSSH_9.9p1, OpenSSL 3.2.3 3 Sep 2024']) {
       const setup = gitFor('win32', () => windowsGitSetup(lookup('.;bin;;C:\\Program Files\\Git\\cmd', version)));
@@ -173,7 +195,7 @@ describe('git for updates', () => {
   it('refuses on Windows an old ssh-keygen, a git that is a script, and a git found only in the current folder', () => {
     assert.equal(
       windowsGitSetup(lookup('C:\\Program Files\\Git\\cmd', 'OpenSSH_for_Windows_7.7p1, LibreSSL 2.6.5')),
-      'ssh-keygen 7.7 is too old to check a signed release (8.2 or later)',
+      'ssh-keygen 7.7 is too old to check a signed release (8.2 or later): update Git for Windows from https://git-scm.com/download/win',
     );
     const script = lookup('C:\\npm', 'OpenSSH_9.9p1', {
       'C:\\npm\\git.cmd': '"%dp0%\\node_modules\\git\\bin\\git.js" %*',

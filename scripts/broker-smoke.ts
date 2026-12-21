@@ -9,10 +9,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 const host = process.argv[2] ?? '';
-if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) {
+// a hub that runs on this computer has no certificate (CI starts one before any deploy)
+const isLocal = /^localhost:\d{1,5}$/.test(host);
+if (!isLocal && !/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*[a-z0-9]$/i.test(host)) {
   console.error('usage: pnpm smoke-broker <host>, the meeting point you deployed (e.g. tabrika.example.com)');
   process.exit(2);
 }
+const HTTP = `http${isLocal ? '' : 's'}://${host}`;
+const WS = `ws${isLocal ? '' : 's'}://${host}`;
 const STEP_MS = 10_000;
 
 const secret = () => randomBytes(32).toString('base64url');
@@ -30,13 +34,13 @@ function result(ok: boolean, step: string, why = ''): void {
 async function post(path: string, body: unknown, seat?: string, extra: Record<string, string> = {}) {
   const headers: Record<string, string> = { 'content-type': 'application/json', ...extra };
   if (seat !== undefined) headers.authorization = `Seat ${seat}`;
-  const response = await fetch(`https://${host}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const response = await fetch(`${HTTP}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
   return { status: response.status, body: (await response.json().catch(() => ({}))) as Record<string, unknown> };
 }
 
 /** A WebSocket to the room, with the frames it receives. */
 async function socket(path: string, seat: string) {
-  const ws = new WebSocket(`wss://${host}${path}`, {
+  const ws = new WebSocket(`${WS}${path}`, {
     headers: { authorization: `Seat ${seat}` },
   } as unknown as string[]);
   ws.binaryType = 'arraybuffer';
@@ -66,7 +70,7 @@ const text = (data: string | ArrayBuffer) => (typeof data === 'string' ? data : 
 /** The pages of a pairing link's address: the first, with no script, and the one its button opens (0.22.0). */
 async function linkPages(): Promise<void> {
   const read = async (path: string) => {
-    const answer = await fetch(`https://${host}${path}`);
+    const answer = await fetch(`${HTTP}${path}`);
     const [policy, referrer] = ['content-security-policy', 'referrer-policy'].map((name) => answer.headers.get(name));
     const has = (...rules: string[]) => rules.every((rule) => policy?.split('; ').includes(rule));
     return {
@@ -148,7 +152,7 @@ async function main(): Promise<void> {
 
 /** Whether a WebSocket opened at an address, as a page of `origin` would ask for it with no sign-in. */
 async function opens(path: string, origin: string): Promise<boolean> {
-  const ws = new WebSocket(`wss://${host}${path}`, { headers: { origin } } as unknown as string[]);
+  const ws = new WebSocket(`${WS}${path}`, { headers: { origin } } as unknown as string[]);
   return new Promise((resolve) => {
     ws.addEventListener('open', () => {
       ws.close();
@@ -159,15 +163,15 @@ async function opens(path: string, origin: string): Promise<boolean> {
 }
 
 async function devices(): Promise<void> {
-  const hub = await fetch(`https://${host}/v1/hub`);
+  const hub = await fetch(`${HTTP}/v1/hub`);
   const about = (await hub.json().catch(() => ({}))) as { v?: unknown; devices?: unknown };
   const known = ['ready', 'no-email', 'no-keys'].includes(String(about.devices));
   result(hub.status === 200 && about.v === 1 && known, 'the hub says whether devices can sign in', `${about.devices}`);
-  const add = await fetch(`https://${host}/add`);
+  const add = await fetch(`${HTTP}/add`);
   const policy = add.headers.get('content-security-policy') ?? '';
   result(add.status === 200 && /script-src 'self'/.test(policy), 'the page before the sign-in opens', `${add.status}`);
   // Cloudflare Access sends it to its own sign-in page (a redirect); without Access in front, the Worker refuses it.
-  const device = await fetch(`https://${host}/device`, { redirect: 'manual' });
+  const device = await fetch(`${HTTP}/device`, { redirect: 'manual' });
   result([301, 302, 303, 307, 401, 503].includes(device.status), 'the device page needs a sign-in', `${device.status}`);
 
   const room = randomBytes(16).toString('base64url');

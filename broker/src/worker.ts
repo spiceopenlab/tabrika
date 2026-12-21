@@ -212,7 +212,8 @@ export default {
       return callRoom(roomOf(env.ROOMS, pairing), pairingRest, request);
     }
     if (home !== undefined && homeRest !== undefined) return callRoom(roomOf(env.HOMES, home), homeRest, request);
-    return json({ status: 200, body: { v: 1, devices: await devicesHere(env) } });
+    const build = env.HUB_BUILD ? { build: env.HUB_BUILD } : {};
+    return json({ status: 200, body: { v: 1, devices: await devicesHere(env), ...build } });
   },
 };
 

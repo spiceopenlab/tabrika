@@ -58,9 +58,9 @@ export function mayReset(
   );
 }
 
-/** Whether a check is due, given when the last one started (ms since the epoch). */
-export function due(lastCheck: number | undefined, now: number): boolean {
-  return lastCheck === undefined || now - lastCheck >= CHECK_EVERY_MS || lastCheck > now;
+/** Whether a check is due, given when the last one started (ms since the epoch) and how long to wait after one. */
+export function due(lastCheck: number | undefined, now: number, every: number = CHECK_EVERY_MS): boolean {
+  return lastCheck === undefined || now - lastCheck >= every || lastCheck > now;
 }
 
 type Triple = [number, number, number];

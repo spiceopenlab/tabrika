@@ -53,6 +53,8 @@ export interface RateLimit {
 }
 
 export interface Env extends AccessVars {
+  /** What the hub was made from, as whoever deploys it by itself marks it: `/v1/hub` says it. Not a secret. */
+  HUB_BUILD?: string;
   ROOMS: DurableObjectNamespace;
   /** The home rooms: one for each computer that adds devices (0.21.0). */
   HOMES: DurableObjectNamespace;

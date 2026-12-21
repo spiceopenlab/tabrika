@@ -47,6 +47,16 @@ export function withVersion(json: string, version: string): string {
   return replaced;
 }
 
+/** The version of pnpm a package.json's `packageManager` names, `pnpm@<version>`; undefined when it names none. */
+export function pnpmVersion(json: string): string | undefined {
+  const { packageManager = '' } = JSON.parse(json) as { packageManager?: string };
+  return /^pnpm@(\d+\.\d+\.\d+)(?:\+|$)/.exec(packageManager)?.[1];
+}
+
+/** The pnpm a package.json depends on, as it says it. */
+const pnpmDependency = (json: string): string | undefined =>
+  (JSON.parse(json) as { dependencies?: Record<string, string> }).dependencies?.pnpm;
+
 /** The versions the install lines of a text pin, in order: each `npx --yes tabrika@<version>`. */
 export function pinned(text: string): string[] {
   return [...text.matchAll(PIN)].map((match) => match[2] ?? '');
@@ -116,6 +126,19 @@ export function problems({ packageJson, manifest, installer, changelog, pins, ba
     found.push(
       `installer/package.json says ${declared(installer)} and package.json ${version}: run \`pnpm run bump\`.`,
     );
+  }
+  // Tabrika runs its own pnpm (src/platform/pnpm.ts), and the installer its own: both the one this repository uses.
+  const pnpm = pnpmVersion(packageJson);
+  for (const [file, json] of [
+    ['package.json', packageJson],
+    ['installer/package.json', installer],
+  ] as const) {
+    if (json === undefined) continue;
+    const own = pnpmDependency(json);
+    if (own !== pnpm)
+      found.push(
+        `${file} depends on pnpm ${own ?? '(none)'} and package.json's packageManager is pnpm@${pnpm ?? '(none)'}: give it exactly that version.`,
+      );
   }
   for (const [file, text] of Object.entries(pins ?? {})) {
     const says = pinned(text);
