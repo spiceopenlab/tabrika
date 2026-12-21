@@ -64,8 +64,18 @@ A paired agent (`tabrika pair`, with or without `--remote`) runs the same pass o
 as a local agent does (0.14.0): screenshots, PDFs, network mocks (`network route`), extra headers, downloads into the
 person's downloads folder, and WebMCP. Its limit is the card: the sites it lists, each Read or Write, and a Write site's
 first change, which waits for the person's Allow (a mocked request to a Read site keeps its GET, with no body). A trace
-is refused, as it records the person's other tabs, and so are site permissions and the clipboard. Check each refusal
-names a site the card did not list, never one it did.
+is refused, as it records the person's other tabs. Check each refusal names a site the card did not list, never one it
+did.
+
+Clipboard, site permissions and local addresses (0.18.0), on a pairing made on 0.18.0 or later:
+
+- `press Control+c` and `press Control+v` (`Meta` on a Mac) copy and paste in a tab on a card site: check with a text of
+  your own, and put nothing of the person's clipboard in a report.
+- `set geo <lat> <lng>` grants location on the card's sites: `navigator.permissions.query({name: 'geolocation'})` says
+  `granted` there, unless the computer's own location setting is off for the browser. On a site the person set to Block
+  it is refused, naming their setting. Once the pairing ends the site asks again.
+- A local address on the card (`192.168.1.10`, `[fd00::1]`, `localhost`, `nas`, `nas.local`) opens on each port; its
+  neighbour (`192.168.1.11`), a name under a dotless one (`x.nas`) and Tabrika's own port do not.
 
 Frames and workers (0.17.0):
 
@@ -81,8 +91,10 @@ Frames and workers (0.17.0):
 Cookies and storage (0.16.0), on a pairing made on 0.16.0 or later:
 
 - `cookies` lists the cookies the browser sends to the card's sites alone (a parent domain's such as `.example.com`
-  included, never another site's); a sign-in (`HttpOnly`) cookie comes with an empty value and `valueWithheld`, for an
-  agent with the relay token too. Check no cookie of a site off the card shows, and never print a value.
+  included, never another site's). A sign-in (`HttpOnly`) cookie comes with an empty value and `valueWithheld`, for an
+  agent with the relay token too, but for a Write site's own cookies once the person allowed its first change there, on
+  a pairing made on 0.18.0 or later. Check no cookie of a site off the card shows, and never print a value: check that
+  it is empty or not.
 - `cookies set` on a Write site runs once the person allowed its first change there; before that, on a Read site, or on
   a parent domain or another site, it is refused, and so is a cookie with neither `domain` nor `url`. `cookies clear`
   deletes only the Write sites' own cookies.

@@ -14,9 +14,9 @@
 import type { Site, Target } from '../../extension/src/protocol.ts';
 import type { Client } from './browser.ts';
 import { CdpError, type Params } from './cdp.ts';
-import { covers } from './grant.ts';
 import { log } from './log.ts';
 import type { SessionState } from './session-state.ts';
+import { covers } from './site-names.ts';
 
 /** What the relay asks in a pairing's tab, and in each frame or worker it keeps there: attach each new frame and worker,
  * flat, held at its start until the relay lets it run. */

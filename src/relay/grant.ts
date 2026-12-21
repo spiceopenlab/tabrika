@@ -1,17 +1,21 @@
 // The sites of a pairing (0.11.0): what an agent asks for, what the person keeps on the grant page, and what the relay
-// holds a pairing's agent to. One normaliser, `cleanSite`, for the CLI and the relay alike. The browser's own rules
-// (the extension) are the boundary; these checks give the agent a clear refusal before them, and keep what the relay
-// itself runs and passes on (other sites' cookies and data, other extensions' worlds, the clipboard, other tabs'
+// holds a pairing's agent to. One normaliser, `cleanSite` (site-names.ts), for the CLI and the relay alike. The
+// browser's own rules (the extension) are the boundary; these checks give the agent a clear refusal before them, and
+// keep what the relay itself runs and passes on (other sites' cookies and data, other extensions' worlds, other tabs'
 // traces) out of a scoped pairing. From 0.14.0 a pairing runs what an agent with the relay token runs, on its sites
 // alone; from 0.16.0 cookies and site data too (cookies.ts); from 0.17.0 in the frames and workers of its sites
-// (children.ts).
+// (children.ts); from 0.18.0 with the copy, cut and paste keys and its sites' permissions (permissions.ts).
 import type { PairGrant, Site } from '../../extension/src/protocol.ts';
 import { beforeSiteData, SITE_DATA_METHODS } from './cookies.ts';
 import { hasMethodOverride } from './fetch-guard.ts';
 import { onlySentFiles } from './files.ts';
-import { ALLOWED_METHODS, CLIPBOARD_CLOSED } from './policy.ts';
+import { SITE_POWERS_SINCE } from './made-since.ts';
+import { PERMISSION_METHODS, permissionsClosed } from './permissions.ts';
+import { ALLOWED_METHODS } from './policy.ts';
+import { cleanSite, covers } from './site-names.ts';
 
 export type { PairGrant, Site };
+export { cleanSite, covers };
 
 /** Whether `POST /pair` and `tabrika pair` need sites: the default of the relay's and the CLI's `sitesRequired` option.
  * True from 0.11.0: an ask that names no sites is refused, and a stored pairing without sites ends at load; tests set
@@ -31,101 +35,14 @@ export const LENGTHS: readonly number[] = [15 * 60_000, 60 * 60_000, 8 * 60 * 60
 /** A site list Tabrika refuses: its message is said to the agent alone, as one line. */
 export class GrantError extends Error {}
 
-/** Suffixes under which strangers hold sites: a pairing names the exact site under them, never the suffix. A short
- * list of the common ones, not the public suffix list (third-party data). */
-const SHARED_SUFFIXES = new Set([
-  'amazonaws.com',
-  'appspot.com',
-  'azurewebsites.net',
-  'blogspot.com',
-  'cloudfront.net',
-  'firebaseapp.com',
-  'fly.dev',
-  'github.io',
-  'gitlab.io',
-  'glitch.me',
-  'googleusercontent.com',
-  'herokuapp.com',
-  'myshopify.com',
-  'netlify.app',
-  'ngrok-free.app',
-  'ngrok.io',
-  'now.sh',
-  'onrender.com',
-  'pages.dev',
-  'repl.co',
-  'surge.sh',
-  'vercel.app',
-  'web.app',
-  'workers.dev',
-]);
-/** AWS's own labels under amazonaws.com: a region (`us-east-1`), S3's (`s3`, `s3-website`, `s3-us-west-2`) and those of
- * its other service hosts (`execute-api`, `elb`, `compute-1`, ...). A name there made of these labels alone is AWS's,
- * under which strangers hold buckets, APIs and machines; so is every name one label under amazonaws.com. */
-const AWS_LABEL =
-  /^(?:[a-z]{2}(?:-gov|-iso[a-z]?)?-[a-z]+-\d+|s3(?:-[a-z0-9-]+)?|execute-api|elb|compute(?:-\d+)?|dualstack|lambda-url|vpce)$/;
-/** Names whose DNS answers with any address a name spells (`127.0.0.1.nip.io`), this computer's and private ones
- * included: never a site, nor anything under them. */
-const ANY_ADDRESS = ['nip.io', 'sslip.io', 'xip.io', 'localtest.me', 'lvh.me'];
-/** A two-letter country code under one of these, such as `co.uk` or `or.mu`. */
-const COUNTRY_SUFFIX = /^(co|com|org|net|ac|gov|edu|or|ne|me|ltd|plc)\.[a-z]{2}$/;
-/** A DNS label as Chrome's rules take it: letters, digits and hyphens, an international name in its `xn--` form. */
-const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const PUBLIC_ONLY = 'Tabrika holds agents to public site names';
-
-/** A site, cleaned: lower case, the host of a pasted web address, no trailing dot, an international name in its `xn--`
- * form (the URL parser's, as Chrome's rules take it); or why it cannot be asked, as the line the agent reads. */
-export function cleanSite(value: string): { host: string } | { refused: string } {
-  const text = value.trim();
-  const refused = (why: string) => ({ refused: `tabrika: ${text} cannot be asked: ${why}` });
-  if (text.includes('*')) return refused('a * names no one site; name each site this task needs');
-  const pasted = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
-  if (pasted && !/^https?:\/\//i.test(text))
-    return refused('it is not a web address; give a host such as crm.example.com');
-  let host: string;
-  try {
-    host = new URL(pasted ? text : `http://${text}`).hostname;
-  } catch {
-    return refused('it is not a site name; give a host such as crm.example.com');
-  }
-  host = host.replace(/\.$/, '');
-  if (host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host))
-    return refused(`it is an IP address; ${PUBLIC_ONLY}`);
-  if (host === 'localhost' || host.endsWith('.localhost')) return refused(`it is this computer; ${PUBLIC_ONLY}`);
-  if (host.endsWith('.local') || host.endsWith('.internal'))
-    return refused(`it is a local network name; ${PUBLIC_ONLY}`);
-  const labels = host.split('.');
-  if (labels.length < 2) return refused(`it has no dot; ${PUBLIC_ONLY}`);
-  if (host.length > 253 || !labels.every((label) => LABEL.test(label)) || /^\d+$/.test(labels.at(-1) ?? '')) {
-    return refused('it is not a site name; give a host such as crm.example.com');
-  }
-  if (ANY_ADDRESS.some((name) => covers(name, host))) {
-    return refused(`it can point at this computer or a private network address; ${PUBLIC_ONLY}`);
-  }
-  if (SHARED_SUFFIXES.has(host) || COUNTRY_SUFFIX.test(host) || awsOwn(host)) {
-    return refused(`strangers hold sites under it; ask the exact site, such as app.${host}`);
-  }
-  return { host };
-}
-
-/** Whether `host` is one of AWS's own names under amazonaws.com (`AWS_LABEL`). */
-function awsOwn(host: string): boolean {
-  if (!host.endsWith('.amazonaws.com')) return false;
-  const labels = host.slice(0, -'.amazonaws.com'.length).split('.');
-  return labels.length === 1 || labels.every((label) => AWS_LABEL.test(label));
-}
-
-/** Whether `host` is `site` or one of its subdomains, label by label (`crm.example.com` covers `app.crm.example.com`,
- * never `notcrm.example.com`). */
-export const covers = (site: string, host: string): boolean => host === site || host.endsWith(`.${site}`);
-
 /** Sorted by host, in code point order: the order sites are held, sent and printed in. */
 const byHost = (a: Site, b: Site): number => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0);
 
 /** The list's own rules: no site under another, at most MAX_SITES, at most MAX_SITES_CHARS in all. */
 function checkList(sites: readonly Site[]): void {
   for (const outer of sites) {
-    const under = sites.find((inner) => inner !== outer && covers(outer.host, inner.host));
+    // by the text alone, a name with no dot too (`nas` and `x.nas`): the browser's rules read a name as a suffix
+    const under = sites.find((inner) => inner.host.endsWith(`.${outer.host}`));
     if (under !== undefined) {
       throw new GrantError(
         `tabrika: ${under.host} cannot be asked: it is under ${outer.host}, also asked; ask only the one you need`,
@@ -251,9 +168,9 @@ export function grantText(sites: readonly Site[], until: string, offsetMinutes?:
 
 /** The methods a scoped pairing's agent may send (0.14.0): every method the relay runs for an agent with its token
  * (policy.ts), so that a pairing does on its sites what a local agent does, but a trace (`Tracing.*`): one taken from a
- * tab records the browser's other tabs. The cookie and storage methods hold to cookies.ts's rules (0.16.0); the
- * permission methods are refused by name to every agent. A method Chrome adds later is refused until the relay's own
- * list names it. */
+ * tab records the browser's other tabs. The cookie and storage methods hold to cookies.ts's rules (0.16.0), and the
+ * permission methods, which the extension runs, to permissions.ts's (0.18.0). A method Chrome adds later is refused
+ * until the relay's own list names it. */
 export const SCOPED_METHODS: ReadonlySet<string> = new Set(
   [...ALLOWED_METHODS].filter((method) => !method.startsWith('Tracing.')),
 );
@@ -274,8 +191,10 @@ export const SCOPED_DROPS: ReadonlySet<string> = new Set([
 /** A scoped pairing as its commands are checked: its agent and sites; the address of each request its tabs made, by
  * request id, as the relay heard it; the execution contexts and world names it may name (`Worlds`); why its answer to a
  * paused request is refused in this session (fetch-guard.ts); whether a stream handle is one the relay gave it in
- * this session (`Page.printToPDF`); its upload folder, where the files it sent are (files.ts); and why a cookie or
- * storage command is refused (cookies.ts), absent for a pairing made before 0.16.0, which is refused them all. */
+ * this session (`Page.printToPDF`); its upload folder, where the files it sent are (files.ts); why a cookie or
+ * storage command is refused (cookies.ts), absent for a pairing made before 0.16.0, which is refused them all; whether
+ * it copies and pastes, and why a permission command is refused (permissions.ts), both absent for a pairing made before
+ * 0.18.0, which is refused them. */
 export interface ScopedGrant {
   agent: string;
   sites: readonly Site[];
@@ -286,6 +205,8 @@ export interface ScopedGrant {
   fetch?: (method: string, params: Record<string, unknown>) => string | undefined;
   stream?: (handle: unknown) => boolean;
   siteData?: (method: string, params: Record<string, unknown>) => string | undefined;
+  clipboard?: boolean;
+  permission?: (method: string, params: Record<string, unknown>) => string | undefined;
 }
 
 const listOf = (sites: readonly Site[]): string => sites.map(({ host }) => host).join(', ');
@@ -361,15 +282,21 @@ export function checkCommand(
 ): string | undefined {
   const { agent } = grant;
   const notHere = (what: string) => `tabrika: ${agent} may not use ${what} in a pairing scoped to sites`;
+  const beforePowers = (what: string) =>
+    `tabrika: ${agent} may not use ${what} in a pairing made before Tabrika ${SITE_POWERS_SINCE}`;
   if (method.startsWith('Tracing.'))
     return `${notHere(method)}: a trace taken from a tab records the browser's other tabs`;
-  if (!SCOPED_METHODS.has(method)) return `${notHere(method)}; it is not available in a scoped pairing`;
+  if (!SCOPED_METHODS.has(method) && !PERMISSION_METHODS.has(method))
+    return `${notHere(method)}; it is not available in a scoped pairing`;
   // A tab whose page is outside the sites (a redirect, a link the page followed) takes nothing but a way out.
   if (tabHost !== undefined && tabHost !== '' && !isKept(grant.sites, tabHost) && !OFF_SITE_METHODS.has(method)) {
     return `tabrika: ${agent} may not use ${method} in a tab outside its sites (${tabHost}): its sites are ${listOf(grant.sites)}; navigate the tab to one of them, or close it`;
   }
   if (SITE_DATA_METHODS.has(method)) {
     return grant.siteData === undefined ? beforeSiteData(method) : grant.siteData(method, params);
+  }
+  if (PERMISSION_METHODS.has(method)) {
+    return grant.permission === undefined ? permissionsClosed(method, true) : grant.permission(method, params);
   }
   switch (method) {
     case 'Page.navigate':
@@ -398,11 +325,11 @@ export function checkCommand(
         : `tabrika: ${agent} may not use Network.getResponseBody on ${host ?? 'that request'}: its sites are ${listOf(grant.sites)}`;
     }
     case 'Input.dispatchKeyEvent':
-      if (!CLIPBOARD_CLOSED) break;
+      if (grant.clipboard === true) break;
       if (params.commands !== undefined && !(Array.isArray(params.commands) && params.commands.length === 0))
-        return `${notHere('Input.dispatchKeyEvent with commands')}: a paste reads the person's clipboard`;
+        return `${beforePowers('Input.dispatchKeyEvent with commands')}: a paste reads the person's clipboard`;
       if (clipboardKey(params))
-        return `${notHere('Input.dispatchKeyEvent with a copy, cut or paste key')}: it reaches the person's clipboard; type the text with Input.insertText`;
+        return `${beforePowers('Input.dispatchKeyEvent with a copy, cut or paste key')}: it reaches the person's clipboard; type the text with Input.insertText`;
       break;
     case 'Page.createIsolatedWorld':
       if (params.grantUniversalAccess === true) return `${notHere('Page.createIsolatedWorld with universal access')}`;

@@ -248,6 +248,174 @@ describe("the rules of a pairing's tabs (AT9)", () => {
   });
 });
 
+describe("the local addresses a pairing names, and the relay's own port (AT20)", () => {
+  const PORT = 4321;
+  const read = (...hosts: string[]) => hosts.map((host) => ({ host, write: false }));
+  const LOCAL = ['192.168.1.10', '[fd00::1]', 'localhost', 'nas', 'nas.local', 'printer.lan', 'router.home.arpa'];
+  const rulesOf = (sites: HeldGrant['sites']) => rulesFor(grant({ sites, port: PORT }), { firstId: 1000, tabIds: [7] });
+  /** Whether a rule's own condition takes an address: its regex, and its domains as Chrome reads them (as suffixes, an
+   * IP address as a whole). */
+  const takes = ({ condition }: Rule, url: string): boolean => {
+    const hostname = new URL(url).hostname.replace(/\.$/, '');
+    const on = (domains: string[]) => domains.some((each) => hostname === each || hostname.endsWith(`.${each}`));
+    if (condition.regexFilter !== undefined && !new RegExp(condition.regexFilter).test(url)) return false;
+    if (condition.requestDomains !== undefined && !on(condition.requestDomains)) return false;
+    return condition.excludedRequestDomains === undefined || !on(condition.excludedRequestDomains);
+  };
+  /** Whether a page load of this address is blocked. */
+  const blocked = (rules: readonly Rule[], url: string): boolean =>
+    rules.some(
+      (rule) =>
+        rule.action.type === 'block' &&
+        rule.condition.excludedRequestMethods === undefined &&
+        rule.condition.resourceTypes.includes('main_frame') &&
+        takes(rule, url),
+    );
+
+  it('opens each local address the person kept on the four local rules, and leaves every other one closed', () => {
+    const rules = rulesOf([...read(...LOCAL), CRM]);
+    for (const id of [1007, 1009, 1010, 1011]) {
+      assert.deepEqual(byId(rules, id).condition.excludedRequestDomains, [...LOCAL].sort(), `rule ${id}`);
+    }
+    for (const host of [...LOCAL, 'x.nas.local', 'app.localhost', 'crm.example.com']) {
+      assert.equal(blocked(rules, `http://${host}:8080/`), false, host);
+    }
+    for (const host of ['192.168.1.11', '[fd00::2]', '127.0.0.1', 'nas2', 'x.nas', 'router2.home.arpa', '[::1]']) {
+      assert.equal(blocked(rules, `http://${host}:8080/`), true, host);
+    }
+  });
+
+  it('leaves the local rules of a pairing with no local site as they were, a public address included', () => {
+    for (const sites of [[CRM, MAIL], read('8.8.8.8', 'crm.example.com')]) {
+      const rules = rulesOf(sites);
+      for (const id of [1007, 1009, 1010, 1011]) {
+        assert.deepEqual(Object.keys(byId(rules, id).condition), ['tabIds', 'resourceTypes', 'regexFilter']);
+      }
+      assert.deepEqual(
+        rules.map(({ id }) => id).filter((id) => id > 1011),
+        [1012],
+      );
+    }
+  });
+
+  it("blocks the relay's own port over every other rule, whatever the host, its own sites included", () => {
+    const own = byId(rulesOf([...read(...LOCAL), CRM]), 1012);
+    assert.equal(own.priority, 3);
+    assert.deepEqual(own.action, { type: 'block' });
+    assert.deepEqual([...own.condition.resourceTypes].sort(), [...ALL_TYPES].sort());
+    for (const url of [
+      'http://localhost:4321/',
+      'http://127.0.0.1:4321/pair/x',
+      'https://crm.example.com:4321',
+      'ws://user@nas.local:4321/?q',
+      'http://[fd00::1]:4321/',
+    ]) {
+      assert.equal(takes(own, url), true, url);
+    }
+    for (const url of [
+      'http://localhost:43210/',
+      'http://localhost:3000/',
+      'http://localhost/:4321/',
+      'http://localhost/?to=http://localhost:4321/',
+      'http://[fd00::4321]/',
+    ]) {
+      assert.equal(takes(own, url), false, url);
+    }
+  });
+
+  it('holds a name with no dot exactly: 1013 blocks the names under it', () => {
+    const rules = rulesOf(read('nas', 'localhost', 'nas.local', '192.168.1.10'));
+    const under = byId(rules, 1013);
+    assert.deepEqual(under.condition.requestDomains, ['nas']);
+    assert.equal(under.priority, 2);
+    for (const url of ['http://x.nas/', 'https://a.b.nas.:8080/x']) assert.equal(takes(under, url), true, url);
+    for (const url of ['http://nas/', 'http://nas./x.y', 'http://nas:8080/a.b', 'http://nas/?x.nas']) {
+      assert.equal(takes(under, url), false, url);
+    }
+    assert.ok(!rulesOf(read('localhost', 'nas.local')).some(({ id }) => id === 1013), 'only with such a name');
+    for (const pattern of [under.condition.regexFilter, byId(rules, 1012).condition.regexFilter]) {
+      assert.doesNotMatch(String(pattern), /\(\?[=!<]|\\[1-9]/, 'RE2 takes it');
+      assert.ok(String(pattern).length <= 240);
+    }
+  });
+
+  it("opens no local address before the relay's port is known, then sets the rules again before it says it held", () => {
+    const sites = read('localhost');
+    const old = grant({ sites, tabIds: [7] });
+    const before = rulesFor(old, { firstId: 1000, tabIds: [7] });
+    assert.equal(blocked(before, 'http://localhost:3000/'), true, 'closed');
+    assert.ok(!before.some(({ id }) => id === 1012));
+    const list = [{ id: ID, agent: 'my-agent', until: AT_1045, sites }];
+    const held = { ...old, port: PORT };
+    assert.deepEqual(pairingsPlan([old], list, NOW, PORT), [{ hold: held }]);
+    assert.deepEqual(pairingsPlan([held], list, NOW, PORT), [], 'kept already');
+    assert.deepEqual(connectPlan([held], before, { [ID]: [7] }, true, { said: { [ID]: 'held' } }), [
+      { setRules: { id: ID, tabIds: [7] } },
+      { grantHeld: ID },
+    ]);
+    const after = rulesFor(held, { firstId: 1000, tabIds: [7] });
+    assert.equal(blocked(after, 'http://localhost:3000/'), false);
+    assert.equal(blocked(after, `http://localhost:${PORT}/`), true);
+    const [fresh] = pairingsPlan([], list, NOW, PORT);
+    assert.ok(fresh !== undefined && 'hold' in fresh);
+    assert.equal(fresh.hold.port, PORT);
+  });
+
+  it('keeps a pairing with an IPv6 address in storage, its port checked, and names its first-change card', () => {
+    const kept = grant({ sites: read(...LOCAL), port: PORT, tabIds: [] });
+    assert.deepEqual(heldGrantsIn([kept]), [kept]);
+    for (const port of [0, 70_000, 1.5, '4321']) {
+      assert.equal(heldGrantsIn([{ ...kept, port }])[0]?.port, undefined, String(port));
+    }
+    for (const host of ['[fd00::1', 'fd00::1', '[nas]', 'nas/x', '']) {
+      assert.deepEqual(heldGrantsIn([{ ...kept, sites: read(host) }]), [], host);
+    }
+    const page = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/page/pair.html';
+    for (const site of LOCAL) {
+      assert.deepEqual(writeCardOf(writeCardAddress(page, ID, site), page), { id: ID, site }, site);
+      assert.deepEqual(writeNoticeOf(writeNoticeId(ID, site)), { id: ID, site }, site);
+    }
+  });
+
+  it("takes a tab on a kept address as the pairing's, exactly, and closes one on the relay's own port", () => {
+    const sites = read('192.168.1.10', '[fd00::1]', 'nas', 'localhost');
+    for (const [url, on] of [
+      ['http://192.168.1.10:8080/x', true],
+      ['http://192.168.1.11/', false],
+      ['http://[fd00::1]/', true],
+      ['http://[fd00::2]/', false],
+      ['http://nas/', true],
+      ['http://x.nas/', false],
+      ['http://app.localhost/', true],
+    ] as const) {
+      assert.equal(inSites(sites, url), on, url);
+    }
+    const held = grant({ sites, port: PORT });
+    const url = `http://localhost:${PORT}/pair/x`;
+    assert.deepEqual(tabPlan({ kind: 'opened', sourceTabId: 7, tabId: 12, url }, [held]), [
+      { setRules: { id: ID, tabIds: [7, 9, 12] } },
+      { close: 12 },
+      { pairEnd: { id: ID, why: 'a tab left its sites' } },
+    ]);
+    assert.ok('refuse' in (tabPlan({ kind: 'create', id: ID, url }, [held])[0] ?? {}));
+    assert.ok('refuse' in (tabPlan({ kind: 'restored', id: ID, tabId: 12, url }, [held])[0] ?? {}));
+  });
+
+  it('asks about the first change on a local Write site by its address', () => {
+    const writes = grant({ sites: [{ host: '192.168.1.10', write: true }], port: PORT });
+    const change = (url: string): BlockedRequest => ({
+      tabId: 7,
+      method: 'POST',
+      url,
+      initiator: 'http://192.168.1.10:8080',
+      error: BLOCKED,
+    });
+    const steps = firstWritePlan(writes, change('http://192.168.1.10:8080/save'), NOW);
+    assert.deepEqual(steps.at(-1), { ask: { site: '192.168.1.10', text: firstWriteText('my-agent', '192.168.1.10') } });
+    assert.deepEqual(firstWritePlan(writes, change('http://192.168.1.11:8080/save'), NOW), []);
+  });
+});
+
 describe('the rules read back, at each connection (AT10)', () => {
   const held = grant();
   const complete = rulesFor(held, { firstId: 1000, tabIds: [7, 9] });
@@ -668,6 +836,9 @@ describe("the agents' tabs after a reload or a restart (S2, S6)", () => {
     const kept = grant();
     assert.deepEqual(grantsAtStart([kept], true), [kept]);
     assert.deepEqual(grantsAtStart([kept], false), [{ ...kept, tabIds: [] }]);
+    // nor the relay's port, which may have changed: no local address opens until the relay says it
+    assert.deepEqual(grantsAtStart([{ ...kept, port: 8456 }], true), [{ ...kept, port: 8456 }]);
+    assert.deepEqual(grantsAtStart([{ ...kept, port: 8456 }], false), [{ ...kept, tabIds: [] }]);
     assert.deepEqual(grantsAtStart(undefined, false), []);
   });
 

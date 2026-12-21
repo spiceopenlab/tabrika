@@ -62,6 +62,25 @@ describe('the paused requests a pairing hears (AT2)', () => {
     assert.equal(guard.heard('S1', 'Fetch.requestPaused', { request: { url: 'https://crm.example.com/' } }), 'hide');
   });
 
+  it("keeps a pause on Tabrika's own port from the agent, on a kept site too (0.18.0)", () => {
+    const guard = new FetchGuard(
+      'my-agent',
+      (host) => (host === 'localhost' ? { host, write: true } : undefined),
+      () => true,
+      8456,
+    );
+    const goesOn = (requestId: string) => ({ answer: { method: 'Fetch.continueRequest', params: { requestId } } });
+    assert.deepEqual(
+      guard.heard('S1', 'Fetch.requestPaused', paused('R1', 'http://localhost:8456/pair')),
+      goesOn('R1'),
+    );
+    assert.match(
+      String(guard.refusal('S1', 'Fetch.fulfillRequest', { requestId: 'R1', responseCode: 200 })),
+      /only on a request Tabrika showed it/,
+    );
+    assert.equal(guard.heard('S1', 'Fetch.requestPaused', paused('R2', 'http://localhost:3000/')), 'show');
+  });
+
   it('runs an answer on a request it was shown, in that session, once', () => {
     const guard = guardOf({ crm: true });
     guard.heard('S1', 'Fetch.requestPaused', paused('R1', 'https://crm.example.com/api'));
@@ -175,6 +194,28 @@ describe('what an answer may change (AT3)', () => {
       }),
       undefined,
     );
+  });
+
+  it("never sends a request to Tabrika's own port, and keeps an address and a local name exactly", () => {
+    const sites = ['localhost', '[fd00::1]', 'nas'].map((host) => ({ host, write: true }));
+    const guard = new FetchGuard(
+      'my-agent',
+      (host) => sites.find((site) => covers(site.host, host)),
+      () => true,
+      4321,
+    );
+    const to = (id: string, url: string) =>
+      guard.refusal('S1', 'Fetch.continueRequest', { requestId: id, url, method: 'POST', postData: 'e30=' });
+    assert.equal(guard.heard('S1', 'Fetch.requestPaused', paused('R1', 'http://localhost:3000/api')), 'show');
+    assert.equal(
+      to('R1', 'http://localhost:4321/pair'),
+      "tabrika: my-agent may not open port 4321: it is Tabrika's own",
+    );
+    assert.equal(to('R1', 'http://localhost:3001/api'), undefined);
+    assert.equal(guard.heard('S1', 'Fetch.requestPaused', paused('R2', 'http://[fd00::1]/api')), 'show');
+    assert.match(String(to('R2', 'http://[fd00::2]/api')), /to another address/);
+    assert.ok(guard.heard('S1', 'Fetch.requestPaused', paused('R3', 'http://[fd00::2]/')) !== 'show');
+    assert.ok(guard.heard('S1', 'Fetch.requestPaused', paused('R4', 'http://x.nas/')) !== 'show');
   });
 
   it('reads a method-override header by any of its names, in any case, from a list or an object', () => {

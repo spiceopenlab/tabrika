@@ -2,10 +2,11 @@
 // pauses each request the agent asked to intercept. The agent hears only those to one of its sites, from a tab, or a
 // frame or worker the relay kept (children.ts, 0.17.0), on one of them; the relay itself lets every other one go on as
 // it was, unseen, in the session it paused in. The agent's answers run only on a request it was shown there, never send
-// it to another host, and on a Read site (or a Write site before the person allowed its first change) change no method,
-// send no body and no method-override header, as the browser's own rules hold the page there.
+// it to another host or to Tabrika's own port, and on a Read site (or a Write site before the person allowed its first
+// change) change no method, send no body and no method-override header, as the browser's own rules hold the page there.
 import type { Site } from '../../extension/src/protocol.ts';
 import type { Params } from './cdp.ts';
+import { ownPortRefusal } from './site-names.ts';
 
 /** How many paused requests an agent keeps, newest last: the oldest is forgotten past it. */
 const KEPT_PAUSES = 2000;
@@ -77,24 +78,35 @@ export class FetchGuard {
   private readonly siteOf: (host: string) => Site | undefined;
   /** Whether the person allowed the first change on this Write site (0.13.0). */
   private readonly writeAllowed: (site: string) => boolean;
+  /** The relay's own port, to which no answer sends a request. */
+  private readonly ownPort: number | undefined;
   /** The paused requests the agent may answer, each as `<session> <request id>`, oldest first. */
   private readonly shown = new Map<string, Shown>();
 
-  constructor(agent: string, siteOf: (host: string) => Site | undefined, writeAllowed: (site: string) => boolean) {
+  constructor(
+    agent: string,
+    siteOf: (host: string) => Site | undefined,
+    writeAllowed: (site: string) => boolean,
+    ownPort?: number,
+  ) {
     this.agent = agent;
     this.siteOf = siteOf;
     this.writeAllowed = writeAllowed;
+    this.ownPort = ownPort;
   }
 
   /** What becomes of a Fetch event heard in `session`; undefined for an event that pauses nothing. A pause of a request
-   * to a kept site, in a tab on a kept site (`tabKept`), is shown and its id kept. Any other is kept from the agent and
+   * to a kept site, off Tabrika's own port, in a tab on a kept site (`tabKept`), is shown and its id kept. Any other is
+   * kept from the agent and
    * answered: a request goes on as it was, a response as it came, and a sign-in ask gets the browser's own answer. */
   heard(session: string, method: string, params: Params, tabKept = true): Heard | undefined {
     if (method !== 'Fetch.requestPaused' && method !== 'Fetch.authRequired') return undefined;
     const { requestId } = params;
     if (typeof requestId !== 'string') return 'hide';
-    const host = webHost(isObject(params.request) ? params.request.url : undefined);
-    if (tabKept && host !== undefined && this.siteOf(host) !== undefined) {
+    const url = isObject(params.request) ? params.request.url : undefined;
+    const host = webHost(url);
+    const own = host !== undefined && ownPortRefusal(this.agent, new URL(String(url)), this.ownPort) !== undefined;
+    if (tabKept && host !== undefined && !own && this.siteOf(host) !== undefined) {
       const key = `${session} ${requestId}`;
       this.shown.delete(key);
       this.shown.set(key, { host });
@@ -123,9 +135,9 @@ export class FetchGuard {
   }
 
   /** Why the agent may not send this answer in `session`, or undefined. It answers a request it was shown there, keeps
-   * it on its own host, and gives response headers as a list it can read; on a Read site, or a Write site before the
-   * person allowed its first change, it keeps the request's method (GET, HEAD or OPTIONS), sends no body and no
-   * method-override header. */
+   * it on its own host and off Tabrika's own port, and gives response headers as a list it can read; on a Read site, or
+   * a Write site before the person allowed its first change, it keeps the request's method (GET, HEAD or OPTIONS),
+   * sends no body and no method-override header. */
   refusal(session: string, method: string, params: Params): string | undefined {
     const { agent } = this;
     const shown = typeof params.requestId === 'string' ? this.shown.get(`${session} ${params.requestId}`) : undefined;
@@ -139,6 +151,8 @@ export class FetchGuard {
     if (params.url !== undefined && webHost(params.url) !== shown.host) {
       return `tabrika: ${agent} may not send a request for ${shown.host} to another address: Fetch.continueRequest keeps it on ${shown.host}`;
     }
+    const own = params.url === undefined ? undefined : ownPortRefusal(agent, new URL(String(params.url)), this.ownPort);
+    if (own !== undefined) return own;
     const host = headerEntries(params.headers).find(([name]) => name.trim().toLowerCase() === 'host')?.[1];
     if (host !== undefined && webHost(`http://${String(host)}`) !== shown.host) {
       return `tabrika: ${agent} may not send a request for ${shown.host} with another Host header`;

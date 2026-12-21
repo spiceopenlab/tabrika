@@ -19,6 +19,7 @@ import {
   type HeldGrant,
   heldEvent,
   heldPlan,
+  inSites,
   isScoped,
   mayReload,
   NEW_TAB,
@@ -102,9 +103,22 @@ import type {
   Request,
   SavedFile,
   SignedKey,
+  SitePermissionChange,
+  SitePermissionSetting,
+  SitePermissionType,
   Target,
 } from './protocol.js';
 import { AgentDownloads, bubbleQuiet } from './quiet.js';
+import {
+  type CurrentSetting,
+  changedOrigins,
+  PERMISSION_TYPES,
+  type PermissionSteps,
+  patternOf,
+  permissionPlan,
+  restoredPermissions,
+  type SitePermission,
+} from './site-permissions.js';
 
 /** The native messaging host that pipes messages to the relay (installed by setup: src/setup/files.ts). */
 const HOST = 'dev.tabrika';
@@ -278,7 +292,7 @@ async function perform(request: Request): Promise<unknown> {
       // a first-write card that said the computer cannot ask asks again once the check is off (0.13.1)
       if (osCheck?.on !== true) inGrantsTurn(() => writeCardsAgain()).catch(grantsFailed);
       // Each connection starts with this list: the rules of the pairings it names are checked, then said held.
-      holdPairings(request.list).catch(grantsFailed);
+      holdPairings(request.list, request.port).catch(grantsFailed);
       return null;
     case 'localAsk':
       return localAsk(request.agent, request.all, request.ask !== false);
@@ -301,6 +315,8 @@ async function perform(request: Request): Promise<unknown> {
     case 'firstWriteConfirmed':
       await inGrantsTurn(() => writeConfirmed(request.pairing, request.site, request.result));
       return null;
+    case 'sitePermission':
+      return inGrantsTurn(() => changeSitePermission(request.pairing, request.change));
   }
 }
 
@@ -941,6 +957,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
       const before = hostAccess;
       await holdAgain();
       if (hostAccess !== before) void showMenu();
+      await settleSitePermissions();
     }).catch(grantsFailed);
   }
   if (name.startsWith(GRANT_ALARM)) {
@@ -1767,9 +1784,11 @@ function tell(event: 'grantHeld' | 'grantLost', id: string): void {
 
 /** When the worker starts, before it connects: the pairings held, their tab ids forgotten after a browser restart or
  * an extension reload (grantsAtStart), each live one's alarm set and the expired ones closed, then dropped
- * (startPlan); each live one's open first-write asks end as no answer once their 5 minutes passed, else wait again,
- * since an update clears the alarms (writeAsksStartPlan; the relay hears the ends once connected); then the agents'
- * tabs go under their pairings' rules again at once, without waiting for the relay. */
+ * (startPlan); the site permissions of a pairing no longer held undone, and the live ones' set again, after a browser
+ * restart, an extension reload or a change cut short (settleSitePermissions); each live one's
+ * open first-write asks end as no answer once their 5 minutes passed, else wait again, since an update clears the
+ * alarms (writeAsksStartPlan; the relay hears the ends once connected); then the agents' tabs go under their pairings'
+ * rules again at once, without waiting for the relay. */
 function startGrants(): Promise<void> {
   return inGrantsTurn(async () => {
     const stored: Record<string, unknown> = await chrome.storage.local.get(GRANTS_KEY).catch(() => ({}));
@@ -1781,6 +1800,7 @@ function startGrants(): Promise<void> {
       await chrome.storage.session.set({ [GRANTS_SESSION_KEY]: true }).catch(() => {});
     }
     await applyGrantSteps(startPlan(grants, Date.now()));
+    await settleSitePermissions(!sameSession);
     const now = Date.now();
     for (const grant of [...grants]) await applyWriteSteps(grant.id, writeAsksStartPlan(grant, now));
     await readHostAccess();
@@ -1788,10 +1808,11 @@ function startGrants(): Promise<void> {
   });
 }
 
-/** The relay's list of this profile's live pairings: the rules follow it, then they are checked and said held. */
-function holdPairings(list: readonly PairingItem[]): Promise<void> {
+/** The relay's list of this profile's live pairings and its own port: the rules follow them, then they are checked and
+ * said held. */
+function holdPairings(list: readonly PairingItem[], ownPort: number): Promise<void> {
   return inGrantsTurn(async () => {
-    await applyGrantSteps(pairingsPlan(grants, list, Date.now()));
+    await applyGrantSteps(pairingsPlan(grants, list, Date.now(), ownPort));
     await holdAgain();
     void showMenu();
   });
@@ -1890,6 +1911,8 @@ async function applyGrantStep(
   } else if ('removeRules' in step) {
     await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: step.removeRules });
   } else if ('closeTabs' in step) {
+    // the pairing ended, was removed, ran out or was lost: nothing it set outlasts that
+    await undoSitePermissions(step.closeTabs);
     const tabIds = await pairingTabs(step.closeTabs);
     const closed = await Promise.allSettled(tabIds.map((tabId) => chrome.tabs.remove(tabId)));
     for (const result of closed) {
@@ -2024,7 +2047,9 @@ async function closeTab(tabId: number, orLost: string | undefined): Promise<void
   );
   if (!open) return; // gone already
   console.warn(`tabrika: tab ${tabId} did not close:`, failed);
-  if (orLost !== undefined) tell('grantLost', orLost);
+  if (orLost === undefined) return;
+  tell('grantLost', orLost);
+  await undoSitePermissions(orLost);
 }
 
 /** A tab a pairing's tab opened, under the pairing's rules now: it goes to the agent, and the relay hears of it. */
@@ -2045,6 +2070,139 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) =>
   tabEvent({ kind: 'replaced', addedTabId, removedTabId }),
 );
+
+// ---- the site permissions a pairing sets (0.18.0) -------------------------------------------------------------------
+// The browser's own site settings, set for a pairing's sites from the plans of site-permissions.ts, always in the
+// rules' turn. Chrome keeps them past a restart and drops them by type alone, so each is kept with its pairing before it
+// is set, and undoing one pairing's sets the others' again.
+
+/** chrome.storage.local key, missing while this extension holds no site setting: `changing` from before a change until
+ * the browser took all of it, so that one cut short or failed is put right (`settleSitePermissions`), else `held`. */
+const SITE_SETTINGS_KEY = 'sitePermissions';
+/** How long the browser has for one site setting: past it the change fails, and holds up no other pairing. */
+const SITE_SETTING_MS = 10_000;
+
+const inTime = <T>(call: Promise<T>): Promise<T> => within(call, SITE_SETTING_MS, 'a site setting');
+
+/** The browser's site setting of this permission. */
+function siteSetting(type: SitePermissionType): chrome.contentSettings.ContentSetting<SitePermissionSetting> {
+  const all = chrome.contentSettings as typeof chrome.contentSettings | undefined;
+  const setting = all?.[type];
+  if (setting === undefined) throw new Error(`this browser gives extensions no ${type} setting`);
+  return setting;
+}
+
+const settingNow = async (type: SitePermissionType, origin: string): Promise<SitePermissionSetting> =>
+  (await inTime(siteSetting(type).get({ primaryUrl: `${origin}/` }))).setting;
+
+/** Sets it for the site's own pages: with no `secondaryPattern` it would hold where any other site embeds it too. */
+async function setSiteSetting({ type, origin, setting }: SitePermission): Promise<void> {
+  const pattern = patternOf(origin);
+  await inTime(
+    siteSetting(type).set({ primaryPattern: pattern, secondaryPattern: pattern, setting, scope: 'regular' }),
+  );
+}
+
+/** The relay asks for a change of a pairing's site permissions: planned from the browser's settings now, kept with the
+ * pairing, then set and read back; one the browser does not take is undone, and the agent hears why. */
+async function changeSitePermission(id: string, change: SitePermissionChange): Promise<{ refused?: string }> {
+  const grant = liveGrants().find((each) => each.id === id);
+  if (grant === undefined) return { refused: 'tabrika: this browser holds no live pairing for this agent' };
+  // what an earlier change left in the browser would read as the person's own
+  const settled = await settleSitePermissions();
+  if ('reset' in change ? !(await undoSitePermissions(id)) : !settled) {
+    return { refused: `tabrika: ${grant.agent} changed no permission: the browser did not undo an earlier change` };
+  }
+  if ('reset' in change) return {};
+  const tabs = await Promise.all(grant.tabIds.map((tabId) => chrome.tabs.get(tabId).then(urlOf, () => '')));
+  const origins = changedOrigins(grant.sites, change.origin, tabs, inSites);
+  if (origins === undefined) return { refused: `tabrika: ${grant.agent} may not change a permission off its sites` };
+  const failed = (error: unknown): { refused: string } => {
+    const why = error instanceof Error ? error.message : String(error);
+    return { refused: `tabrika: ${grant.agent} changed no permission (${change.types.join(', ')}): ${why}` };
+  };
+  let current: CurrentSetting[];
+  try {
+    current = await Promise.all(
+      change.types.flatMap((type) =>
+        origins.map(async (origin) => ({ type, origin, setting: await settingNow(type, origin) })),
+      ),
+    );
+  } catch (error) {
+    return failed(error);
+  }
+  const plan = permissionPlan(grants, id, change, origins, current, Date.now());
+  if ('refused' in plan) return { refused: plan.refused };
+  if (plan.set.length === 0) return {};
+  const before = grant.permissions ?? [];
+  try {
+    await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: 'changing' });
+    grant.permissions = plan.permissions;
+    await saveGrants();
+    for (const each of plan.set) await setSiteSetting(each);
+    for (const { type, origin, setting } of plan.set) {
+      if ((await settingNow(type, origin)) !== setting) throw new Error(`the browser did not take it on ${origin}`);
+    }
+    await sitePermissionsTaken();
+    return {};
+  } catch (error) {
+    grant.permissions = before;
+    await saveGrants().catch(settingsFailed);
+    await settleSitePermissions();
+    return failed(error);
+  }
+}
+
+const settingsFailed = (error: unknown): void =>
+  console.warn("tabrika: a pairing's site permissions were not undone, and are within a minute:", error);
+
+/** Undoes what a pairing set, and sets again what the others did on those permissions; whether the browser took it. One
+ * that fails is tried again every minute, and before the next change. */
+async function undoSitePermissions(id: string): Promise<boolean> {
+  const grant = grants.find((each) => each.id === id);
+  const set = grant?.permissions ?? [];
+  if (grant === undefined || set.length === 0) return true;
+  grant.permissions = [];
+  try {
+    await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: 'changing' });
+    await saveGrants();
+    await applyPermissionSteps(restoredPermissions(grants, [...new Set(set.map(({ type }) => type))]));
+    await sitePermissionsTaken();
+    return true;
+  } catch (error) {
+    settingsFailed(error);
+    return false;
+  }
+}
+
+/** The browser's site settings are as the pairings kept them. */
+async function sitePermissionsTaken(): Promise<void> {
+  if (grants.some(({ permissions = [] }) => permissions.length > 0)) {
+    await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: 'held' });
+  } else await chrome.storage.local.remove(SITE_SETTINGS_KEY);
+}
+
+/** Puts a change that was cut short or failed right: every site setting this extension made is dropped, and the live
+ * pairings' are set again; whether the browser took it. Nothing while they are as kept, since a page may be using one,
+ * but in a new browser session or after the extension reloaded (`again`). */
+async function settleSitePermissions(again = false): Promise<boolean> {
+  try {
+    const { [SITE_SETTINGS_KEY]: state } = await chrome.storage.local.get(SITE_SETTINGS_KEY);
+    if (state === undefined || (state === 'held' && !again)) return true;
+    await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: 'changing' });
+    await applyPermissionSteps(restoredPermissions(liveGrants(), PERMISSION_TYPES));
+    await sitePermissionsTaken();
+    return true;
+  } catch (error) {
+    settingsFailed(error);
+    return false;
+  }
+}
+
+async function applyPermissionSteps({ clear, set }: PermissionSteps): Promise<void> {
+  for (const type of clear) await inTime(siteSetting(type).clear({ scope: 'regular' }));
+  for (const each of set) await setSiteSetting(each);
+}
 
 // ---- the first change on each Write site (0.13.0) ------------------------------------------------------------------
 // A Write site keeps the Read rules until the person allows its first change (grant-rules.ts, `firstWritePlan`): a

@@ -13,11 +13,12 @@ public issue for it.
   opened, unless you start it with `TABRIKA_TABS=all`; it never brings the browser to the front, moves or closes your
   windows, or changes where files are saved.
 - **A short list of browser commands.** The relay runs only the Chrome DevTools Protocol methods its agents need
-  (`src/relay/policy.ts`) and refuses every other by name. Methods that change a site's permissions or turn off the
-  certificate checks are always refused, to a paired agent too. From 0.16.0 an agent reads and changes cookies and site
-  data, but no agent gets the value of a sign-in (`HttpOnly`) cookie: it is emptied and marked withheld. Cookie headers
-  are taken out of the network events and headers an agent sees or sets, and an agent's name is never one an object
-  already answers to.
+  (`src/relay/policy.ts`) and refuses every other by name. Turning off the certificate checks is refused to every agent,
+  and changing a site's permissions to every one but a paired agent on its own sites (0.18.0, below). From 0.16.0 an
+  agent reads and changes cookies and site data; the value of a sign-in (`HttpOnly`) cookie is emptied and marked
+  withheld for every agent but a paired one on a Write site it may change (0.18.0, below). Cookie headers are taken out
+  of the network events and headers an agent sees or sets, and an agent's name is never one an object already answers
+  to.
 - **A paired agent gets the sites you kept, by your click.** An agent paired by a link holds no relay token: its token
   works only for its agent name, in the profile where you clicked Allow on the extension's own page, on its own tabs and
   on the sites you kept (no `file:` page, so it cannot read this computer's token through the browser, and no file of
@@ -29,16 +30,16 @@ public issue for it.
   those: not yours, not another profile's) cannot open or send a request to a site that was not kept, a Read site gets
   only GET, HEAD and OPTIONS requests and no live socket from them, other sites give them only scripts, styles, images,
   fonts and media with no cookie or `Authorization` header and no `Set-Cookie` kept, and addresses of this computer, a
-  private network or a link-local one, and names only a local network answers to, are blocked. Each rule is set before
-  the agent may use a tab, and is dropped only after the pairing's tabs close. A pairing ends at its time, when you
-  click End, with `tabrika unpair`, or when a tab it opened starts outside its sites.
+  private network or a link-local one, and names only a local network answers to, are blocked unless you kept that very
+  address on the card (0.18.0, below). Each rule is set before the agent may use a tab, and is dropped only after the
+  pairing's tabs close. A pairing ends at its time, when you click End, with `tabrika unpair`, or when a tab it opened
+  starts outside its sites.
 - **On its sites, a paired agent does what an agent on this computer does (0.14.0).** Local or remote, it runs the
   relay's whole list there: network rules and mocks (the Fetch domain), extra headers, PDFs as streams, downloads into
   your downloads folder, and WebMCP. Its limit is your card: the sites you kept, each Read or Write, and a Write site's
   first change, which waits for your Allow. A tab that leaves its sites takes nothing but a way out. The relay still
-  refuses it a sign-in: the value of a sign-in cookie, response bodies and paused requests of other sites, pasting from
-  your clipboard, and a trace, which taken from a tab records your other tabs; the cookie and `Authorization` headers
-  are taken out of the network events it hears.
+  refuses it response bodies and paused requests of other sites, and a trace, which taken from a tab records your other
+  tabs; the cookie and `Authorization` headers are taken out of the network events it hears.
 - **A paired agent reaches the frames and workers of its sites, never another site's (0.17.0).** The relay asks the
   browser itself to attach each frame and worker of the agent's tabs, held before its first line runs, and the agent's
   own ask is answered without reaching the browser. An iframe whose own address is on a kept site has its service worker
@@ -77,14 +78,37 @@ public issue for it.
   connection gets neither.
 - **A paired agent's cookies and site data stay on its sites (0.16.0).** It reads the cookies the browser sends to one
   of its sites: a kept site's and its subdomains', and a domain cookie of a parent the kept site sits under (a
-  `.example.com` cookie is sent to `crm.example.com`), never another site's; a sign-in (`HttpOnly`) cookie's value is
-  withheld, so the agent works signed in through the browser and takes no sign-in away. It changes cookies, local
-  storage and site data only on a Write site whose first change you allowed, or on one of its subdomains, never on a
-  parent domain or another site: a cookie it sets names its domain or address and one it deletes its exact domain, a
-  partitioned cookie is read or changed only in its sites' own partitions, a clear of every cookie deletes only those
-  it may change, a clear by origin leaves cookies out, a storage key partitioned under another site is refused, and it
-  never clears every site's cache. Site permissions, your clipboard and the certificate checks stay closed to it. A
-  pairing made before 0.16.0 keeps its old rules, cookies and site data refused, until it ends.
+  `.example.com` cookie is sent to `crm.example.com`), never another site's; a sign-in (`HttpOnly`) cookie's value
+  follows the rule of 0.18.0, below. It changes cookies, local storage and site data only on a Write site whose first
+  change you allowed, or on one of its subdomains, never on a parent domain or another site: a cookie it sets names its
+  domain or address and one it deletes its exact domain, a partitioned cookie is read or changed only in its sites' own
+  partitions, a clear of every cookie deletes only those it may change, a clear by origin leaves cookies out, a storage
+  key partitioned under another site is refused, and it never clears every site's cache. The certificate checks stay
+  closed to it. A pairing made before 0.16.0 keeps its old rules, cookies and site data refused, until it ends.
+- **On a Write site you allowed, a paired agent gets the sign-in itself (0.18.0).** Once you allowed its first change on
+  a Write site, the agent reads the full value of that site's own sign-in (`HttpOnly`) cookies, its subdomains'
+  included. The value stays withheld on a Read site, before the first change's Allow, for a parent domain's cookie
+  (`.example.com` for `crm.example.com`), and for an agent with the relay token. The network events still lose their
+  cookie and sign-in headers for every agent. A sign-in cookie works away from this browser: see what that leaves,
+  below.
+- **A paired agent copies and pastes, and sets its sites' permissions (0.18.0).** On its sites, Read or Write alike: in
+  a tab there it uses the copy, cut and paste keys, and so reads and replaces your clipboard. It sets whether they may
+  use your location, notifications, camera, microphone and clipboard, and no other permission: an address off its sites
+  is refused by name. The extension reads the browser's setting first. Where you chose Allow or Block yourself, it
+  changes nothing and tells the agent so. Each setting is for one exact address with its port, a site's own or one the
+  agent has open there, never for every subdomain under it, and never where another site embeds it. Whatever it set is
+  kept with the pairing and undone when the pairing ends, is removed or is lost, or when the extension starts and no
+  longer finds it; an undo the browser did not take is tried again every minute.
+- **Older pairings keep the rules you allowed (0.18.0).** Each pairing records the Tabrika version it was asked under.
+  One asked before 0.18.0 gets no sign-in cookie's value, no copy or paste key and no site permission until it ends; a
+  new pairing gets them. One that kept a local name such as `nas.lan`, which never opened then, ends at the update.
+- **A local address opens only when you keep it on the card, and Tabrika's own port never does (0.18.0).** An agent may
+  ask for an IP address, `localhost`, a name with no dot (`nas`) or a name under `.local`, `.lan`, `.internal` or
+  `.home.arpa`; the card says it is on this computer or your own network. An IP address and a name with no dot are held
+  exactly, so `192.168.1.10` never opens `192.168.1.11`, and a whole suffix such as `lan` is refused. Every port of a
+  kept host opens but the relay's own, which the browser blocks in every pairing's tabs on every host, and the relay
+  refuses by name. A worker the tabs' rules do not hold (below) could still send a request there, as any page you open
+  can: the relay refuses one that carries a page's origin, and opens nothing to one without its token.
 - **A remote pairing is end to end.** An agent on another computer reaches the relay through a meeting point
   (broker/), which passes TLS records it cannot read. Tabrika names none of its own: you deploy yours on your own
   Cloudflare account and save its address (`tabrika meeting-point`), and your browsers take remote links on that
@@ -136,8 +160,8 @@ agent's tabs; they are not a sandbox, and these are what they leave:
 
 - _A site name is one site._ A site covers its subdomains, and a few names are shared by strangers (`github.io`,
   `vercel.app`, `co.uk` and the like): Tabrika refuses to ask for such a name whole, so an agent asks the exact site,
-  and the list is a short built-in one, not the Public Suffix List. A name's address is not checked beyond that list
-  and the address checks below: a name that points to a private address is not caught by its name, and a site that
+  and the list is a short built-in one, not the Public Suffix List. A name's address is not checked beyond that list and
+  the address checks below: a public name that points to a private address is not caught by its name, and a site that
   redirects elsewhere is held by the sites, not by where it lands.
 - _The rules hold the pairing's own tabs._ Your own tabs, other profiles and the extension's own connections get none of
   them, so a kept site open in a tab of yours is not held, and nor is a service worker or shared worker of a kept site,
@@ -155,14 +179,30 @@ agent's tabs; they are not a sandbox, and these are what they leave:
 - _A kept site keeps the sign-ins it shares (0.16.0)._ A kept site gets the cookies of the parent domains it sits
   under: a `.example.com` cookie is sent to `crm.example.com`, so a pairing that keeps `crm.example.com` reads that
   cookie (its value too, unless it is `HttpOnly`) and works with that sign-in for the pairing's length.
+- _A sign-in cookie outlives the pairing (0.18.0)._ On a Write site whose first change you allowed, the agent holds the
+  value of your sign-in there, and that value works from any computer: the agent can act as you on that site after the
+  pairing ends, past the browser's rules, until the site ends that sign-in. Keep a site at Read, or refuse its first
+  change, when the agent must not hold it; to end a sign-in an agent read, sign out on the site, or use its own "sign
+  out everywhere".
+- _The clipboard is the computer's (0.18.0)._ A paste gives the agent whatever you last copied, from any program, a
+  password included, and a copy or a cut replaces it. The keys go to the tab the agent drives, another site's frame in
+  its page included when the page put the cursor there.
+- _A site permission is the browser profile's (0.18.0)._ What an agent sets for a site holds in your own tabs on that
+  site too until the pairing ends, at most 7 days, also while no agent runs. It may hold in your private windows too: a
+  Block you set in one alone is not seen. While it stands the browser keeps it over a change you make in its settings:
+  end the pairing to have your own back. Two pairings on
+  one site share its settings, the newest change standing. Location also needs the computer's own location setting for
+  the browser, which Tabrika never changes.
 - _Other sites still get loads._ A site that is not kept still gets script, style, image, font and media requests from
   the agent's tabs, with no sign-in, but from your network: a site that trusts your network or signs in by it (a client
   certificate, Kerberos, NTLM) still answers. WebRTC, DNS prefetch and preconnect are not held.
-- _Local addresses are checked as written._ The addresses of this computer, a private network, a carrier's shared
-  space and a link-local one are blocked by how the address is written (`127.0.0.1`, `192.168.x.x`, `100.64.x.x`,
-  `localhost`, a name with no dot, `.localhost`, `.local`, `.lan`, `.internal`, `.home.arpa`). The rules read names,
-  not the addresses names point to: from a public name that points to a local address (such as one set to
-  `127.0.0.1`), the agent's tabs can still load scripts, styles, images, fonts and media, without cookies.
+- _Local addresses are checked as written._ The addresses of this computer, a private network, a carrier's shared space
+  and a link-local one are blocked by how the address is written (`127.0.0.1`, `192.168.x.x`, `100.64.x.x`, `localhost`,
+  a name with no dot, `.localhost`, `.local`, `.lan`, `.internal`, `.home.arpa`), but the ones you kept on the card. One
+  you kept opens to the agent wherever it works, on every port but Tabrika's own: with `localhost`, every other web
+  service of this computer; with your router's address, its settings page. The rules read names, not the addresses names
+  point to: from a public name that points to a local address (such as one set to `127.0.0.1`), the agent's tabs can
+  still load scripts, styles, images, fonts and media, without cookies.
 - _Downloads._ From 0.14.0 a pairing's tabs download as yours do, into your downloads folder, where the browser saves
   them. Each download belongs to the pairing whose tab started it: its agent hears of its own alone, never another
   pairing's under the same name, and not where the file was saved; from 0.15.0 its bytes reach the agent, on its own
@@ -293,7 +333,7 @@ page's load and its `history.replaceState`, the link's code sits in the page's a
 history may keep it, as it kept the meeting point's `#code` address before 0.13.0; a used or ended link's code opens
 nothing.
 
-**What the permissions read.** Tabrika asks for what it uses, and 0.13.0 adds two:
+**What the permissions read.** Tabrika asks for what it uses. 0.13.0 adds the first two, and 0.18.0 the third:
 
 - `notifications` shows the system notification of the first change on a Write site, and hears its click. It reads
   nothing from your computer.
@@ -301,6 +341,9 @@ nothing.
   error, only to see a blocked change from an agent's own tab. It sees no body, no headers and no cookie, and keeps
   nothing of a request that is not from a paired agent's tab and blocked by the Read rules. It blocks and changes no
   request itself; the blocking is the browser's rules.
+- `contentSettings` reads and sets the browser's site settings, for the location, notifications, camera, microphone and
+  clipboard of a paired agent's own sites alone, when the agent asks. Chrome gives the debugger that an extension uses
+  none of its commands for that. It reads nothing until then, and no other setting.
 
 **A command-line agent reaches what you reach.** Through the `tabrika` command an agent may open local `file:` pages
 (the extension's "Allow access to file URLs") and upload any file you can read: an agent with a shell on your computer can

@@ -678,13 +678,13 @@ export class Relay {
       else passOn(event);
     };
     browser.onForgetLocal = (agent) => this.forgotLocal(browser, agent);
-    // A paired agent's page opens no local or private network address through the new-tab guard either, nor, in a
-    // pairing that names its sites, a page outside them.
+    // A paired agent's page opens no local or private network address the person did not allow through the new-tab
+    // guard either, nor, in a pairing that names its sites, a page outside them.
     browser.guardRefusal = (agent, url) => {
       const pairing = this.pairings.holding(agent);
       if (pairing === undefined) return undefined;
       return (
-        localNetworkRefusal(agent, 'Page.navigate', { url }) ??
+        localNetworkRefusal(agent, 'Page.navigate', { url }, pairing.sites, this.config.port) ??
         (pairing.sites === undefined
           ? undefined
           : (this.notHeld(pairing) ?? checkCommand({ agent, sites: pairing.sites }, 'Target.createTarget', { url })))
@@ -940,6 +940,8 @@ export class Relay {
         pairing === undefined
           ? undefined
           : {
+              id: pairing.id,
+              ownPort: this.config.port,
               ended: () => this.pairingGone(pairing),
               unheld: () => this.notHeld(pairing),
               writeAllowed: (site) => this.pairings.live(pairing.id)?.writeAllowed?.includes(site) === true,

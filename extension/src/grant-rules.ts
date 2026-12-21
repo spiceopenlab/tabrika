@@ -4,11 +4,14 @@
 // change at a time. Each rule carries the pairing's tab ids, so the person's own tabs, other profiles and the
 // extension's own connections get none of them.
 import type { ExtensionMessage, OsCheck, PairEndWhy, PairingItem, PairPrompt, Site } from './protocol.ts';
+import type { SitePermission } from './site-permissions.ts';
 
 /** The first rule id of the lowest block; each pairing takes the block of `BLOCK` ids from its `firstId`. */
 export const FIRST_ID = 1000;
 export const BLOCK = 16;
-/** A block wins over a header edit (Chrome applies the matching rule of the highest priority). */
+/** A block wins over a header edit (Chrome applies the matching rule of the highest priority), and the block of
+ * Tabrika's own port over every other rule of the pairing. */
+const OWN_PORT_PRIORITY = 3;
 const BLOCK_PRIORITY = 2;
 const HEADERS_PRIORITY = 1;
 
@@ -87,6 +90,23 @@ const LOCAL_RULES: readonly { offset: number; regexFilter: string }[] = [
 ];
 export const LOCAL_ADDRESSES: readonly string[] = LOCAL_RULES.map(({ regexFilter }) => regexFilter);
 
+/** Any address on this port, whatever its host and scheme: the relay's own (`+12`), which its agents and pairing links
+ * use, on this computer under every name that points at it. */
+const onPort = (port: number): string => `${SCHEME}[^/?#@]*:${port}(?:[/?#]|$)`;
+
+/** Any address whose host has a dot (`+13`): Chrome reads a site as a suffix, and a name with no dot (`nas`) is held
+ * exactly, never the names under it. */
+const DOTTED_HOST = `${SCHEME}[^/?#:@]*\\.[^/?#:@.]+${PORT_AND_END}`;
+
+/** Whether a site is a name with no dot that is held exactly (site-names.ts `exactSite`; an IP address has a dot or
+ * brackets, and Chrome matches it as a whole). */
+const dotless = (host: string): boolean => host !== 'localhost' && !/[.[]/.test(host);
+
+/** The sites that are this computer's or a private network's, which the person kept on the card: `LOCAL_ADDRESSES`
+ * would block them. */
+const localHosts = (sites: readonly Site[]): string[] =>
+  sortedHosts(sites).filter((host) => LOCAL_ADDRESSES.some((pattern) => new RegExp(pattern).test(`http://${host}/`)));
+
 /** Ids of a pairing's block no rule takes any more, from its `firstId`: `+8` blocked a page or frame a site sent as a
  * file to save until 0.14.0, when a pairing's downloads opened. It stays unused, so that no other rule moves, and a rule
  * read back there is removed (`connectPlan`). */
@@ -125,7 +145,9 @@ export interface Rule {
  * (sorted by host) and end (ISO 8601, the relay's clock, which is this computer's), its block of rule ids, and the
  * tabs its rules carry now, which mean nothing after the browser restarts or the extension reloads. From 0.13.0 a
  * Write site keeps the Read rules until the person allowed its first change (`writeAllowed`, sorted), and `writeAsks`
- * holds the asks of its Write sites (`firstWritePlan`). */
+ * holds the asks of its Write sites (`firstWritePlan`). From 0.18.0 `port` is the relay's own, as its last list said it:
+ * no rule opens a local address before it is known (`rulesFor`); and `permissions` holds the site permissions set for the
+ * pairing, undone as it ends (site-permissions.ts). */
 export interface HeldGrant {
   id: string;
   agent: string;
@@ -135,6 +157,8 @@ export interface HeldGrant {
   tabIds: number[];
   writeAllowed: string[];
   writeAsks: WriteAsk[];
+  port?: number;
+  permissions?: SitePermission[];
 }
 
 /** The ask before the first change on a Write site (0.13.0): when the person was last asked (ms since the epoch), and
@@ -166,11 +190,13 @@ const sortedHosts = (sites: readonly Site[]): string[] => sites.map(({ host }) =
  * styles, images, fonts and media off its sites lose the request's `cookie` and `authorization` and the answer's
  * `set-cookie`; `+3` and `+4` (with a Read site): anything but GET, HEAD and OPTIONS to and from a Read site; `+5` and
  * `+6`: sockets to and from a Read site, which a method does not hold; `+7` and `+9` to `+11`: anything to a local or
- * private address (`LOCAL_ADDRESSES`, one rule per pattern); `+8` is unused (`RETIRED`). A Write site the person has
- * not allowed its first change on (`writeAllowed`, 0.13.0; none when not given) gets the Read rules, `+3` to `+6`: a
- * missed signal leaves a site Read, never Write. */
+ * private address (`LOCAL_ADDRESSES`, one rule per pattern) but the pairing's own sites (0.18.0), which they skip only
+ * once the relay's port is known (`port`); `+8` is unused (`RETIRED`); `+12`: anything to the relay's own port, whatever
+ * the host; `+13` (with a site whose name has no dot): anything to a name under it. A Write site the person has not
+ * allowed its first change on (`writeAllowed`, 0.13.0; none when not given) gets the Read rules, `+3` to `+6`: a missed
+ * signal leaves a site Read, never Write. */
 export function rulesFor(
-  grant: { sites: readonly Site[] },
+  grant: { sites: readonly Site[]; port?: number | undefined },
   at: { firstId: number; tabIds: readonly number[]; writeAllowed?: readonly string[] | undefined },
 ): Rule[] {
   const tabIds = [...new Set(at.tabIds)].sort((a, b) => a - b);
@@ -215,11 +241,22 @@ export function rulesFor(
       block(firstId + 6, { resourceTypes: [...sockets], initiatorDomains: [...read] }),
     );
   }
+  const { port } = grant;
+  const local = port === undefined ? [] : localHosts(grant.sites);
+  const kept = local.length === 0 ? {} : { excludedRequestDomains: local };
   rules.push(
     ...LOCAL_RULES.map(({ offset, regexFilter }) =>
-      block(firstId + offset, { resourceTypes: [...ALL_TYPES], regexFilter }),
+      block(firstId + offset, { resourceTypes: [...ALL_TYPES], regexFilter, ...kept }),
     ),
   );
+  if (port !== undefined) {
+    const own = block(firstId + 12, { resourceTypes: [...ALL_TYPES], regexFilter: onPort(port) });
+    rules.push({ ...own, priority: OWN_PORT_PRIORITY });
+  }
+  const exact = sites.filter(dotless);
+  if (exact.length > 0) {
+    rules.push(block(firstId + 13, { resourceTypes: [...ALL_TYPES], requestDomains: exact, regexFilter: DOTTED_HOST }));
+  }
   rules.sort((a, b) => a.id - b.id);
   return rules;
 }
@@ -248,7 +285,7 @@ function says(want: unknown, got: unknown, key = ''): boolean {
 /** Whether the rules read back hold the pairing on each of its open tabs: each rule it needs is there as built, with
  * its Write sites allowed so far. A pairing with no open tab needs none. */
 export function rulesHold(
-  grant: { sites: readonly Site[]; firstId: number; writeAllowed?: readonly string[] | undefined },
+  grant: Pick<HeldGrant, 'sites' | 'firstId' | 'port'> & { writeAllowed?: readonly string[] | undefined },
   readBack: readonly ReadRule[],
   tabIds: readonly number[],
 ): boolean {
@@ -304,11 +341,15 @@ export function startPlan(grants: readonly HeldGrant[], now: number): GrantStep[
 }
 
 /** The pairings read when the worker starts: in the same browser session (`sameSession`, a mark in the session's
- * storage) as kept; after a browser restart or an extension reload, with no tab ids, which then mean nothing. */
+ * storage) as kept; after a browser restart or an extension reload, with no tab ids, which then mean nothing, and no
+ * relay port, which may have changed: no local address opens until the relay says it again. */
 export function grantsAtStart(stored: unknown, sameSession: boolean): HeldGrant[] {
   const held = heldGrantsIn(stored);
-  return sameSession ? held : held.map((grant) => ({ ...grant, tabIds: [] }));
+  return sameSession ? held : held.map(({ port: _port, ...grant }) => ({ ...grant, tabIds: [] }));
 }
+
+/** A site's host as the relay cleans it: a name, an IPv4 address, or an IPv6 one in brackets (0.18.0). */
+const HOST = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/;
 
 /** Whether a relay's list item names sites the rules can hold. */
 const holdable = (sites: unknown): sites is Site[] =>
@@ -317,16 +358,25 @@ const holdable = (sites: unknown): sites is Site[] =>
   sites.every((site: unknown) => {
     if (typeof site !== 'object' || site === null) return false;
     const { host, write } = site as { host?: unknown; write?: unknown };
-    return typeof host === 'string' && /^[a-z0-9.-]+$/.test(host) && typeof write === 'boolean';
+    return typeof host === 'string' && HOST.test(host) && typeof write === 'boolean';
   });
 
 /** The relay's list of this profile's live pairings: a held pairing it omits closes its tabs, then drops its rules; a
  * new one that names its sites is kept, with the lowest free block and an alarm at its end. A pairing that names no
- * sites gets no rules. */
-export function pairingsPlan(grants: readonly HeldGrant[], list: readonly PairingItem[], now: number): GrantStep[] {
+ * sites gets no rules. The relay's own port (`port`, 0.18.0) is kept with each, a pairing held before it was known
+ * included, whose rules then no longer say what it needs, so the next check sets them again (`connectPlan`). */
+export function pairingsPlan(
+  grants: readonly HeldGrant[],
+  list: readonly PairingItem[],
+  now: number,
+  port?: number,
+): GrantStep[] {
   const listed = new Set(list.map(({ id }) => id));
   const steps: GrantStep[] = [];
-  for (const grant of grants) if (!listed.has(grant.id)) steps.push(...closePlan(grant.id));
+  for (const grant of grants) {
+    if (!listed.has(grant.id)) steps.push(...closePlan(grant.id));
+    else if (port !== undefined && grant.port !== port) steps.push({ hold: { ...grant, port } });
+  }
   const kept = grants.filter(({ id }) => listed.has(id));
   // A block stays taken while its pairing's record does: an ended pairing whose tab did not close keeps its rules.
   const taken: HeldGrant[] = [...grants];
@@ -344,6 +394,7 @@ export function pairingsPlan(grants: readonly HeldGrant[], list: readonly Pairin
       // every Write site starts Read: only the person's Allow in this profile lifts it (firstWritePlan)
       writeAllowed: [],
       writeAsks: [],
+      ...(port === undefined ? {} : { port }),
     };
     kept.push(grant);
     taken.push(grant);
@@ -400,7 +451,7 @@ export function heldEvent(grant: {
  * relay is told at once), with site access and its rules on each of its open tabs; else its tabs close and the relay
  * hears it lost. Nothing the connection already heard (`said`) is said again. */
 export function heldPlan(
-  grant: { id: string; sites: readonly Site[]; firstId: number; writeAllowed?: readonly string[] | undefined },
+  grant: Pick<HeldGrant, 'id' | 'sites' | 'firstId' | 'port'> & { writeAllowed?: readonly string[] | undefined },
   readBack: readonly ReadRule[],
   tabIds: readonly number[],
   hasHostAccess: boolean,
@@ -491,12 +542,15 @@ export type TabStep =
 export const NEW_TAB = 0;
 
 /** A held pairing as the tab plan reads it. */
-export type TabGrant = Pick<HeldGrant, 'id' | 'agent' | 'sites' | 'tabIds'>;
+export type TabGrant = Pick<HeldGrant, 'id' | 'agent' | 'sites' | 'tabIds' | 'port'>;
 
 /** The browser's own new-tab page: a tab of the person's, never a pairing's. */
 const NEW_TAB_PAGE = /^(chrome|edge|brave):\/\/newtab\/?$/i;
 
-const covers = (site: string, host: string): boolean => host === site || host.endsWith(`.${site}`);
+/** Whether `host` is `site` or one of its subdomains, as the relay reads it (site-names.ts `covers`): an IP address or
+ * a name with no dot covers itself alone. */
+const covers = (site: string, host: string): boolean =>
+  host === site || (!dotless(site) && !/^(?:\[|\d{1,3}(?:\.\d{1,3}){3}$)/.test(site) && host.endsWith(`.${site}`));
 
 /** The host of an `http:` or `https:` address, or undefined. */
 function webHost(url: string): string | undefined {
@@ -514,6 +568,11 @@ export function inSites(sites: readonly Site[], url: string): boolean {
   if (url.split('#')[0] === 'about:blank') return true;
   const host = webHost(url);
   return host !== undefined && sites.some((site) => covers(site.host, host));
+}
+
+/** Whether a pairing's tab may be at this address: on its sites, and not on the relay's own port (`+12`). */
+function mayBeAt(grant: TabGrant, url: string): boolean {
+  return inSites(grant.sites, url) && (grant.port === undefined || !new RegExp(onPort(grant.port)).test(url));
 }
 
 /** What a scoped agent reads when its new tab would go outside its sites (the relay's own words). */
@@ -545,7 +604,7 @@ export function tabPlan(event: TabEvent, grants: readonly TabGrant[]): TabStep[]
     case 'create': {
       const grant = grants.find(({ id }) => id === event.id);
       if (grant === undefined) return [{ refuse: NOT_HELD_HERE }];
-      if (event.url !== '' && !inSites(grant.sites, event.url)) return [{ refuse: outside(grant, event.url) }];
+      if (event.url !== '' && !mayBeAt(grant, event.url)) return [{ refuse: outside(grant, event.url) }];
       const steps: TabStep[] = [
         { create: 'about:blank' },
         { setRules: { id: grant.id, tabIds: withTab(grant.tabIds, NEW_TAB) } },
@@ -561,7 +620,7 @@ export function tabPlan(event: TabEvent, grants: readonly TabGrant[]): TabStep[]
       const steps: TabStep[] =
         other === undefined ? [{ setRules: { id: grant.id, tabIds: withTab(grant.tabIds, event.tabId) } }] : [];
       // Its first request may have gone before its rules applied: off the sites, it closes and the pairing ends.
-      if (event.url !== '' && !inSites(grant.sites, event.url)) {
+      if (event.url !== '' && !mayBeAt(grant, event.url)) {
         steps.push({ close: event.tabId }, { pairEnd: { id: grant.id, why: 'a tab left its sites' } });
       }
       return steps;
@@ -584,7 +643,7 @@ export function tabPlan(event: TabEvent, grants: readonly TabGrant[]): TabStep[]
       if (grant === undefined) return [{ refuse: NOT_HELD_HERE }];
       const other = holder(event.tabId);
       if (other !== undefined) return other.id === grant.id ? [] : [{ refuse: elsewhere(event.tabId) }];
-      if (event.url !== '' && !inSites(grant.sites, event.url)) {
+      if (event.url !== '' && !mayBeAt(grant, event.url)) {
         return [{ refuse: `tabrika: tab ${event.tabId} is outside the pairing's sites` }];
       }
       return [{ setRules: { id: grant.id, tabIds: withTab(grant.tabIds, event.tabId) } }];
@@ -649,19 +708,24 @@ export function restorePlan(
 
 /** The held pairings kept in storage, each field checked; anything else is dropped (and its pairing is then held by
  * none, so the relay runs none of its commands). A Write site allowed or asked about counts only when the pairing
- * names it Write; a pairing kept before 0.13.0 has none, so its Write sites start Read. */
+ * names it Write; a pairing kept before 0.13.0 has none, so its Write sites start Read. A site permission counts only on
+ * one of its sites. */
 export function heldGrantsIn(stored: unknown): HeldGrant[] {
   if (!Array.isArray(stored)) return [];
   const held: HeldGrant[] = [];
   for (const each of stored as unknown[]) {
     if (typeof each !== 'object' || each === null) continue;
-    const { id, agent, sites, until, firstId, tabIds, writeAllowed, writeAsks } = each as Record<string, unknown>;
+    const { id, agent, sites, until, firstId, tabIds, writeAllowed, writeAsks, port, permissions } = each as Record<
+      string,
+      unknown
+    >;
     if (typeof id !== 'string' || typeof agent !== 'string' || typeof until !== 'string') continue;
     if (!holdable(sites) || typeof firstId !== 'number' || !Number.isInteger(firstId)) continue;
     if (firstId < FIRST_ID || (firstId - FIRST_ID) % BLOCK !== 0) continue;
     if (held.some((grant) => grant.id === id || grant.firstId === firstId)) continue;
     const tabs = Array.isArray(tabIds) ? tabIds.filter((tab): tab is number => Number.isInteger(tab) && tab > 0) : [];
     const writes = new Set(sites.filter(({ write }) => write).map(({ host }) => host));
+    const set = permissionsIn(permissions, sites);
     held.push({
       id,
       agent,
@@ -675,9 +739,34 @@ export function heldGrantsIn(stored: unknown): HeldGrant[] {
           ].sort()
         : [],
       writeAsks: writeAsksIn(writeAsks, writes),
+      ...(typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65_536 ? { port } : {}),
+      ...(set.length === 0 ? {} : { permissions: set }),
     });
   }
   return held;
+}
+
+const PERMISSION_FIELDS = {
+  type: /^(?:location|notifications|camera|microphone|clipboard)$/,
+  setting: /^(?:allow|block|ask)$/,
+};
+
+/** The site permissions kept with a pairing, each checked: one on an origin of its sites. */
+function permissionsIn(stored: unknown, sites: readonly Site[]): SitePermission[] {
+  if (!Array.isArray(stored)) return [];
+  return (stored as unknown[]).filter((each): each is SitePermission => {
+    if (typeof each !== 'object' || each === null) return false;
+    const { type, origin, setting, at } = each as Record<string, unknown>;
+    return (
+      PERMISSION_FIELDS.type.test(String(type)) &&
+      PERMISSION_FIELDS.setting.test(String(setting)) &&
+      typeof origin === 'string' &&
+      /^https?:/.test(origin) &&
+      inSites(sites, origin) &&
+      typeof at === 'number' &&
+      Number.isFinite(at)
+    );
+  });
 }
 
 /** The first-write asks kept with a pairing, each checked: one per Write site of the pairing. */
@@ -856,7 +945,7 @@ export const writeNoticeId = (id: string, site: string): string => `${WRITE_NOTI
 
 /** A pairing id and a site, as a notification's id or a card's address names them; undefined for anything else. */
 const askNamed = (id: string | undefined, site: string | undefined): { id: string; site: string } | undefined =>
-  id !== undefined && site !== undefined && /^[A-Za-z0-9_-]{22}$/.test(id) && /^[a-z0-9.-]+$/.test(site)
+  id !== undefined && site !== undefined && /^[A-Za-z0-9_-]{22}$/.test(id) && HOST.test(site)
     ? { id, site }
     : undefined;
 

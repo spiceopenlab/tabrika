@@ -27,7 +27,9 @@ import { FETCH_ANSWERS, FetchGuard } from './fetch-guard.ts';
 import { sentPaths, withSavedPaths } from './files.ts';
 import { checkCommand, covers, redactEvent, SCOPED_DROPS, type ScopedGrant, type Site, Worlds } from './grant.ts';
 import { debug } from './log.ts';
+import { madeSince, SITE_POWERS_SINCE } from './made-since.ts';
 import type { Pace } from './pace.ts';
+import { extensionTooOld, PERMISSION_METHODS, permissionChange, permissionsClosed } from './permissions.ts';
 import {
   commandWithoutCookies,
   localNetworkRefusal,
@@ -60,8 +62,13 @@ export interface PairedConnection {
    * browser gets in its place. */
   savedFrom?(from: string): string | undefined;
   /** The Tabrika version the pairing was made under: one made before 0.16.0 is refused cookies and site data until it
-   * ends, as it was allowed (cookies.ts). */
+   * ends, as it was allowed (cookies.ts), and one made before 0.18.0 a sign-in cookie's value, the copy, cut and paste
+   * keys and its sites' permissions (made-since.ts). */
   readonly version?: string;
+  /** The pairing's id, by which the browser's extension sets its sites' permissions (permissions.ts, 0.18.0). */
+  readonly id?: string;
+  /** The relay's own port, which it opens at no host (site-names.ts). */
+  readonly ownPort?: number;
 }
 
 export class Agent implements Client {
@@ -70,7 +77,8 @@ export class Agent implements Client {
   readonly pace: Pace;
   /** Opens and loads web addresses only, and puts no file of the Mac in a form (the MCP server's agents). */
   readonly webOnly: boolean;
-  /** A paired agent's pairing: checked before each command, and it opens no local or private network address. */
+  /** A paired agent's pairing: checked before each command, and it opens no local or private network address but one
+   * of its sites. */
   private readonly paired: PairedConnection | undefined;
   /** Why it may no longer work (its pairing ended, or the person forgot its name) while its connection is being cut. */
   private endedWhy: string | undefined;
@@ -110,10 +118,16 @@ export class Agent implements Client {
     this.webOnly = webOnly;
     this.paired = paired;
     const sites = paired?.sites;
+    const powers = madeSince(paired?.version, SITE_POWERS_SINCE);
     const siteData =
       sites === undefined || !siteDataOpen(paired?.version)
         ? undefined
-        : { agent: name, sites, writeAllowed: (site: string) => paired?.writeAllowed?.(site) === true };
+        : {
+            agent: name,
+            sites,
+            signIns: powers,
+            writeAllowed: (site: string) => paired?.writeAllowed?.(site) === true,
+          };
     this.siteData = siteData;
     this.scope =
       sites === undefined
@@ -126,6 +140,15 @@ export class Agent implements Client {
             ...(siteData === undefined
               ? {}
               : { siteData: (method: string, params: Params) => siteDataRefusal(siteData, method, params) }),
+            ...(powers
+              ? {
+                  clipboard: true,
+                  permission: (method: string, params: Params) => {
+                    const read = permissionChange({ agent: name, sites }, method, params);
+                    return 'refused' in read ? read.refused : undefined;
+                  },
+                }
+              : {}),
           };
     this.fetch =
       sites === undefined
@@ -134,6 +157,7 @@ export class Agent implements Client {
             name,
             (host) => sites.find((site) => covers(site.host, host.toLowerCase())),
             (site) => paired?.writeAllowed?.(site) === true,
+            paired?.ownPort,
           );
     this.socket = socket;
     this.browser = browser;
@@ -250,14 +274,21 @@ export class Agent implements Client {
     const limited =
       pairingRefusal(method, params) ??
       shareRefusal(method, params) ??
-      (this.paired === undefined ? undefined : localNetworkRefusal(this.name, method, params)) ??
+      (this.paired === undefined
+        ? undefined
+        : localNetworkRefusal(this.name, method, params, this.paired.sites, this.paired.ownPort)) ??
       (this.webOnly ? webOnlyRefusal(method, params) : undefined);
     if (limited !== undefined) throw new CdpError(limited);
     const judged = verdict(method, sessionId === undefined ? 'browser' : 'tab');
     if (judged === 'blocked') {
-      throw new CdpError(
-        `tabrika: ${method} is blocked: agents never turn off the browser's certificate checks or change a site's permissions`,
-      );
+      if (!PERMISSION_METHODS.has(method)) {
+        throw new CdpError(`tabrika: ${method} is blocked: agents never turn off the browser's certificate checks`);
+      }
+      if (this.scope?.permission === undefined) {
+        throw new CdpError(permissionsClosed(method, this.paired !== undefined));
+      }
+      this.checkScoped(method, params, sessionId);
+      return this.changePermission(this.scope, method, params);
     }
     if (judged === 'unknown') {
       throw new CdpError(
@@ -303,7 +334,7 @@ export class Agent implements Client {
       this.worlds.madeContext(session, (result as { executionContextId?: unknown } | undefined)?.executionContextId);
     }
     if (this.scope !== undefined) this.ranScoped(method, params, session, result);
-    // the cookies of its sites alone for a pairing, and no sign-in cookie's value for any agent (cookies.ts)
+    // the cookies of its sites alone for a pairing, a sign-in cookie's value only where it may change it (cookies.ts)
     return COOKIE_LISTS.has(method) ? heardCookies(result, this.siteData) : result;
   }
 
@@ -314,6 +345,19 @@ export class Agent implements Client {
     for (const cookie of deletions(scope, cookies)) {
       await this.browser.command(this, session, 'Network.deleteCookies', cookie);
     }
+    return {};
+  }
+
+  /** A pairing's permission command, once checked: Chrome's debugger has none of them for an extension, so the extension
+   * sets the browser's own site settings (permissions.ts). One that does not know how answers nothing. */
+  private async changePermission(scope: ScopedGrant, method: string, params: Params): Promise<unknown> {
+    const read = permissionChange(scope, method, params);
+    if ('refused' in read) throw new CdpError(read.refused);
+    const pairing = this.paired?.id ?? '';
+    const answer: unknown = await this.browser.link.request('sitePermission', { pairing, change: read.change });
+    if (typeof answer !== 'object' || answer === null) throw new CdpError(extensionTooOld(method));
+    const { refused } = answer as { refused?: unknown };
+    if (refused !== undefined) throw new CdpError(String(refused));
     return {};
   }
 

@@ -1776,7 +1776,7 @@ describe('pairing by a link', () => {
     const { token } = await paired();
     const mine = await AgentClient.connect(relay.url('/devtools/browser/my-agent'), bearer(token));
     agents.push(mine);
-    const refused = /^tabrika: my-agent may not open local or private network addresses$/;
+    const refused = /^tabrika: my-agent may not open local or private network addresses the person did not allow; /;
     const target = await mine.run('Target.createTarget', { url: 'https://crm.example.com/' });
     const session = await mine.attach(String(target.targetId));
     const commandsBefore = brave.sent('command').length;
@@ -1806,7 +1806,8 @@ describe('pairing by a link', () => {
   });
 
   it('takes a name with no dot, a local suffix and shared address space for local, by the address the agent names', () => {
-    const refused = 'tabrika: my-agent may not open local or private network addresses';
+    const refused = (url: string) =>
+      `tabrika: my-agent may not open local or private network addresses the person did not allow; ask them for a new pairing that names ${new URL(url).hostname.replace(/\.$/, '')}`;
     for (const url of [
       'http://router/',
       'http://router./',
@@ -1821,8 +1822,8 @@ describe('pairing by a link', () => {
       'http://100.127.255.254/',
       'http://[::ffff:100.64.0.1]/',
     ]) {
-      assert.equal(localNetworkRefusal('my-agent', 'Page.navigate', { url }), refused, url);
-      assert.equal(localNetworkRefusal('my-agent', 'Target.createTarget', { url }), refused, url);
+      assert.equal(localNetworkRefusal('my-agent', 'Page.navigate', { url }), refused(url), url);
+      assert.equal(localNetworkRefusal('my-agent', 'Target.createTarget', { url }), refused(url), url);
     }
     for (const url of [
       'https://crm.example.com/',
@@ -1833,6 +1834,14 @@ describe('pairing by a link', () => {
       'about:blank',
     ]) {
       assert.equal(localNetworkRefusal('my-agent', 'Page.navigate', { url }), undefined, url);
+    }
+    // a kept site goes through, the relay's own port never does
+    const nas = [{ host: 'nas.local', write: false }];
+    const go = (url: string) => localNetworkRefusal('my-agent', 'Page.navigate', { url }, nas, 4321);
+    assert.equal(go('http://nas.local:8080/'), undefined);
+    assert.equal(go('http://nas2.local/'), refused('http://nas2.local/'));
+    for (const url of ['http://nas.local:4321/pair/x', 'https://crm.example.com:4321/']) {
+      assert.equal(go(url), "tabrika: my-agent may not open port 4321: it is Tabrika's own", url);
     }
   });
 

@@ -1,10 +1,9 @@
-// Cookies and site data (0.16.0): what a pairing reads and changes of them on its sites, what every agent gets of a
-// sign-in cookie's value, and the pairings made before them.
+// Cookies and site data (0.16.0): what a pairing reads and changes of them on its sites, what each agent gets of a
+// sign-in cookie's value (0.18.0), and the pairings made before them.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Site } from '../extension/src/protocol.ts';
 import {
-  COOKIE_VALUES,
   deletions,
   heardCookies,
   type SiteDataScope,
@@ -38,10 +37,12 @@ const LIST = 'its sites are crm.example.com, docs.example.com';
 const FIRST_CHANGE =
   'the person has not allowed its first change on crm.example.com yet; it asks them when the page first changes it';
 
-/** my-agent's rules over crm.example.com (Write) and docs.example.com (Read), crm's first change allowed or not. */
-const scopeOf = (allowed: boolean): SiteDataScope => ({
+/** my-agent's rules over crm.example.com (Write) and docs.example.com (Read), crm's first change allowed or not, in a
+ * pairing made before 0.18.0 or, with `signIns`, from it on. */
+const scopeOf = (allowed: boolean, signIns = false): SiteDataScope => ({
   agent: 'my-agent',
   sites: SITES,
+  signIns,
   writeAllowed: (site) => allowed && site === CRM.host,
 });
 
@@ -327,8 +328,7 @@ describe('what a pairing changes (AT16)', () => {
 });
 
 describe("a cookie's value (AT17)", () => {
-  it('withholds the value of a sign-in cookie by default, from a pairing and an agent with the relay token alike', () => {
-    assert.equal(COOKIE_VALUES, 'withheld');
+  it('withholds the value of a sign-in cookie from an agent with the relay token and a pairing made before 0.18.0', () => {
     const paired = listed(heardCookies({ cookies: FIXTURE }, scopeOf(true)));
     assert.deepEqual(paired[0], WITHHELD);
     assert.deepEqual(paired.slice(1), [FIXTURE[1], FIXTURE[2], FIXTURE[3]]);
@@ -338,19 +338,40 @@ describe("a cookie's value (AT17)", () => {
     assert.deepEqual(unsure[0], { name: 'n', value: '', domain: 'crm.example.com', valueWithheld: true });
   });
 
-  it('gives every value with B, and with C those of a cookie the pairing may change', () => {
-    assert.deepEqual(listed(heardCookies({ cookies: FIXTURE }, scopeOf(true), 'full'))[0], FIXTURE[0]);
-    assert.deepEqual(listed(heardCookies({ cookies: FIXTURE }, undefined, 'full'))[0], FIXTURE[0]);
-    const signIn = [FIXTURE[0], cookie('parent-sign-in', '.example.com', { httpOnly: true })];
+  it('gives a pairing made from 0.18.0 on the value of a sign-in cookie it may change, and no other', () => {
+    const signIns = [
+      cookie('host', 'crm.example.com', { httpOnly: true }),
+      cookie('sub', '.app.crm.example.com', { httpOnly: true }),
+      cookie('partitioned', 'crm.example.com', { httpOnly: true, partitionKey: PARTITION }),
+      cookie('parent', '.example.com', { httpOnly: true }),
+      cookie('read-site', 'docs.example.com', { httpOnly: true }),
+    ];
+    const values = (allowed: boolean, powers: boolean) =>
+      listed(heardCookies({ cookies: signIns }, scopeOf(allowed, powers))).map(({ value }) => value);
+    assert.deepEqual(values(true, true), ['host-value', 'sub-value', 'partitioned-value', '', '']);
+    assert.deepEqual(values(false, true), ['', '', '', '', ''], 'before the first change');
+    assert.deepEqual(values(true, false), ['', '', '', '', ''], 'a pairing made before 0.18.0');
+    const [full, , , parent] = listed(heardCookies({ cookies: signIns }, scopeOf(true, true)));
+    assert.deepEqual(full, signIns[0], 'as the browser lists it, with no mark');
+    assert.equal(parent?.valueWithheld, true);
+  });
+
+  it('reads and changes the cookies of an IP address and a local name exactly', () => {
+    const sites = ['192.168.1.10', '[fd00::1]', 'nas', 'localhost'].map((host) => ({ host, write: true }));
+    const scope: SiteDataScope = { agent: 'my-agent', sites, signIns: true, writeAllowed: () => true };
+    const domains = ['192.168.1.10', '192.168.1.11', '[fd00::1]', '[fd00::2]', 'nas', 'x.nas', 'localhost'];
+    const cookies = domains.map((domain) => cookie('sid', domain, { httpOnly: true }));
+    const kept = ['192.168.1.10', '[fd00::1]', 'nas', 'localhost'];
     assert.deepEqual(
-      listed(heardCookies({ cookies: signIn }, scopeOf(true), 'write-sites')).map(({ value }) => value),
-      ['host-value', ''],
+      listed(heardCookies({ cookies }, scope)).map(({ domain, value }) => [domain, value]),
+      kept.map((domain) => [domain, 'sid-value']),
     );
-    assert.deepEqual(
-      listed(heardCookies({ cookies: signIn }, scopeOf(false), 'write-sites')).map(({ value }) => value),
-      ['', ''],
-      'before the first change',
-    );
+    const set = (url: string) => siteDataRefusal(scope, 'Network.setCookie', { name: 'a', value: 'b', url });
+    assert.equal(set('http://192.168.1.10:8080/'), undefined);
+    assert.equal(set('http://[fd00::1]/'), undefined);
+    for (const url of ['http://192.168.1.11/', 'http://[fd00::2]/', 'http://x.nas/']) {
+      assert.match(String(set(url)), /never a parent domain or another site/, url);
+    }
   });
 });
 
@@ -375,7 +396,7 @@ describe('the pairings made before 0.16.0 (AT18)', () => {
 });
 
 describe('cookies and site data through the relay', () => {
-  it("reads its sites' cookies with the sign-in values withheld, and changes its Write site's once the person allowed its first change (AT15, AT16)", () =>
+  it("reads its sites' cookies, a sign-in value of its Write site once the person allowed its first change, and changes that site's (AT15, AT16, AT17)", () =>
     withRelay({}, async (ctx) => {
       const { link, token } = await pairedOn(ctx);
       const mine = await connected(ctx, token);
@@ -410,6 +431,7 @@ describe('cookies and site data through the relay', () => {
       }
       ctx.brave.send({ event: 'firstWriteAnswer', pairing: link.id, site: 'crm.example.com', allow: true });
       await until(() => mine.events.find(({ method }) => method === 'Tabrika.firstWriteAllowed'), 'the Allow');
+      assert.deepEqual(listed(await mine.run('Network.getCookies', {}, sessionId))[0], FIXTURE[0], 'its own sign-in');
       assert.deepEqual(await mine.run('Network.setCookie', pref, sessionId), {});
       for (const params of [
         { ...pref, domain: '.example.com' },
@@ -577,12 +599,28 @@ describe('cookies and site data through the relay', () => {
         ['Browser.grantPermissions', { permissions: ['geolocation'] }],
       ] as const) {
         const refused = await local.call(method, params);
-        assert.equal(
-          refused.error?.message,
-          `tabrika: ${method} is blocked: agents never turn off the browser's certificate checks or change a site's permissions`,
-        );
+        const why =
+          method === 'Security.setIgnoreCertificateErrors'
+            ? "agents never turn off the browser's certificate checks"
+            : "an agent with the relay token never changes a site's permissions; a paired agent does, on its own sites";
+        assert.equal(refused.error?.message, `tabrika: ${method} is blocked: ${why}`);
       }
+      assert.deepEqual(ctx.brave.sent('sitePermission'), [], 'nothing asked of the extension');
       local.close();
+    }));
+
+  it('keeps a sign-in value from a pairing made before 0.18.0 and live at the update, its first change allowed (AT17, AT18)', () =>
+    withRelay({}, async (ctx) => {
+      const { link, token } = await pairedOn(ctx);
+      const pairing = store(ctx.relay).live(link.id);
+      if (pairing !== undefined) Object.assign(pairing, { version: '0.17.0', writeAllowed: ['crm.example.com'] });
+      const mine = await connected(ctx, token);
+      const { sessionId } = await tabOf(ctx, mine);
+      ctx.brave.answers.set('Network.getCookies', { cookies: FIXTURE });
+      assert.deepEqual(listed(await mine.run('Network.getCookies', {}, sessionId))[0], WITHHELD);
+      const pref = { name: 'pref', value: 'x', domain: '.crm.example.com' };
+      assert.deepEqual(await mine.run('Network.setCookie', pref, sessionId), {}, 'it changes them as before');
+      mine.close();
     }));
 
   it('refuses cookies and site data to a pairing made before 0.16.0 and live at the update, as before, until it ends (AT18)', () =>

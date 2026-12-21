@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { Keys, Logic, Shown } from '../extension/page/logic.d.ts';
+import { LOCAL_ADDRESSES } from '../extension/src/grant-rules.ts';
 import * as keysCode from '../extension/src/known-agents.ts';
 import { type AgentStore, type KnownAgent, lookAlike, lookup, nameFree, save } from '../extension/src/known-agents.ts';
 import * as pageCode from '../extension/src/pairing.ts';
@@ -42,6 +43,7 @@ import {
   onCancel,
   onCode,
   onDifferent,
+  onOwnNetwork,
   onRefuse,
   PAGE_FINAL,
   type PageModel,
@@ -494,6 +496,10 @@ describe('the grant page', () => {
     const older = remoteLinkText({ id: link, code, agent: 'my-agent', forMs: HOUR }, host);
     assert.equal(older, `https://${host}/pair/${link}#${code}.my-agent.3600`);
     assert.deepEqual(pairingLinkIn({ ...check, url: older })?.remote, { agent: 'my-agent', forMs: HOUR, host });
+    const local = 'r:192.168.1.10,w:[fd00::1],r:nas';
+    const localUrl = remoteLinkText({ id: link, code, agent: 'my-agent', forMs: HOUR, sites: local }, host);
+    // as the browser gives the tab's address back
+    assert.equal(pairingLinkIn({ ...check, url: new URL(localUrl).href })?.remote?.sites, local, 'an IPv6 address too');
     assert.equal(remoteFragment(`${code}.my-agent.3600.`), undefined, 'an empty sites part');
     assert.equal(remoteFragment(`${code}.my-agent.3600.w:a b.example`), undefined, 'a space');
     assert.equal(remoteFragment(`${code}.my-agent.3600.${'r:a.example,'.repeat(200)}`), undefined, 'too long');
@@ -609,7 +615,60 @@ describe('the grant page', () => {
     });
     assert.equal(changeText(ask, firstChoice(ask)), undefined);
     model = choose(model, { kind: 'write', host: 'crm.example.com', write: true });
-    assert.equal(pageView(model).choice?.sites[0]?.words, 'Also sends forms and saves changes', 'raised back to Write');
+    assert.equal(
+      pageView(model).choice?.sites[0]?.words,
+      'Also sends forms, saves changes and reads sign-in cookies',
+      'raised back to Write',
+    );
+  });
+
+  it("shows a local address as any other site, with a note that it is on the person's own network (AT20)", () => {
+    const sites = [
+      { host: '192.168.1.10', write: false },
+      { host: 'crm.example.com', write: false },
+      { host: 'nas', write: true },
+    ];
+    const view = pageView(pageState(prompt({ sites })));
+    assert.deepEqual(
+      view.choice?.sites.map(({ host, kept, words }) => [host, kept, words]),
+      [
+        [
+          '192.168.1.10',
+          true,
+          'Opens and reads pages; forms and saves are blocked. It is on this computer or your own network.',
+        ],
+        ['crm.example.com', true, 'Opens and reads pages; forms and saves are blocked'],
+        [
+          'nas',
+          true,
+          'Also sends forms, saves changes and reads sign-in cookies. It is on this computer or your own network.',
+        ],
+      ],
+    );
+    // the note follows the browser's rules
+    const local = (host: string) => LOCAL_ADDRESSES.some((pattern) => new RegExp(pattern).test(`http://${host}/`));
+    for (const [host, own] of [
+      ['localhost', true],
+      ['app.localhost', true],
+      ['nas.local', true],
+      ['router.home.arpa', true],
+      ['db.internal', true],
+      ['10.0.0.1', true],
+      ['172.16.0.1', true],
+      ['100.64.0.1', true],
+      ['169.254.1.1', true],
+      ['[fd00::1]', true],
+      ['[::1]', true],
+      ['8.8.8.8', false],
+      ['172.32.0.1', false],
+      ['[2001:db8::1]', false],
+      ['10.example.com', false],
+      ['local.example.com', false],
+      ['notlocal.example', false],
+    ] as const) {
+      assert.equal(onOwnNetwork(host), own, host);
+      assert.equal(local(host), own, `the rules on ${host}`);
+    }
   });
 
   it('sends one answer when Allow is pressed twice, and the page is sending, every choice locked (AT6)', () => {

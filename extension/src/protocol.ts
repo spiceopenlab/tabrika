@@ -90,11 +90,26 @@ export interface Operations {
     request: { pairing: string; site: string; result: 'confirmed' | 'failed' | 'unavailable' };
     result: null;
   };
+  /** Sets or undoes site permissions for pairing `pairing` (0.18.0), one made on 0.18.0 or later: the extension checks
+   * the sites again, never changes a setting the person chose, and undoes what it set as the pairing ends
+   * (site-permissions.ts). `refused`: why nothing changed, as the agent reads it. An extension older than 0.18.0 answers
+   * nothing, and the relay tells the agent so. */
+  sitePermission: { request: { pairing: string; change: SitePermissionChange }; result: { refused?: string } };
 }
 
-/** A site of a pairing (0.11.0): a DNS host name as the relay cleans it (lower case, no trailing dot, an international
- * name in its `xn--` form), which covers its subdomains label by label. `write` false is Read: the browser sends the
- * site only GET, HEAD and OPTIONS requests from the agent's tabs. Lists of sites are sorted by host. */
+/** What a page asks the person for that a pairing may set (0.18.0), as the browser's site settings name them. */
+export type SitePermissionType = 'location' | 'notifications' | 'camera' | 'microphone' | 'clipboard';
+export type SitePermissionSetting = 'allow' | 'block' | 'ask';
+
+/** A change of a pairing's site permissions (0.18.0): these permissions set on one origin of its sites, or with no
+ * `origin` on each of its sites and the pages it has open there; or everything the pairing set undone. */
+export type SitePermissionChange =
+  { types: SitePermissionType[]; setting: SitePermissionSetting; origin?: string } | { reset: true };
+
+/** A site of a pairing (0.11.0): a host as the relay cleans it (lower case, no trailing dot, an international name in
+ * its `xn--` form). A name covers its subdomains label by label; an IP address (0.18.0, an IPv6 one in brackets) or a
+ * name with no dot other than `localhost` is held exactly. `write` false is Read: the browser sends the site only GET,
+ * HEAD and OPTIONS requests from the agent's tabs. Lists of sites are sorted by host. */
 export interface Site {
   host: string;
   write: boolean;

@@ -5,6 +5,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { VERSION } from '../version/version.ts';
 import { checkAnswer, GrantError, keptGrant, type PairGrant, SITES_REQUIRED, type Site, takeSites } from './grant.ts';
+import { madeSince, SITE_POWERS_SINCE } from './made-since.ts';
+import { isLocalNetworkHost } from './site-names.ts';
 
 /** How long a link can be answered. */
 export const CODE_MS = 10 * 60_000;
@@ -76,6 +78,9 @@ export interface RemoteKept {
 
 /** Why a stored pairing that names no sites ended when the relay loaded, once sites are required. */
 export const UNSCOPED = 'it was made before Tabrika 0.11.0 and names no sites';
+/** Why a live pairing made before 0.18.0 that names a local address ended as the relay read it. */
+export const LOCAL_BEFORE =
+  'it was made before Tabrika 0.18.0, when no local address opened, and names one: ask the person for a new pairing';
 /** Why a remote link ended (0.12.0): its agent never connected in 60 seconds; a sixth link waited for an answer with
  * its agent connected; a signature or the code's commitment did not check; three wrong codes; the person forgot the
  * agent's key. */
@@ -220,8 +225,8 @@ export class Pairings {
     this.load();
   }
 
-  /** The pairings ended at load, each once: those that name no sites (`sitesRequired`), whose tabs the relay closes
-   * and whose person it tells, and the remote links that waited for the person (`RESTARTED`); the relay ends the room
+  /** The pairings ended at load, each once: those that name no sites (`sitesRequired`) and those made before 0.18.0 that
+   * name a local address (`LOCAL_BEFORE`), whose tabs the relay closes and whose person it tells, and the remote links that waited for the person (`RESTARTED`); the relay ends the room
    * of each. */
   takeEndedAtLoad(): EndedAtLoad[] {
     const ended = this.endedAtLoad;
@@ -584,6 +589,13 @@ export class Pairings {
         this.finish(pairing, 'ended', UNSCOPED, false);
         this.endedAtLoad.push({ pairing, ...(room === undefined ? {} : { room }) });
       }
+      // A site such as `nas.lan` could be kept before 0.18.0 and never opened: the person allowed that. It would open
+      // now, so the pairing ends.
+      if ((pairing.state === 'waiting' || pairing.state === 'allowed') && keptLocalBefore(pairing)) {
+        const room = pairing.remote === undefined ? undefined : { ...pairing.remote };
+        this.finish(pairing, 'ended', LOCAL_BEFORE, false);
+        this.endedAtLoad.push({ pairing, ...(room === undefined ? {} : { room }) });
+      }
       // The Write sites allowed (0.13.0) count only as Write sites of the pairing.
       if (pairing.writeAllowed !== undefined) {
         const writes = new Set((pairing.sites ?? []).filter(({ write }) => write).map(({ host }) => host));
@@ -605,6 +617,12 @@ export class Pairings {
     renameSync(next, this.file);
   }
 }
+
+/** Whether a stored pairing names a local address and was made before one could open (0.18.0). */
+const keptLocalBefore = (pairing: Pairing): boolean =>
+  !madeSince(pairing.version, SITE_POWERS_SINCE) &&
+  readable(pairing) &&
+  (pairing.sites ?? []).some(({ host }) => isLocalNetworkHost(host));
 
 /** Whether a stored pairing's sites can be read as an ask's (grant.ts `takeSites`). */
 function readable(pairing: Pairing): boolean {

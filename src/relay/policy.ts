@@ -1,9 +1,12 @@
 // What agents may do in the person's browser, whatever they ask. A guardrail against a confused or misled agent, not a
 // security boundary: an agent that holds the token can still run JavaScript in any tab it sees (Runtime.evaluate). A
-// paired agent gets the same list on the sites the person kept on its card, less what grant.ts names (traces, the
-// clipboard keys); the checks there and in cookies.ts (cookies and site data, from 0.16.0), and the browser's own rules
-// (the extension), hold it to those sites.
+// paired agent gets the same list on the sites the person kept on its card, less what grant.ts names (traces), and from
+// 0.18.0 its sites' permissions too (permissions.ts); the checks there and in cookies.ts (cookies and site data, from
+// 0.16.0), and the browser's own rules (the extension), hold it to those sites.
+import type { Site } from '../../extension/src/protocol.ts';
 import { SITE_DATA_METHODS } from './cookies.ts';
+import { PERMISSION_METHODS } from './permissions.ts';
+import { covers, isLocalNetworkHost, ownPortRefusal } from './site-names.ts';
 
 /** Answered with an empty result and never run: they would bring the browser forward, change its windows, or change
  * where it saves files. */
@@ -19,16 +22,9 @@ const DROPPED = new Set([
   'Page.setDownloadBehavior',
 ]);
 
-/** Site permissions and the person's clipboard stay closed, as before 0.16.0, until it is picked how far they open:
- * the permission methods are refused by name to every agent (`BLOCKED`), and the copy, cut and paste keys to a paired
- * one (grant.ts). Opening them is a change of these two: per-site permissions on a pairing's kept sites with the
- * clipboard still closed, or both open. */
-const PERMISSIONS = ['Browser.grantPermissions', 'Browser.setPermission', 'Browser.resetPermissions'];
-export const CLIPBOARD_CLOSED: boolean = true;
-
-/** Refused by name to every agent, paired or not: they turn off the browser's certificate checks, or change a site's
- * permissions (`PERMISSIONS`). */
-const BLOCKED = new Set(['Security.setIgnoreCertificateErrors', ...PERMISSIONS]);
+/** Refused by name: turning off the browser's certificate checks to every agent, paired or not, and changing a site's
+ * permissions to every one but a pairing made on 0.18.0 or later, for its own sites (agent.ts, permissions.ts). */
+const BLOCKED = new Set(['Security.setIgnoreCertificateErrors', ...PERMISSION_METHODS]);
 
 /** The only methods that run: the ones agent-browser sends for its commands, read from its program and from a debug run
  * of every command (agent-browser 0.45), plus the turn-off of each domain it turns on, and the cookie and storage
@@ -132,8 +128,8 @@ export const DROPPED_METHODS: ReadonlySet<string> = DROPPED;
  * the relay answers itself (agent.ts), and never reaches a tab's debugger. */
 const TAB_TARGET = new Set(['Target.setAutoAttach', 'Target.getTargetInfo']);
 
-/** run: on the allow list. drop: answered empty. blocked: the browser's certificate checks or a site's permissions.
- * unknown: anything else, refused by name. */
+/** run: on the allow list. drop: answered empty. blocked: the browser's certificate checks, or a site's permissions,
+ * which agent.ts still runs for a pairing made on 0.18.0 or later. unknown: anything else, refused by name. */
 export type Verdict = 'run' | 'drop' | 'blocked' | 'unknown';
 
 export function verdict(method: string, scope: 'browser' | 'tab' = 'browser'): Verdict {
@@ -179,74 +175,18 @@ export function pairingRefusal(method: string, params: Record<string, unknown>):
   return refused ? 'tabrika: agents never open an extension page or a pairing link' : undefined;
 }
 
-/** An IPv4 address the browser reads as this computer's, a private network's or a link-local one: 0/8 (0.0.0.0 reaches
- * this computer), 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16 and 100.64/10 (a carrier's or a private overlay
- * network's shared space). */
-function localIpv4(parts: readonly number[]): boolean {
-  const [a = -1, b = -1] = parts;
-  return (
-    a === 0 ||
-    a === 127 ||
-    a === 10 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 169 && b === 254) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
-}
-
-/** Names only this computer or a local network answers to: these, and any name under one of `LOCAL_SUFFIXES`. */
-const LOCAL_NAMES = new Set(['localhost', 'localhost.localdomain', 'home.arpa']);
-const LOCAL_SUFFIXES = ['.localhost', '.local', '.lan', '.internal', '.home.arpa'];
-
-/** The 8 groups of an IPv6 address as the URL parser writes it (`::1`, `fe80::1`, `::ffff:7f00:1`); undefined when it
- * is not one. */
-function ipv6Groups(text: string): number[] | undefined {
-  const halves = text.split('::');
-  if (halves.length > 2) return undefined;
-  const read = (half: string | undefined) => (half === undefined || half === '' ? [] : half.split(':'));
-  const head = read(halves[0]);
-  const tail = read(halves[1]);
-  const missing = 8 - head.length - tail.length;
-  if (halves.length === 1 ? missing !== 0 : missing < 1) return undefined;
-  const groups = [...head, ...Array<string>(halves.length === 1 ? 0 : missing).fill('0'), ...tail];
-  if (!groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))) return undefined;
-  return groups.map((group) => Number.parseInt(group, 16));
-}
-
-/** Whether a host, as the URL parser gives it, names this computer, a private network or a link-local address:
- * `localhost`, `localhost.localdomain`, a name with no dot (`router`, `ip6-localhost`), a `.localhost`, `.local`,
- * `.lan`, `.internal` or `.home.arpa` name, an IPv4 address above, or the IPv6 loopback, unspecified, fc00::/7,
- * fe80::/10 and an IPv4 address mapped into IPv6. It reads the name only: a public name that resolves to a local address
- * is not caught. */
-export function isLocalNetworkHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, '');
-  if (LOCAL_NAMES.has(host) || LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return localIpv4(host.split('.').map(Number));
-  // a name with no dot is one of the local network's (the browser and the network complete it), never a public site
-  if (!host.startsWith('[') || !host.endsWith(']')) return host !== '' && !host.includes('.');
-  const groups = ipv6Groups(host.slice(1, -1));
-  if (groups === undefined) return true; // an IPv6 form the parser would not write: never let it through
-  const [first = 0] = groups;
-  const allZero = (from: number, to: number) => groups.slice(from, to).every((group) => group === 0);
-  if (allZero(0, 7) && (groups[7] === 0 || groups[7] === 1)) return true; // :: and ::1
-  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return true;
-  if (allZero(0, 5) && groups[5] === 0xffff) {
-    const [high = 0, low = 0] = groups.slice(6);
-    return localIpv4([high >> 8, high & 0xff, low >> 8, low & 0xff]);
-  }
-  return false;
-}
-
-/** For a paired agent: why the command is refused, or undefined. It opens no page on this computer, on a private
- * network or on a link-local address (the person's own and the office's web services, the relay's own pages), by
- * `Page.navigate` or `Target.createTarget`. A guard on the addresses the agent names, not a sandbox: a public name that
- * resolves to a local address, or a site that redirects to one, is not caught. An agent with the relay token is not
- * held to this. */
+/** For a paired agent: why the command is refused, or undefined. By `Page.navigate` or `Target.createTarget` it opens no
+ * page on this computer, on a private network or on a link-local address (the person's own and the office's web
+ * services), but one of a site the person kept on its card (`sites`, 0.18.0), and none on Tabrika's own port
+ * (`ownPort`), whatever the host. A guard on the addresses the agent names, not a sandbox: a public name that resolves
+ * to a local address, or a site that redirects to one, is not caught. An agent with the relay token is not held to
+ * this. */
 export function localNetworkRefusal(
   agent: string,
   method: string,
   params: Record<string, unknown>,
+  sites: readonly Site[] = [],
+  ownPort?: number,
 ): string | undefined {
   if (method !== 'Target.createTarget' && method !== 'Page.navigate') return undefined;
   if (typeof params.url !== 'string' || params.url === '') return undefined;
@@ -258,9 +198,11 @@ export function localNetworkRefusal(
   }
   // a paired agent opens web addresses only: its sites (grant.ts, openRefusal) refuse every other scheme, in their own words
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
-  return isLocalNetworkHost(url.hostname)
-    ? `tabrika: ${agent} may not open local or private network addresses`
-    : undefined;
+  const host = url.hostname.replace(/\.$/, '');
+  if (isLocalNetworkHost(host) && !sites.some((site) => covers(site.host, host))) {
+    return `tabrika: ${agent} may not open local or private network addresses the person did not allow; ask them for a new pairing that names ${host}`;
+  }
+  return ownPortRefusal(agent, url, ownPort);
 }
 
 /** A path on another computer's shared folder: `\\host\share`, `//host/share`, and the `\\?\` and `\\.\` device forms. */

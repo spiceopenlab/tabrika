@@ -12,16 +12,19 @@ import type { Config } from '../src/relay/config.ts';
 import {
   checkCommand,
   cleanSite,
+  covers,
   grantText,
   parseSites,
   redactEvent,
   SCOPED_DROPS,
   SCOPED_METHODS,
+  sitesFromText,
   sitesText,
+  takeSites,
   Worlds,
 } from '../src/relay/grant.ts';
 import { GUARD_BINDING } from '../src/relay/guard.ts';
-import { type Pairing, Pairings, UNSCOPED } from '../src/relay/pairing.ts';
+import { LOCAL_BEFORE, type Pairing, Pairings, UNSCOPED } from '../src/relay/pairing.ts';
 import { ALLOWED_METHODS, DROPPED_METHODS, verdict } from '../src/relay/policy.ts';
 import { CLOSE_TABS_MS, NOT_HELD, Relay } from '../src/relay/relay.ts';
 import { randomId, randomSecret, seatHash } from '../src/relay/remote.ts';
@@ -102,7 +105,52 @@ describe('the sites an agent asks for', () => {
     assert.deepEqual(parseSites(['mail.example.com,crm.example.com'], []), [CRM_READ, MAIL], 'a comma list');
   });
 
-  it('refuses what is not one public site, each with its own line', () => {
+  it('takes an address of this computer or a private network as a site, held exactly, and shows it so (AT20)', () => {
+    const asked = '192.168.1.10,[fd00::1],localhost,nas,nas.local,printer.lan,router.home.arpa,db.internal';
+    const box = parsePairArgs(['box', '--read', asked, ...FILE], {});
+    assert.ok(typeof box !== 'string', String(box));
+    assert.deepEqual(
+      box.sites?.map(({ host }) => host),
+      ['192.168.1.10', '[fd00::1]', 'db.internal', 'localhost', 'nas', 'nas.local', 'printer.lan', 'router.home.arpa'],
+    );
+    assert.deepEqual(box.notes ?? [], []);
+    const sites = parseSites([asked], []);
+    assert.deepEqual(sitesFromText(sitesText(sites)), sites, "a remote link's sites part carries them");
+    assert.deepEqual(takeSites(sites), sites, 'POST /pair takes them');
+    for (const [value, host] of [
+      ['http://192.168.1.10:8080/login', '192.168.1.10'],
+      ['0xC0A8010A', '192.168.1.10'],
+      ['http://[FD00:0:0::1]:3000/', '[fd00::1]'],
+      ['http://localhost:3000/', 'localhost'],
+      ['NAS', 'nas'],
+      ['8.8.8.8', '8.8.8.8'],
+    ] as const) {
+      const notes: string[] = [];
+      assert.deepEqual(parseSites([value], [], notes), [{ host, write: false }]);
+      assert.deepEqual(notes, value === host ? [] : [`tabrika: took ${host} from ${value}`], value);
+    }
+  });
+
+  it('covers an IP address and a name with no dot exactly, and localhost and other names with their subdomains', () => {
+    for (const [site, host, covered] of [
+      ['192.168.1.10', '192.168.1.10', true],
+      ['192.168.1.10', '192.168.1.11', false],
+      ['192.168.1.10', 'x.192.168.1.10', false],
+      ['[fd00::1]', '[fd00::1]', true],
+      ['[fd00::1]', '[fd00::2]', false],
+      ['nas', 'nas', true],
+      ['nas', 'x.nas', false],
+      ['nas', 'nas2', false],
+      ['nas.local', 'x.nas.local', true],
+      ['localhost', 'app.localhost', true],
+      ['crm.example.com', 'app.crm.example.com', true],
+      ['crm.example.com', 'notcrm.example.com', false],
+    ] as const) {
+      assert.equal(covers(site, host), covered, `${site} and ${host}`);
+    }
+  });
+
+  it('refuses what is not one site, each with its own line', () => {
     const long = (n: number, length: number) => {
       const tail = `.s${n}.example`;
       const body = Array.from({ length: length - tail.length }, (_, at) => (at % 50 === 49 ? '.' : 'x')).join('');
@@ -111,26 +159,20 @@ describe('the sites an agent asks for', () => {
     const chars = [...Array.from({ length: 9 }, (_, n) => long(n, 200)), long(9, 201)];
     assert.equal(chars.join('').length, 2001);
     const cases: [string[], string][] = [
-      [
-        ['10.0.0.1'],
-        'tabrika: 10.0.0.1 cannot be asked: it is an IP address; Tabrika holds agents to public site names',
-      ],
-      [
-        ['localhost'],
-        'tabrika: localhost cannot be asked: it is this computer; Tabrika holds agents to public site names',
-      ],
+      ...['local', 'lan', 'internal', 'home.arpa'].map((host): [string[], string] => [
+        [host],
+        `tabrika: ${host} cannot be asked: it is every computer of a local network; ask the exact one, such as nas.${host}`,
+      ]),
       [
         ['app.localhost'],
-        'tabrika: app.localhost cannot be asked: it is this computer; Tabrika holds agents to public site names',
+        'tabrika: app.localhost cannot be asked: it is this computer; ask localhost, which covers it',
       ],
+      [['fd00::1'], 'tabrika: fd00::1 cannot be asked: write an IPv6 address in brackets, such as [fd00::1]'],
       [
-        ['printer.local'],
-        'tabrika: printer.local cannot be asked: it is a local network name; Tabrika holds agents to public site names',
+        ['192.168.1.300'],
+        'tabrika: 192.168.1.300 cannot be asked: it is not a site name; give a host such as crm.example.com',
       ],
-      [
-        ['db.internal'],
-        'tabrika: db.internal cannot be asked: it is a local network name; Tabrika holds agents to public site names',
-      ],
+      [['nas', 'x.nas'], 'tabrika: x.nas cannot be asked: it is under nas, also asked; ask only the one you need'],
       [
         ['exa mple.com'],
         'tabrika: exa mple.com cannot be asked: it is not a site name; give a host such as crm.example.com',
@@ -147,7 +189,7 @@ describe('the sites an agent asks for', () => {
         ['or.mu'],
         'tabrika: or.mu cannot be asked: strangers hold sites under it; ask the exact site, such as app.or.mu',
       ],
-      [['com'], 'tabrika: com cannot be asked: it has no dot; Tabrika holds agents to public site names'],
+      [['com'], 'tabrika: com cannot be asked: strangers hold sites under it; ask the exact site, such as app.com'],
       [
         ['*.example.com'],
         'tabrika: *.example.com cannot be asked: a * names no one site; name each site this task needs',
@@ -200,7 +242,7 @@ describe('the sites an agent asks for', () => {
       assert.deepEqual(
         cleanSite(host),
         {
-          refused: `tabrika: ${host} cannot be asked: it can point at this computer or a private network address; Tabrika holds agents to public site names`,
+          refused: `tabrika: ${host} cannot be asked: it can point at any address of this computer or a private network; ask that address itself`,
         },
         host,
       );
@@ -679,8 +721,14 @@ describe('what a scoped pairing runs', () => {
     ]) {
       assert.match(
         String(checkCommand(grant, 'Input.dispatchKeyEvent', key, 'crm.example.com')),
-        /^tabrika: my-agent may not use Input\.dispatchKeyEvent with a copy, cut or paste key in a pairing scoped to sites: /,
+        /^tabrika: my-agent may not use Input\.dispatchKeyEvent with a copy, cut or paste key in a pairing made before Tabrika 0\.18\.0: /,
         JSON.stringify(key),
+      );
+      const since = { ...grant, clipboard: true };
+      assert.equal(checkCommand(since, 'Input.dispatchKeyEvent', key, 'crm.example.com'), undefined, 'from 0.18.0');
+      assert.match(
+        String(checkCommand(since, 'Input.dispatchKeyEvent', key, 'news.example.org')),
+        /in a tab outside its sites \(news\.example\.org\)/,
       );
     }
     for (const key of [
@@ -705,7 +753,7 @@ describe('what a scoped pairing runs', () => {
     }
   });
 
-  it('opens its sites alone, refuses by name what reads the clipboard or another world, and passes Fetch.disable', () =>
+  it('opens its sites alone, refuses by name what reads another world, and passes Fetch.disable', () =>
     withRelay({}, async (ctx) => {
       const { token } = await scoped(ctx);
       const mine = await connected(ctx, token);
@@ -782,8 +830,6 @@ describe('what a scoped pairing runs', () => {
         ['Page.navigateToHistoryEntry', { entryId: 1 }],
         ['Input.dispatchDragEvent', { type: 'drop', x: 1, y: 1, data: { items: [], dragOperationsMask: 1 } }],
         ['Runtime.getIsolatedWorld', {}],
-        ['Input.dispatchKeyEvent', { type: 'keyDown', commands: ['paste'] }],
-        ['Input.dispatchKeyEvent', { type: 'keyDown', key: 'v', code: 'KeyV', modifiers: 4 }],
         ['Runtime.evaluate', { expression: 'document.cookie', contextId: 9 }],
         ['Runtime.evaluate', { expression: 'document.cookie', uniqueContextId: 'u9' }],
         ['Network.getResponseBody', { requestId: 'R1' }],
@@ -829,6 +875,95 @@ describe('what a scoped pairing runs', () => {
         'the tab outside its sites',
       );
       assert.equal(await navigate('https://crm.example.com/back'), undefined, 'back to a kept site');
+      mine.close();
+    }));
+
+  it('copies and pastes in a tab on its sites in a pairing made from 0.18.0 on, and in no older one', () =>
+    withRelay({}, async (ctx) => {
+      const { link, token } = await scoped(ctx);
+      const keys = [
+        { type: 'keyDown', commands: ['paste'] },
+        { type: 'keyDown', key: 'c', code: 'KeyC', modifiers: 2 },
+        { type: 'keyDown', key: 'x', code: 'KeyX', modifiers: 4 },
+        { type: 'keyDown', key: 'v', code: 'KeyV', modifiers: 4 },
+      ];
+      const press = async (mine: AgentClient, session: string) => {
+        const said: (string | undefined)[] = [];
+        for (const key of keys) said.push((await mine.call('Input.dispatchKeyEvent', key, session)).error?.message);
+        return said;
+      };
+      const mine = await connected(ctx, token);
+      const { sessionId, tab } = await tabOf(ctx, mine);
+      assert.deepEqual(await press(mine, sessionId), [undefined, undefined, undefined, undefined]);
+      assert.deepEqual(
+        sentWith(ctx.brave, 'Input.dispatchKeyEvent').map(({ params }) => params),
+        keys,
+        'as the agent sent them',
+      );
+      ctx.brave.send({ event: 'tabUpdated', target: { ...tab, url: 'https://news.example.org/landing' } });
+      await until(
+        async () => (await press(mine, sessionId)).every((said) => said?.includes('in a tab outside its sites')),
+        'the tab outside its sites',
+      );
+      mine.close();
+      const pairing = store(ctx.relay).live(link.id);
+      assert.ok(pairing !== undefined);
+      pairing.version = '0.17.0';
+      const older = await connected(ctx, token);
+      const { sessionId: session } = await tabOf(ctx, older);
+      const before = ctx.brave.sent('command').length;
+      const [commands, ...rest] = await press(older, session);
+      assert.equal(
+        commands,
+        "tabrika: my-agent may not use Input.dispatchKeyEvent with commands in a pairing made before Tabrika 0.18.0: a paste reads the person's clipboard",
+      );
+      for (const said of rest) assert.match(String(said), /with a copy, cut or paste key in a pairing made before/);
+      assert.equal(ctx.brave.sent('command').length, before, 'none of them reached the browser');
+      older.close();
+    }));
+
+  it("opens the local addresses the person kept alone, and never Tabrika's own port (AT20)", () =>
+    withRelay({}, async (ctx) => {
+      const hosts = ['192.168.1.10', '[fd00::1]', 'localhost', 'nas', 'nas.local', 'printer.lan', 'router.home.arpa'];
+      const sites = hosts.map((host) => ({ host, write: false }));
+      const link = await ask(ctx.relay, { agent: 'my-agent', sites });
+      await opened(ctx.brave, link);
+      answer(ctx.brave, link, { sites, forMs: HOUR });
+      const mine = await connected(ctx, String((await taken(ctx.relay, link)).token));
+      const { targetId } = await mine.run('Target.createTarget', { url: 'http://192.168.1.10/' });
+      const sessionId = await mine.attach(String(targetId));
+      const navigate = async (url: string) => (await mine.call('Page.navigate', { url }, sessionId)).error?.message;
+      for (const host of [...hosts, 'app.localhost', 'x.nas.local']) {
+        assert.equal(await navigate(`http://${host}:8080/`), undefined, host);
+      }
+      for (const host of ['192.168.1.11', '[fd00::2]', '127.0.0.1', 'nas2', 'x.printer', 'router2.home.arpa']) {
+        assert.match(String(await navigate(`http://${host}/`)), /^tabrika: my-agent may not open /, host);
+      }
+      const { port } = ctx.relay.config;
+      const own = `tabrika: my-agent may not open port ${port}: it is Tabrika's own`;
+      assert.equal(await navigate(`http://localhost:${port}/`), own);
+      assert.equal(await navigate(`https://nas.local:${port}/x`), own);
+      const created = await mine.call('Target.createTarget', { url: `http://localhost:${port}/` });
+      assert.equal(created.error?.message, own);
+      // the page's own ask for a new tab, through the relay's guard
+      const tab = [...ctx.brave.tabs.values()].find((each) => each.targetId === targetId);
+      const opensBefore = ctx.brave.sent('openTab').length;
+      for (const payload of [`http://localhost:${port}/`, 'http://192.168.1.11/', 'http://nas/next']) {
+        ctx.brave.event({
+          tabId: tab?.tabId ?? 0,
+          method: 'Runtime.bindingCalled',
+          params: { name: GUARD_BINDING, payload },
+        });
+      }
+      await until(() => ctx.brave.sent('openTab').length > opensBefore || undefined, 'the guarded tab');
+      await pause(50);
+      assert.deepEqual(
+        ctx.brave
+          .sent('openTab')
+          .slice(opensBefore)
+          .map(({ url }) => url),
+        ['http://nas/next'],
+      );
       mine.close();
     }));
 });
@@ -1108,7 +1243,7 @@ describe('what a pairing runs on its sites, as a local agent does (0.14.0)', () 
       );
       assert.equal(
         await navigate('http://192.168.1.10/'),
-        'tabrika: my-agent may not open local or private network addresses',
+        'tabrika: my-agent may not open local or private network addresses the person did not allow; ask them for a new pairing that names 192.168.1.10',
       );
       assert.deepEqual(sentWith(ctx.brave, 'DOM.setFileInputFiles'), [], 'no upload reached the browser');
       // The MCP server's agents still work with the web only.
@@ -1309,7 +1444,7 @@ describe('what a pairing runs on its sites, as a local agent does (0.14.0)', () 
       local.close();
     }));
 
-  it('sets extra headers, runs WebMCP on its sites alone, and is refused a trace and a paste (AT5)', () =>
+  it('sets extra headers, runs WebMCP on its sites alone, and is refused a trace (AT5)', () =>
     withRelay({}, async (ctx) => {
       const { token } = await scoped(ctx);
       const mine = await connected(ctx, token);
@@ -1336,8 +1471,6 @@ describe('what a pairing runs on its sites, as a local agent does (0.14.0)', () 
         (await mine.call('Tracing.start', {}, sessionId)).error?.message,
         "tabrika: my-agent may not use Tracing.start in a pairing scoped to sites: a trace taken from a tab records the browser's other tabs",
       );
-      const paste = await mine.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'v', modifiers: 4 }, sessionId);
-      assert.match(String(paste.error?.message), /with a copy, cut or paste key/);
       ctx.brave.send({ event: 'tabUpdated', target: { ...tab, url: 'https://news.example.org/landing' } });
       await until(
         async () =>
@@ -1559,6 +1692,9 @@ describe('pairings made before sites', () => {
         remoteId,
       ),
       pairing('kept-agent', { sites: [CRM] }),
+      // `nas.lan` could be kept before 0.18.0 and never opened; from 0.18.0 the card says what it is
+      pairing('lan-agent', { version: '0.17.0', sites: [CRM, { host: 'nas.lan', write: false }] }),
+      pairing('new-lan-agent', { version: '0.18.0', sites: [{ host: 'nas.lan', write: false }] }),
     ];
     writeFileSync(join(home, 'pairings.json'), `${JSON.stringify({ v: 1, pairings }, null, 2)}\n`, { mode: 0o600 });
     return { remoteId, browserSeat };
@@ -1595,6 +1731,8 @@ describe('pairings made before sites', () => {
         'empty-agent': `ended: ${UNSCOPED}`,
         'text-agent': `ended: ${UNSCOPED}`,
         'kept-agent': 'allowed',
+        'lan-agent': `ended: ${LOCAL_BEFORE}`,
+        'new-lan-agent': 'allowed',
       });
       await relay.listen();
       await until(
@@ -1608,7 +1746,7 @@ describe('pairings made before sites', () => {
           ),
         'the remote room ended',
       );
-      for (const agent of ['old-agent', 'empty-agent', 'text-agent']) {
+      for (const agent of ['old-agent', 'empty-agent', 'text-agent', 'lan-agent']) {
         assert.ok(
           notices.includes(`Tabrika: ${agent}'s pairing with ${BRAVE} ended. Its tabs close.`),
           `${agent}: ${notices.join(' | ')}`,
@@ -1616,12 +1754,12 @@ describe('pairings made before sites', () => {
       }
       // Their browser connects: their tabs close.
       brave = await FakeExtension.connect(at.socketPath, 'Brave Browser', VERSION, 'someone', undefined, INSTALL);
-      for (const agent of ['old-agent', 'empty-agent', 'text-agent', 'kept-agent'])
+      for (const agent of ['old-agent', 'empty-agent', 'text-agent', 'lan-agent', 'kept-agent'])
         brave.addTab(`https://${agent}.example`, agent);
       const ended = store(relay).allowed().length;
-      assert.equal(ended, 1, 'kept-agent alone is live');
-      await until(() => brave?.sent('closeTabs').length === 3 || undefined, 'closeTabs for each', 3000);
-      await until(() => brave?.sent('closeTab').length === 3 || undefined, 'their tabs closed', 3000);
+      assert.equal(ended, 2, 'kept-agent and new-lan-agent are live');
+      await until(() => brave?.sent('closeTabs').length === 4 || undefined, 'closeTabs for each', 3000);
+      await until(() => brave?.sent('closeTab').length === 4 || undefined, 'their tabs closed', 3000);
       assert.deepEqual(
         [...brave.tabs.values()].map(({ agent }) => agent),
         ['kept-agent'],
@@ -1643,7 +1781,7 @@ describe('pairings made before sites', () => {
         store(relay)
           .allowed()
           .map(({ agent }) => agent),
-        ['old-agent', 'empty-agent', 'text-agent', 'kept-agent'],
+        ['old-agent', 'empty-agent', 'text-agent', 'kept-agent', 'new-lan-agent'],
       );
     } finally {
       await relay.close();

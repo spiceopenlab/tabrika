@@ -12,9 +12,10 @@ const LINK = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/pair\/([A-Za-z0-9_
  * the person deployed and saved (`tabrika meeting-point`): Tabrika names none of its own. The agent's name, the
  * pairing's length and its sites (0.11.0) ride in the fragment, which no server sees, and are bound into the first
  * connection's key: a link edited to show another name, length or site never pairs. The fragment reads as its first
- * three dot-separated fields, and the rest as the sites; a link of the older form has no sites part. */
+ * three dot-separated fields, and the rest as the sites, an IPv6 address among them in brackets (0.18.0); a link of the
+ * older form has no sites part. */
 const REMOTE = /^https:\/\/([A-Za-z0-9.-]+)\/pair\/([A-Za-z0-9_-]{22})#([^#]+)$/;
-const FRAGMENT = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{1,64})\.(\d{2,6})(?:\.([A-Za-z0-9.:,_-]{1,2100}))?$/;
+const FRAGMENT = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{1,64})\.(\d{2,6})(?:\.([A-Za-z0-9.:,_[\]-]{1,2100}))?$/;
 
 /** A remote pairing's link, as the agent makes it and the browser reads it. */
 export interface RemoteLink {
@@ -404,7 +405,22 @@ const byHost = (a: { host: string }, b: { host: string }): number => (a.host < b
 
 /** What Read and Write give, in the page's words. */
 export const READ_WORDS = 'Opens and reads pages; forms and saves are blocked';
-export const WRITE_WORDS = 'Also sends forms and saves changes';
+export const WRITE_WORDS = 'Also sends forms, saves changes and reads sign-in cookies';
+/** What a site on this computer or a private network adds to them (0.18.0). */
+export const OWN_NETWORK_WORDS = 'It is on this computer or your own network.';
+
+/** The hosts of this computer or a private network, by the name alone, as the browser's rules read them (grant-rules.ts
+ * `LOCAL_ADDRESSES`): a name with no dot, one under a local suffix, a private IPv4 or IPv6 address. */
+const OWN_NETWORK = new RegExp(
+  `^(?:${[
+    '[^.[]+',
+    '(?:.+\\.)?(?:localhost|local|lan|internal|home\\.arpa|localhost\\.localdomain)',
+    '(?:0|10|127)\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9.]+|169\\.254\\.[0-9.]+',
+    '100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9.]+',
+    '\\[(?:::1?|::ffff:[0-9a-f:.]+|f[cd][0-9a-f]{2}:[0-9a-f:.]*|fe[89ab][0-9a-f]:[0-9a-f:.]*)\\]',
+  ].join('|')})$`,
+);
+export const onOwnNetwork = (host: string): boolean => OWN_NETWORK.test(host);
 
 /** What the agent asked: its sites, and the length it asked (`askedForMs`, none from an older relay). */
 export interface GrantAsk {
@@ -1507,12 +1523,13 @@ function siteChoice(
   const sites = [...ask.sites].sort(byHost).map((asked): SiteRow => {
     const picked = choice.sites.find(({ host }) => host === asked.host);
     const write = asked.write && picked?.write === true;
+    const words = write ? WRITE_WORDS : READ_WORDS;
     return {
       host: asked.host,
       kept: picked?.kept === true,
       write,
       askedWrite: asked.write,
-      words: write ? WRITE_WORDS : READ_WORDS,
+      words: onOwnNetwork(asked.host) ? `${words}. ${OWN_NETWORK_WORDS}` : words,
     };
   });
   const summary = changeText(ask, choice);

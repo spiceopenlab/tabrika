@@ -5,6 +5,31 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.18.0 (2026-12-21)
+
+- **On a Write site, a paired agent reads the sign-in cookies in full, once you allowed its first change there.** It
+  gets the value of that site's own `HttpOnly` cookies, its subdomains' included. The value stays hidden, marked
+  `valueWithheld`, on a Read site, before the first change's Allow, for a parent domain's cookie, and for an agent with
+  the relay token; network events still lose their cookie and sign-in headers. That value is your sign-in and outlives
+  the pairing: signing out on the site ends it. The card says so beside Write.
+- **A paired agent copies and pastes.** The copy, cut and paste keys work in a tab on its sites, and reach your
+  clipboard.
+- **A paired agent sets its own sites' permissions.** Location (with the computer's own location setting on),
+  notifications, camera, microphone and clipboard, with `Browser.setPermission`, `Browser.grantPermissions` and
+  `Browser.resetPermissions`, which `set geo` sends too. It never changes a setting you chose, never another site's, and
+  what it set is undone when the pairing ends. While it lasts it holds in your own tabs on that site too. The extension
+  asks Chrome for one more permission, `contentSettings`: if the browser turned Tabrika off after the update, turn it on
+  again on its extensions page.
+- **A paired agent opens a local address you keep on the card.** An agent may ask for an IP address, `localhost`, a name
+  with no dot (`nas`), or a name under `.local`, `.lan`, `.internal` or `.home.arpa`, and the card says it is on this
+  computer or your own network. An IP address and a name with no dot open exactly, never a neighbour; every other local
+  address stays closed.
+- **Tabrika's own port is closed to a pairing's tabs.** The browser blocks it there on every host, and the relay refuses
+  it by name.
+- **A pairing keeps the rules it was allowed under.** One made before 0.18.0 gets no sign-in cookie's value, no copy or
+  paste key and no site permission until it ends; make a new one to have them. One that kept a local name such as
+  `nas.lan`, which never opened, ends with the update.
+
 ## 0.17.0 (2026-12-20)
 
 - **A paired agent, local or remote, works in the frames and workers of its sites.** Tabrika attaches the frames and

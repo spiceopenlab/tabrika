@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.17.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.18.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.17.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.18.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -180,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.17.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.18.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -343,16 +343,20 @@ What a pairing gives the agent:
 - **On those sites, what an agent on your computer does (0.14.0).** Local or remote, it gets the relay's whole list
   there: network mocks and rewrites, extra headers, PDFs as streams, downloads (into your downloads folder, their bytes
   to the agent from 0.15.0), uploads of files it sends (`tabrika upload`, 0.15.0) and WebMCP. Its limit is what you
-  allow: its sites, Read or Write each, and a Write site's first change. From 0.16.0 it reads its sites' cookies, never
-  a sign-in cookie's value, and changes cookies and site storage on a Write site once you allowed its first change.
-  From 0.17.0 it works in the frames and workers of its sites too: a frame whose own address is on one of its sites,
-  its service worker off, and a dedicated worker of its pages from one of its sites, never another site's frame or
-  worker nor a service or shared worker. A trace is refused to it, as one records your other tabs.
-- **Kept off addresses that name your own network.** It may not open an address that names this computer, a private
-  network or a link-local one: `localhost`, a name with no dot (`router`), `.local`, `.lan`, `.internal` and
-  `.home.arpa` names, `127.0.0.1`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `100.64.x.x` to
-  `100.127.x.x`, `169.254.x.x` and their IPv6 kin. This is a guard on the addresses the agent names, not a sandbox: a
-  public name that resolves to a local address, or a site that redirects to one, is not caught.
+  allow: its sites, Read or Write each, and a Write site's first change. From 0.16.0 it reads its sites' cookies, and
+  changes cookies and site storage on a Write site once you allowed its first change. From 0.17.0 it works in the frames
+  and workers of its sites too: a frame whose own address is on one of its sites, its service worker off, and a
+  dedicated worker of its pages from one of its sites, never another site's frame or worker nor a service or shared
+  worker. From 0.18.0 it reads the full value of a Write site's own sign-in cookies once you allowed its first change
+  (everywhere else that value stays hidden), copies and pastes in its tabs, and sets its sites' permissions (location,
+  notifications, camera, microphone and clipboard), undone when the pairing ends. A trace is refused to it, as one
+  records your other tabs.
+- **Kept off addresses that name your own network, but the ones you keep on the card (0.18.0).** It may not open an
+  address that names this computer, a private network or a link-local one, unless the agent asked for it and you kept
+  it: `localhost`, a name with no dot (`router`), `.local`, `.lan`, `.internal` and `.home.arpa` names, `127.0.0.1`,
+  `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `100.64.x.x` to `100.127.x.x`, `169.254.x.x` and their IPv6
+  kin. Tabrika's own port opens to no pairing. This is a guard on the addresses the agent names, not a sandbox: a public
+  name that resolves to a local address, or a site that redirects to one, is not caught.
 - **For a set time.** 1 hour by default; the agent can ask for another length with `--for` (from 1 minute to 7 days),
   and you can pick another on the page. The time counts from your Allow.
 - **Seen and ended by you.** Your computer shows a notification at every Allow and every end. End it from the Tabrika icon's
@@ -371,13 +375,16 @@ From 0.11.0 a pairing names its sites, and the browser holds the agent to them.
 
 **What the agent names.** Each site is Read (`--read`) or Write (`--write`); both take a comma list and may be given
 more than once. A site covers its subdomains (`crm.example.com` covers `app.crm.example.com`, never
-`notcrm.example.com`). Give at least 1 and at most 20 sites, and only the ones the task needs: a site under another
-asked site, an IP address, `localhost`, a name with no dot, a `.local` or `.internal` name, a `*`, and the shared names
-under which strangers hold sites (`github.io`, `vercel.app`, `co.uk` and the like: ask the exact site, such as
-`app.github.io`) are refused, exit 2, each with the reason. A pasted web address is cut to its host and the command says
-so (`tabrika: took crm.example.com from https://crm.example.com/x`). `--for` is a length from 1 minute to 7 days, 1 hour
-when it is not given. With no site, `tabrika pair` exits 2: `tabrika: name the sites my-agent needs: --read <site> or
---write <site>`. There is no every-site ask.
+`notcrm.example.com`). From 0.18.0 a site can be on this computer or a private network: an IP address (an IPv6 one in
+brackets, quoted for the shell: `'[fd00::1]'`), `localhost`, a name with no dot (`nas`), or a name under `.local`,
+`.lan`, `.internal` or `.home.arpa`. An IP address and a name with no dot are that one address alone, and the port
+counts for nothing. Give at least 1 and at most 20 sites, and only the ones the task needs: a site under another asked
+site, a whole local suffix (`lan`), a `*`, and the shared names under which strangers hold sites (`com`, `github.io`,
+`vercel.app`, `co.uk` and the like: ask the exact site, such as `app.github.io`) are refused, exit 2, each with the
+reason. A pasted web address is cut to its host and the command says so
+(`tabrika: took crm.example.com from https://crm.example.com/x`). `--for` is a length from 1 minute to 7 days, 1 hour
+when it is not given. With no site, `tabrika pair` exits 2:
+`tabrika: name the sites my-agent needs: --read <site> or --write <site>`. There is no every-site ask.
 
 **What you can change on the Allow page.** Untick a site, lower a Write site to Read, or pick another length (15
 minutes, 1 hour, 8 hours, 1 day, 7 days, and the agent's own); the page sums up what you changed. You cannot add a site
@@ -394,16 +401,22 @@ use a tab:
   blocked. This is a rule on the browser's requests, not a promise that nothing changes on the site: a site that
   changes something on a GET still does. A Write site also gets forms and saves, but not at first: see The first
   change on a Write site, below.
-- The agent never sees a sign-in through the browser's debugging channel: it reads the cookies the browser sends to
-  its sites (a kept site's, its subdomains', and those of a parent domain the site sits under, such as `.example.com`)
-  but never a sign-in (`HttpOnly`) cookie's value (0.16.0), the cookie and `Authorization` headers are taken out of
-  the network events it hears, and it cannot read a response from a site that is not one of its sites, nor hear one of
-  its requests paused (the relay lets those go on). It cannot paste from your clipboard or change a site's
-  permissions. On a Read site, and on a Write site before you allowed its first change, a request it intercepts keeps
-  its method (GET, HEAD or OPTIONS), with no body and no method-override header; it never sends one to another host.
+- The agent reads the cookies the browser sends to its sites (a kept site's, its subdomains', and those of a parent
+  domain the site sits under, such as `.example.com`). The value of a sign-in (`HttpOnly`) cookie stays hidden, but for
+  a Write site's own cookies once you allowed its first change there (0.18.0). The cookie and `Authorization` headers
+  are taken out of the network events it hears, and it cannot read a response from a site that is not one of its sites,
+  nor hear one of its requests paused (the relay lets those go on). On a Read site, and on a Write site before you
+  allowed its first change, a request it intercepts keeps its method (GET, HEAD or OPTIONS), with no body and no
+  method-override header; it never sends one to another host.
 - It changes cookies, local storage and site data only on a Write site once you allowed its first change, or on one of
   its subdomains, never another site's or a parent domain's (0.16.0); it never clears every site's cache. A pairing
   made before 0.16.0 keeps its old rules, cookies and site data refused, until it ends.
+- Its copy, cut and paste keys work in a tab on its sites (0.18.0): a paste gives it what you last copied, a copy
+  replaces it. It sets its own sites' permissions, never one you set to Allow or Block yourself, and never another
+  site's; a permission it sets holds in your own tabs on that site too, until the pairing ends. A pairing made before
+  0.18.0 gets neither, nor a sign-in cookie's value, until it ends.
+- An address of this computer or your own network opens only when it is one of its sites, on every port but Tabrika's
+  own (0.18.0).
 - Its downloads land in your downloads folder, as yours do. It hears of the ones its own tabs started, never another
   pairing's, and not where they were saved; from 0.15.0 `tabrika download` takes their bytes through the relay.
 - It uploads only files it sent (0.15.0): it names its own files, `tabrika upload` sends them to the relay, which keeps
@@ -585,7 +598,7 @@ relay each prove they hold the token on before any message passes; [SECURITY.md]
 
 **What an agent can do:** whatever a script on the page can do, in the tabs it sees. By default that is only the tabs it
 opened; with `TABRIKA_TABS=all`, every tab. That includes reading the page, any cookie a page script can read, and
-from 0.16.0 the browser's cookies and site data through DevTools, never a sign-in (`HttpOnly`) cookie's value.
+from 0.16.0 the browser's cookies and site data through DevTools, with no value for a sign-in (`HttpOnly`) cookie.
 These defaults are kept by the `tabrika` command and the MCP server, not against a program that holds the token: it
 can ask for every tab. What it cannot do without you is use a name the browser profile has not allowed: a new name, and
 a name's first ask for every tab, wait for your click on the extension's own page (above). A name you allowed is
@@ -597,9 +610,10 @@ pages and upload any file you can read, as an agent with a shell could; the MCP 
 
 - it runs only the DevTools methods on its allow list (`src/relay/policy.ts`), the ones agent-browser sends for its
   commands, and refuses any other by name;
-- it refuses changing site permissions and turning off certificate checks, gives no agent the value of a sign-in
-  (`HttpOnly`) cookie when it reads cookies (0.16.0), and takes cookie headers out of the network events an agent gets
-  and of the headers it sets;
+- it refuses turning off certificate checks, and changing site permissions but to a paired agent on its own sites
+  (0.18.0); it hides the value of a sign-in (`HttpOnly`) cookie, but from a paired agent on a Write site whose first
+  change you allowed (0.18.0); and it takes cookie headers out of the network events an agent gets and of the headers it
+  sets;
 - for an agent limited to the web (the MCP server's), it refuses any address but http, https and about:blank, and
   putting a file of the computer in a form; a paired agent is held to its sites instead, and puts in a form only a file
   it sent with `tabrika upload` (from 0.15.0);

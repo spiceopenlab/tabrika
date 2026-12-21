@@ -339,6 +339,9 @@ export class FakeExtension {
   /** As a 0.11.0 extension does once its rules are set: each pairing with sites in a `pairings` list is held
    * (`grantHeld`). False stands for one that cannot hold them (no site access) or is older than 0.11.0. */
   holdsGrants = true;
+  /** What it answers a site permission change (0.18.0): nothing refused by default; undefined stands for an extension
+   * older than 0.18.0, whose reply holds no result. */
+  permissionAnswer: { refused?: string } | undefined = {};
   /** As a 0.12.0 extension: this profile's key, and the agent keys the person saved, by fingerprint. */
   readonly browserKey = testKey();
   readonly savedAgents = new Map<string, { name: string; since: string }>();
@@ -498,6 +501,8 @@ export class FakeExtension {
         return { result: { saved: this.savedAgents.has(request.fingerprint) } };
       case 'firstWriteConfirmed':
         return { result: null };
+      case 'sitePermission':
+        return { result: this.permissionAnswer };
     }
   }
 

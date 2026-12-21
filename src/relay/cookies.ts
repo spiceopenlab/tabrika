@@ -1,12 +1,14 @@
-// Cookies and site data (0.16.0). Every agent runs the cookie and storage methods, and none gets the value of a sign-in
-// cookie (`COOKIE_VALUES`). A pairing reads the cookies the browser sends to one of the sites the person kept on its
-// card, and changes cookies, storage and site data only on a Write site whose first change the person allowed, or on
-// one of its subdomains: never a parent domain's, a sibling's or another site's. A pairing made before 0.16.0 keeps
-// the refusals it was allowed under until it ends.
+// Cookies and site data (0.16.0). Every agent runs the cookie and storage methods. A pairing reads the cookies the
+// browser sends to one of the sites the person kept on its card, and changes cookies, storage and site data only on a
+// Write site whose first change the person allowed, or on one of its subdomains: never a parent domain's, a sibling's
+// or another site's. The value of a sign-in (HttpOnly) cookie reaches a pairing made on 0.18.0 or later for the cookies
+// it may change, and no other agent (`heardCookies`). A pairing made before 0.16.0 keeps the refusals it was allowed
+// under until it ends.
 import type { Site } from '../../extension/src/protocol.ts';
-import { compare } from '../version/version.ts';
 import type { Params } from './cdp.ts';
 import { firstChangeWaits } from './fetch-guard.ts';
+import { madeSince } from './made-since.ts';
+import { covers } from './site-names.ts';
 
 /** The cookie and storage methods, on the relay's allow list (policy.ts) from 0.16.0. */
 export const SITE_DATA_METHODS: ReadonlySet<string> = new Set([
@@ -44,48 +46,29 @@ export const COOKIE_CLEARS: ReadonlyMap<string, string> = new Map([
   ['Storage.clearCookies', 'Storage.getCookies'],
 ]);
 
-/** What an agent gets of a cookie's value. `withheld`: never the value of a sign-in (HttpOnly) cookie, which is
- * emptied and marked `valueWithheld`, for a pairing and for an agent with the relay token alike; the agent works signed
- * in through the browser, and the network events it hears keep losing their cookie and sign-in headers (policy.ts
- * `eventWithoutCookies`, grant.ts `redactEvent`). The other picks: `full`, every value (B); `write-sites`, every value
- * of a cookie the pairing may change, and A's rule on the rest (C), an agent with the relay token counting every site
- * as one it may change. B and C give full values in answers only: the events keep A's stripping until the relay holds
- * a map of each request to its hosts, which strips them off the kept sites alone. */
-export type CookieValues = 'withheld' | 'full' | 'write-sites';
-export const COOKIE_VALUES: CookieValues = 'withheld';
-
 /** The first version whose pairings use cookies and site data. */
 export const SITE_DATA_SINCE = '0.16.0';
 
-/** Whether a pairing made under this Tabrika version uses cookies and site data: one made under 0.16.0 or later. A
- * record with no version, or one that cannot be read, was made earlier. */
-export function siteDataOpen(version: string | undefined): boolean {
-  if (version === undefined) return false;
-  try {
-    return compare(version, SITE_DATA_SINCE) >= 0;
-  } catch {
-    return false;
-  }
-}
+/** Whether a pairing made under this Tabrika version uses cookies and site data: one made under 0.16.0 or later. */
+export const siteDataOpen = (version: string | undefined): boolean => madeSince(version, SITE_DATA_SINCE);
 
 /** What a pairing made before 0.16.0 is told when it sends a cookie or storage method: as before 0.16.0. */
 export const beforeSiteData = (method: string): string =>
   `tabrika: ${method} is blocked: agents never touch cookies, site data or browser settings in a pairing made before Tabrika ${SITE_DATA_SINCE}; ask the person for a new pairing`;
 
-/** A pairing as its cookie and site data commands are checked: its agent, its sites, and whether the person allowed the
- * first change on one of its Write sites (0.13.0). */
+/** A pairing as its cookie and site data commands are checked: its agent, its sites, whether the person allowed the
+ * first change on one of its Write sites (0.13.0), and whether it gets the value of a sign-in cookie it may change (one
+ * made on 0.18.0 or later, made-since.ts). */
 export interface SiteDataScope {
   readonly agent: string;
   readonly sites: readonly Site[];
+  readonly signIns?: boolean;
   writeAllowed(site: string): boolean;
 }
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/** Whether `host` is `site` or one of its subdomains, label by label (grant.ts `covers`). */
-const under = (site: string, host: string): boolean => host === site || host.endsWith(`.${site}`);
 
 const listOf = (sites: readonly Site[]): string => sites.map(({ host }) => host).join(', ');
 
@@ -143,7 +126,7 @@ function storageIdHosts(value: unknown): (string | undefined)[] | undefined {
 
 /** Whether a host is on one of the pairing's sites (itself or a subdomain). */
 const kept = (sites: readonly Site[], host: string | undefined): boolean =>
-  host !== undefined && sites.some((site) => under(site.host, host));
+  host !== undefined && sites.some((site) => covers(site.host, host));
 
 /** Whether a cookie's partition is one of these sites': none (an unpartitioned cookie), or a top-level site (a scheme
  * and a registrable domain, `https://example.com`) that is one of them or under one, or the site one of them sits
@@ -152,7 +135,7 @@ const kept = (sites: readonly Site[], host: string | undefined): boolean =>
 function partitionOn(sites: readonly Site[], partitionKey: unknown): boolean {
   if (partitionKey === undefined) return true;
   const top = originHost(isObject(partitionKey) ? partitionKey.topLevelSite : partitionKey);
-  return top !== undefined && sites.some(({ host }) => under(host, top) || under(top, host));
+  return top !== undefined && sites.some(({ host }) => covers(host, top) || covers(top, host));
 }
 
 /** A pairing's Write sites whose first change the person allowed. */
@@ -166,7 +149,7 @@ export function sentToSites(sites: readonly Site[], domain: unknown): boolean {
   const cookie = domainOf(domain);
   return (
     cookie !== undefined &&
-    sites.some(({ host }) => under(host, cookie.host) || (cookie.dotted && under(cookie.host, host)))
+    sites.some(({ host }) => covers(host, cookie.host) || (cookie.dotted && covers(cookie.host, host)))
   );
 }
 
@@ -180,7 +163,7 @@ function changeRefusal(
   named?: string,
 ): string | undefined {
   const { agent, sites } = scope;
-  const site = host === undefined ? undefined : sites.find((each) => under(each.host, host));
+  const site = host === undefined ? undefined : sites.find((each) => covers(each.host, host));
   const what = named ?? host ?? 'that address';
   if (site === undefined) {
     return `tabrika: ${agent} may not use ${method} on ${what}: it changes cookies and site data only on its Write sites and their subdomains, never a parent domain or another site; its sites are ${listOf(sites)}`;
@@ -316,7 +299,7 @@ export function siteDataRefusal(scope: SiteDataScope, method: string, params: Pa
  * its subdomains, in such a site's partition if it has one. */
 function changeable(scope: SiteDataScope, cookie: Json): boolean {
   const domain = domainOf(cookie.domain);
-  const site = domain === undefined ? undefined : scope.sites.find(({ host }) => under(host, domain.host));
+  const site = domain === undefined ? undefined : scope.sites.find(({ host }) => covers(host, domain.host));
   return site?.write === true && scope.writeAllowed(site.host) && partitionOn(writable(scope), cookie.partitionKey);
 }
 
@@ -325,9 +308,12 @@ const cookiesOf = (answer: unknown): Json[] =>
   isObject(answer) && Array.isArray(answer.cookies) ? (answer.cookies as unknown[]).filter(isObject) : [];
 
 /** A list of cookies as the agent gets it: for a pairing (`scope`), the cookies the browser sends to its sites alone,
- * each partitioned one in one of their partitions; for every agent, each value as `values` gives it (`COOKIE_VALUES`).
- * Anything but a list answers an empty one. */
-export function heardCookies(answer: unknown, scope?: SiteDataScope, values: CookieValues = COOKIE_VALUES): Json {
+ * each partitioned one in one of their partitions. The value of a sign-in (HttpOnly) cookie comes to a pairing made on
+ * 0.18.0 or later for a cookie it may change; else it is emptied and marked `valueWithheld`: on a Read site, before the
+ * person allowed a Write site's first change, for a parent domain's cookie, for an earlier pairing, and for an agent
+ * with the relay token (no `scope`). The network events every agent hears keep losing their cookie and sign-in headers
+ * (policy.ts `eventWithoutCookies`, grant.ts `redactEvent`). Anything but a list answers an empty one. */
+export function heardCookies(answer: unknown, scope?: SiteDataScope): Json {
   const cookies = cookiesOf(answer)
     .filter(
       (cookie) =>
@@ -335,10 +321,7 @@ export function heardCookies(answer: unknown, scope?: SiteDataScope, values: Coo
         (sentToSites(scope.sites, cookie.domain) && partitionOn(scope.sites, cookie.partitionKey)),
     )
     .map((cookie) => {
-      const full =
-        values === 'full' ||
-        (values === 'write-sites' && (scope === undefined || changeable(scope, cookie))) ||
-        cookie.httpOnly === false;
+      const full = cookie.httpOnly === false || (scope?.signIns === true && changeable(scope, cookie));
       return full ? cookie : { ...cookie, value: '', valueWithheld: true };
     });
   return { ...(isObject(answer) ? answer : {}), cookies };

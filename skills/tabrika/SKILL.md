@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.17.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.18.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.17.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.18.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -90,26 +90,33 @@ person for the sites you need in one browser profile, by a link.
    if the task needs more, tell the person which site or access and why, and ask for a new pairing once the first has
    ended.
 5. Run every command with `TABRIKA_TOKEN_FILE=<path>` (on another computer, a local tunnel starts by itself). You work
-   in that profile alone, on the sites you were given, where you may do what a local agent does (0.14.0): network
-   mocks (`network route`), extra headers, PDFs, downloads, and WebMCP. From 0.15.0, on this computer or another:
+   in that profile alone, on the sites you were given, where you may do what a local agent does (0.14.0): network mocks
+   (`network route`), extra headers, PDFs, downloads, and WebMCP. From 0.15.0, on this computer or another:
    `tabrika upload <selector> <file…>` names your own files: it sends each to the person's Tabrika, which keeps it in
    your pairing's own folder until it ends, then puts it in the form, where the person's copy takes your path's place
    (at most 100 MB a file, 500 MB and 100 files a pairing); `tabrika download <selector> <path>` brings a download's
    bytes to your path, once (a second fetch of it is refused: keep the file). You upload only files you sent this way.
-   From 0.16.0, `cookies` and `storage` read your sites' cookies and storage (a sign-in cookie's value comes empty,
-   with `valueWithheld`: you stay signed in through the browser), and change them on a Write site once the person
-   allowed its first change there, never another site's or a parent domain's (a cookie you set names its `domain` or
-   `url`, one you delete its exact `domain`). A pairing made before 0.16.0 is refused them until it ends. From 0.17.0
-   you work in the frames of your sites (a frame whose own address is on one of them) and the dedicated workers of
-   your pages from your sites too; another site's frame or worker, a frame with no address yet, and a service or
-   shared worker are never yours, and a frame that goes to another site is taken from you. Where another agent
-   intercepts a frame's requests, your Fetch.enable there is refused. Traces, site permissions and the clipboard stay
-   refused. No `file:` page, and no address that names the person's own computer or network, such as `localhost`,
-   `router`, `nas.local` or `192.168.x.x`: Tabrika refuses the address you name, which is a guard, not a sandbox, so never reach
-   their network by other means. Your own tabs only (`TABRIKA_TABS=all` is refused), until the time `tabrika pair`
-   printed or until the person ends it; your tabs then close. The browser holds you to the list: a page outside it
-   shows a blocked page, a Read site's forms and saves are blocked (a mocked request to it keeps its GET, with no body),
-   and the browser shows you no sign-in header. Do not look for another way round.
+   From 0.16.0, `cookies` and `storage` read your sites' cookies and storage, and change them on a Write site once the
+   person allowed its first change there, never another site's or a parent domain's (a cookie you set names its `domain`
+   or `url`, one you delete its exact `domain`). A sign-in cookie's value comes empty, with `valueWithheld` (you stay
+   signed in through the browser), but for a Write site's own cookies once its first change is allowed (0.18.0): that
+   value is the person's sign-in, so never print it, log it or save it, and take it out of the browser only when they
+   asked you to. A pairing made before 0.16.0 is refused them until it ends. From 0.17.0 you work in the frames of your
+   sites (a frame whose own address is on one of them) and the dedicated workers of your pages from your sites too;
+   another site's frame or worker, a frame with no address yet, and a service or shared worker are never yours, and a
+   frame that goes to another site is taken from you. Where another agent intercepts a frame's requests, your
+   Fetch.enable there is refused. From 0.18.0 the copy, cut and paste keys work in your tabs, on the person's own
+   clipboard: paste only what you copied or they told you to, and prefer `fill` and `type`, which leave it alone. You
+   also set the permissions of your sites, Read or Write (`set geo` grants location on them; also notifications, camera,
+   microphone and clipboard), never one the person set themselves; they hold in the person's own tabs on those sites
+   too, and end with your pairing. A pairing made before 0.18.0 has none of these. Traces stay refused. No `file:` page,
+   and no address that names the person's own computer or network, such as `localhost`, `router`, `nas.local` or
+   `192.168.x.x`, but one you asked for as a site and they kept (0.18.0: `--read 192.168.1.10`, `--read '[fd00::1]'`,
+   `--write localhost`; ask for one only when the task is on it): Tabrika refuses the address you name, which is a
+   guard, not a sandbox, so never reach their network by other means. Your own tabs only (`TABRIKA_TABS=all` is
+   refused), until the time `tabrika pair` printed or until the person ends it; your tabs then close. The browser holds
+   you to the list: a page outside it shows a blocked page, a Read site's forms and saves are blocked (a mocked request
+   to it keeps its GET, with no body), and the browser shows you no sign-in header. Do not look for another way round.
 6. A Write site starts at Read until the person allows your first change there (0.13.0). Your first save, edit or
    delete on it is blocked (`net::ERR_BLOCKED_BY_CLIENT`) and the person gets a notification to click; the blocked try
    is not repeated for you. Wait for the event `Tabrika.firstWriteAllowed {site}` and redo the action then. On
@@ -122,12 +129,15 @@ What a refused command says (each ends with what to do):
 | You read                                                                                                                                                      | Do                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tabrika: <agent> may not open <host>: its sites are <list>; ask the person for a new pairing that names it`                                                  | Stay on the list; if the task needs that site, ask the person for a new pairing that names it                                                                   |
-| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                                                                          | That method is not available to a paired agent (traces, the clipboard, another profile's cookies): use the page instead, or ask the person to do that step      |
+| `tabrika: <agent> may not use <Method> in a pairing scoped to sites`                                                                                          | That method is not available to a paired agent (traces, another profile's cookies): use the page instead, or ask the person to do that step                     |
+| `tabrika: <agent> may not use <Method> … in a pairing made before Tabrika 0.18.0`, or `tabrika: <Method> is blocked: a pairing made before Tabrika 0.18.0 …`  | Your pairing keeps the rules it was allowed under: do without, or ask for a new pairing once this one has ended                                                 |
+| `tabrika: <agent> may not change <permission> on <origin>: the person's own setting there is Block, which Tabrika never changes`                              | The person chose that for the site: say what you needed, and let them change it                                                                                 |
 | `tabrika: <agent> may not use <Method> on <host>: the person has not allowed its first change on <site> yet; …`                                               | Make the change in the page first (a save on the site), wait for `Tabrika.firstWriteAllowed {site}`, then redo it; on a Read site or another site, do not retry |
 | `tabrika: <agent> uploads only files it sent: run tabrika upload, which sends them`                                                                           | Upload with `tabrika upload <selector> <file…>`, which sends the file first; never name a path on the person's computer                                         |
 | `tabrika: the person's Tabrika is older than 0.15.0, which takes no file from a paired agent and gives none: …`                                               | Ask the person to update Tabrika on their computer, then try again; until then ask them to upload or download that file                                         |
 | `tabrika: a file sent is at most 100 MB`, `… a pairing sends at most 100 files`, `… hold at most 500 MB in all` or `… keeps 1024 MB free`                     | Send less: a smaller file, or fewer; your files stay until the pairing ends, so a new pairing starts with none                                                  |
-| `tabrika: <agent> may not open local or private network addresses`                                                                                            | Never reach the person's network; say what you needed                                                                                                           |
+| `tabrika: <agent> may not open local or private network addresses the person did not allow; …`                                                                | Never reach the person's network another way; if the task is on that address, ask for a new pairing that names it                                               |
+| `tabrika: <agent> may not open port <port>: it is Tabrika's own`                                                                                              | Leave it: no pairing opens it, whatever the host                                                                                                                |
 | `tabrika: the browser is not holding the pairing's sites yet: ask the person to right-click the Tabrika icon…`                                                | Tell the person; the icon's menu says what is missing (often Site access On all sites); then try again                                                          |
 | `tabrika: <agent>'s pairing ended (<why>): ask the person again`                                                                                              | Its time ran out, the person ended it or a tab left its sites: ask for a new pairing, with what you still need                                                  |
 | `tabrika: <agent> already has a pairing: ask the person to end it…`                                                                                           | Use the pairing you hold, or ask the person to end it                                                                                                           |
@@ -196,10 +206,12 @@ Write files (screenshots, PDFs, recordings, HARs) to your scratch folder, never 
 
 ## What it refuses, whatever you ask
 
-Changing site permissions or certificate checks, the value of a sign-in (`HttpOnly`) cookie (it comes empty), bringing
-a window or tab to the front, resizing or closing windows, changing where downloads are saved, and closing a tab you did
-not open; paired, also a trace (it records the person's other tabs), a copy, cut or paste key, another site's cookies or
-storage, a change on a Read site, and clearing every site's cache. Do not try another way round: say what you needed.
+Turning off certificate checks, bringing a window or tab to the front, resizing or closing windows, changing where
+downloads are saved, and closing a tab you did not open; with the relay token, also changing a site's permissions and
+the value of a sign-in (`HttpOnly`) cookie (it comes empty); paired, also a trace (it records the person's other tabs),
+another site's cookies, storage or permissions, a permission the person set themselves, a change on a Read site, a
+sign-in cookie's value anywhere but an allowed Write site, clearing every site's cache, and Tabrika's own port. Do not
+try another way round: say what you needed.
 
 ## Rules (their real browser, their real accounts)
 
