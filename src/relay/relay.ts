@@ -8,15 +8,27 @@ import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
 import { WebSocketServer } from 'ws';
-import { whenText } from '../../extension/src/pairing.ts';
-import type { Event, PairCard, PairingItem } from '../../extension/src/protocol.ts';
+import type { PairingItem } from '../../extension/src/protocol.ts';
 import type { Env } from '../platform/system.ts';
 import { compare, VERSION } from '../version/version.ts';
 import { Agent } from './agent.ts';
-import { Browser, type PairingEvent } from './browser.ts';
-import { type Config, proofOf, savedMeetingPoint, savedOsCheck, saveOsCheck } from './config.ts';
+import { KEY_ASK_MS, keyEvent, pairingEvent } from './allow.ts';
+import { OS_FAILED, osEnd, osLook, osSwitch } from './allow-check.ts';
+import {
+  type AllowState,
+  allowState,
+  askOf,
+  closeAsk,
+  type RemoteCard,
+  type RemoteLink,
+  showCard,
+  tabSurface,
+} from './allow-state.ts';
+import { Browser } from './browser.ts';
+import { type Config, proofOf, savedMeetingPoint, savedOsCheck } from './config.ts';
 import { type ExtensionListener, listenForExtensions, listenOn } from './extension-link.ts';
 import { DOWNLOADS_AT_ONCE, Downloads, UPLOAD_LIMITS, type UploadLimits, Uploads, uploadFolder } from './files.ts';
+import { firstWriteEvent, writeConfirm, writesEnded } from './first-write.ts';
 import {
   ASK_FOR_MS,
   checkCommand,
@@ -31,12 +43,11 @@ import { checkLaterProof, KEYS_ALPN, KEYS_SINCE, KeyCard, relayProof } from './k
 import { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
 import { Memory } from './memory.ts';
-import { askOs, type OsRun, osCheckAvailable, runHelper } from './os-check.ts';
+import type { OsRun } from './os-check.ts';
 import { type Pace, Pacer } from './pace.ts';
 import {
   CODE_LOCKED,
   DEFAULT_FOR_MS,
-  FORGOTTEN,
   isPairingId,
   NEVER_CONNECTED,
   type Pairing,
@@ -228,48 +239,12 @@ const ROOM_CHECK_MS = 3_000;
  * without it. */
 export const CLOSE_TABS_MS = 5_000;
 
-/** How long the relay waits for the browser's answer to the key proof's requests (0.12.0: `signExporter`, `nameCheck`,
- * `lookupAgain`): within the agent's 10 s for a frame. No answer to `lookupAgain` records no Allow. */
-export const KEY_ASK_MS = 5_000;
-
 /** What a remote link's page says, in `why`, when it stopped because too many links waited at once (0.12.0). */
 export const TOO_MANY_WHY = 'too many links';
 
 /** What the person is told the first time a connection of a pairing bound to a key is refused (0.12.0). */
 export const keyRefusedText = (agent: string): string =>
   `Tabrika: Someone tried to use ${agent}'s access from another computer. It was refused.`;
-
-/** Why a remote link ended when the computer did not confirm its Allow with the check at Allow on (0.13.1): a no, 60
- * seconds with no answer, or a helper that failed. Its page says `failed`. */
-export const OS_FAILED = 'the computer did not confirm its Allow';
-
-/** What the computer's own prompt says at an Allow with the check on (0.13.1): the agent, the browser profile and the
- * end, passed to the prompt as data (os-check.ts), never as code. */
-export const osAllowText = (agent: string, browser: string, until: string): string =>
-  `Allow ${agent} in ${browser} until ${until}?`;
-
-/** What the computer's prompt says at the Allow of an agent's first change on a Write site (0.13.1). */
-export const osWriteText = (agent: string, site: string, browser: string, until: string): string =>
-  `Allow ${agent} to change things on ${site} in ${browser} until ${until}?`;
-
-/** What the computer's prompt says before the check at Allow is turned off (0.13.1). */
-export const OS_OFF_TEXT = 'Turn off Touch ID or Windows Hello at Allow?';
-
-/** What the computer's prompt says before the check at Allow is turned on (0.13.1): only a yes turns it on, so a computer
- * whose check cannot ask never leaves it on with every Allow refused. */
-export const OS_ON_TEXT = 'Turn on Touch ID or Windows Hello at Allow?';
-
-/** What the person is told when the check at Allow stays off after they ticked it (0.13.1). */
-export const osStaysOffText = (unavailable: boolean): string =>
-  `Tabrika: Ask Touch ID or Windows Hello at Allow stays off: ${unavailable ? "your computer can't ask right now" : 'your computer did not confirm it'}.`;
-
-/** A state the check at Allow puts over a link's page while nothing is recorded (0.13.1): the computer asks
- * (`confirming`), or it cannot ask now (`unavailable`, until the person turns the check off). */
-type OsOver = 'confirming' | 'unavailable';
-
-/** How the computer answered a check at Allow: it confirmed, it cannot ask now (nothing was asked), or it did not
- * confirm (a no, a cancel, 60 seconds with no answer, a helper that failed, or a prompt stopped as its ask ended). */
-type OsAnswer = 'confirmed' | 'unavailable' | 'failed';
 
 /** What a scoped pairing's agent reads while the browser does not hold its sites (it has not said `grantHeld` since it
  * last connected, or said `grantLost` since). */
@@ -316,8 +291,9 @@ export class Relay {
   private readonly uploads: Uploads;
   /** The bytes of finished downloads it gives paired agents (files.ts). */
   private readonly downloads: Downloads;
-  /** The tabs showing each pairing link's page, to update when it is answered or runs out. */
-  private readonly prompts = new Map<string, { browser: Browser; tabId: number }[]>();
+  /** What waits on the person's Allow, by pairing: each link's pages and card, the check at Allow and the first changes
+   * (allow-state.ts, allow.ts). */
+  private readonly allow: AllowState;
   /** The connections of each live pairing, closed when it ends. */
   private readonly pairedAgents = new Map<string, Set<Agent>>();
   /** Ends pairings past their time, every second. */
@@ -328,32 +304,10 @@ export class Relay {
   private readonly remotes = new Map<string, BrowserEnd>();
   /** When the relay last heard from the agent of each remote link whose card waits (the pairings' clock). */
   private readonly remoteHeard = new Map<string, number>();
-  /** The card of each remote link while it waits, with the browser that opened it (key-proof.ts): what the key proof
-   * found, the code, the tries left. In memory only: a link that waits when the relay restarts ends at load
-   * (pairing.ts, `RESTARTED`), and its page says Tabrika restarted. */
-  private readonly cards = new Map<string, { card: KeyCard; browser: Browser }>();
   /** The pairings whose person was told a connection bound to its key was refused: once each. */
   private readonly keyRefusalsTold = new Set<string>();
   /** The remote links whose card waits while the relay cannot reach their meeting point. */
   private readonly meetingPointDown = new Set<string>();
-  /** The links whose page shows the check at Allow over their own state (0.13.1): the computer asks, or cannot ask. */
-  private readonly osOver = new Map<string, OsOver>();
-  /** Whether the computer could ask at the last look (os-check.ts), for the icon menu's switch; the look in flight. */
-  private osAvailable: boolean | undefined;
-  private osLooking: Promise<boolean | 'failed'> | undefined;
-  /** The computer's prompts, one at a time: two Allows never ask at once. */
-  private osTurn: Promise<unknown> = Promise.resolve();
-  /** The person's tick or untick of the switch is being settled (one at a time). */
-  private osSwitching = false;
-  /** What stops the computer's prompt for each link it asks about now, aborted when the link or its card ends. */
-  private readonly osAborts = new Map<string, AbortController>();
-  /** The first changes whose Allow the computer confirmed and that are not recorded yet, by pairing and site: each counts
-   * once, and goes when its ask ends; one is only ever added by a check that ran, so a later turn-on reuses none. */
-  private readonly writesConfirmed = new Set<string>();
-  /** The first changes the computer is asked about now: the answer each waits for, and what stops its prompt. */
-  private readonly writesConfirming = new Map<string, { answer: Promise<OsAnswer>; stop: AbortController }>();
-  /** Cuts the computer's helpers short when the relay closes. */
-  private readonly osStop = new AbortController();
   /** The browser's answer to each local agent name it was asked for and has not given yet, by name (`all` apart). */
   private readonly localAsks = new WeakMap<Browser, Map<string, Promise<boolean | 'old'>>>();
   /** Until when each local agent name the person refused, or did not answer, is answered 403 (the pairings' clock). */
@@ -387,6 +341,20 @@ export class Relay {
       },
       { sitesRequired: this.sitesRequired },
     );
+    this.allow = allowState({
+      home: config.home,
+      options,
+      pairings: this.pairings,
+      browsers: this.browsers,
+      sendPairings: (browser) => this.sendPairings(browser),
+      endPairing: (pairing, why) => this.endPairing(pairing, why),
+      rulesHeld: (browser, id, holds) => this.rulesHeld(browser, id, holds),
+      remoteOpened: (browser, link) => this.remoteOpened(browser, link),
+      meetingPointAt: (host) => this.meetingPointAt(host),
+      confirmRemote: (pairing) => this.confirmRemote(pairing),
+      endRemote: (id) => this.endRemote(id),
+      agentsOf: (id) => this.pairedAgents.get(id) ?? [],
+    });
     this.uploads = new Uploads(config.home, options.uploads ?? {}, (id) => this.pairings.live(id) !== undefined);
     this.downloads = new Downloads(options.uploads?.stallMs ?? UPLOAD_LIMITS.stallMs);
     // Node's limit on a whole request's time is set on each request instead (`limitRequest`), as a file's routes have
@@ -455,7 +423,7 @@ export class Relay {
 
   async close(): Promise<void> {
     this.closing = true;
-    this.osStop.abort();
+    this.allow.closing.abort();
     clearTimeout(this.quiet);
     clearInterval(this.idle);
     clearInterval(this.sweeper);
@@ -524,6 +492,13 @@ export class Relay {
     if (pairing.sites === undefined) return undefined;
     const browser = this.pairedBrowser(pairing);
     return browser !== undefined && this.held.get(browser)?.has(pairing.id) === true ? undefined : NOT_HELD;
+  }
+
+  /** A browser's rules hold a pairing of its own, or no longer do. */
+  private rulesHeld(browser: Browser, id: string, holds: boolean): void {
+    const held = this.held.get(browser);
+    if (holds) held?.add(id);
+    else held?.delete(id);
   }
 
   /** Ends the rooms of the pairings ended at load and, for one a browser allowed, tells the person; its tabs close once
@@ -660,19 +635,21 @@ export class Relay {
       return;
     }
     const browser = new Browser(link, this.memory, this.pacer, this.options.ownCommandMs);
-    browser.onPairing = (event) => this.pairingEvent(browser, event);
+    browser.onPairing = (event) => pairingEvent(this.allow, browser, event);
     // The key proof's events (0.12.0) and the first-write asks' (0.13.0) come to the relay before the browser's own
     // handling, which knows none of them.
     const passOn = link.onEvent;
     link.onEvent = (event) => {
       if (event.event === 'pairCode' || event.event === 'pairDifferent' || event.event === 'forgetAgent')
-        this.keyEvent(browser, event);
+        keyEvent(this.allow, browser, event);
       else if (event.event === 'firstWriteAsk' || event.event === 'firstWriteAnswer')
-        this.firstWriteEvent(browser, event);
+        firstWriteEvent(this.allow, browser, event);
       else if (event.event === 'osCheck')
-        this.osSwitch(browser, event.on).catch((error: unknown) => log('the check at Allow did not change:', error));
+        osSwitch(this.allow, browser, event.on).catch((error: unknown) =>
+          log('the check at Allow did not change:', error),
+        );
       else if (event.event === 'firstWriteConfirm')
-        this.writeConfirm(browser, event).catch((error: unknown) =>
+        writeConfirm(this.allow, browser, event).catch((error: unknown) =>
           log(`${browser.name}: a first change's check at Allow failed:`, error),
         );
       else passOn(event);
@@ -701,8 +678,8 @@ export class Relay {
     this.askToReload(browser);
     this.sendPairings(browser);
     // whether the computer can ask Touch ID or Windows Hello: the menu shows the switch while it can (or while it is on),
-    // and every connected profile hears a change (osLookAgain)
-    void this.osLookAgain();
+    // and every connected profile hears a change
+    void osLook(this.allow);
     // Pairings that ended while it was away: their tabs close now.
     const ended = browser.install === '' ? undefined : this.closeOnConnect.get(browser.install);
     if (ended !== undefined) {
@@ -1163,194 +1140,6 @@ export class Relay {
     return false;
   }
 
-  /** A pairing link opened, answered or ended in a browser; or its rules hold a pairing, or no longer can. */
-  private pairingEvent(browser: Browser, event: PairingEvent): void {
-    if (event.event === 'grantHeld' || event.event === 'grantLost') {
-      const pairing = this.pairings.live(event.id);
-      if (pairing === undefined || browser.install === '' || pairing.install !== browser.install) return;
-      const held = this.held.get(browser);
-      if (event.event === 'grantHeld') held?.add(pairing.id);
-      else held?.delete(pairing.id);
-      log(`${pairing.agent}: ${browser.name} ${event.event === 'grantHeld' ? 'holds' : 'no longer holds'} its sites`);
-      // the Write sites allowed in that profile (0.13.0): an Allow whose own answer was lost while the link was down
-      const allowed = event.event === 'grantHeld' ? event.writeAllowed : undefined;
-      if (Array.isArray(allowed)) {
-        for (const { host, write } of pairing.sites ?? []) {
-          if (write && allowed.includes(host)) this.keepWriteAllowed(browser, pairing, host);
-        }
-      }
-      return;
-    }
-    // The number check of an extension older than 0.12.0: it is gone, and no remote link of such an extension pairs.
-    if (event.event === 'pairOpened' && event.remote !== undefined && !this.pairings.has(event.id)) {
-      this.remoteOpened(browser, { ...event, remote: event.remote }).catch((error: unknown) =>
-        log(`${browser.name}: a remote pairing link failed:`, error),
-      );
-      return;
-    }
-    if (event.event === 'pairEnd') {
-      const pairing = this.pairings.live(event.id);
-      if (pairing !== undefined && pairing.install === browser.install && browser.install !== '') {
-        const why =
-          event.why === 'a tab left its sites' || event.why === 'its time ran out'
-            ? event.why
-            : 'the person ended it from the extension menu';
-        void this.endPairing(pairing, why);
-      }
-      return;
-    }
-    if (event.event === 'pairOpened') {
-      const shown = this.pairings.prompt(event.id, event.code);
-      // A remote link with a card shows the card, never the plain ask; one that waits with no card (none outside a
-      // restart, which ends it at load) can no longer be allowed, and says so: never a live Allow.
-      const keyed = shown.state === 'ask' ? this.cards.get(event.id)?.card.shown() : undefined;
-      const lost = shown.state === 'ask' && shown.pairing?.remote !== undefined && keyed === undefined;
-      if (shown.state === 'ask' && !lost) {
-        const tabs = (this.prompts.get(event.id) ?? []).filter(
-          (tab) => !(tab.browser === browser && tab.tabId === event.tabId),
-        );
-        this.prompts.set(event.id, [...tabs, { browser, tabId: event.tabId }]);
-      }
-      // the check at Allow over the page while the computer asks, or cannot ask (0.13.1)
-      const over = shown.state === 'ask' && !lost ? this.osOver.get(event.id) : undefined;
-      const state = over ?? keyed?.state ?? (lost ? 'restarted' : shown.state);
-      log(`${browser.name}: a pairing link opened in tab ${event.tabId} (${state})`);
-      const card = keyed === undefined ? {} : { card: keyed.card };
-      this.sendPrompt(browser, event.tabId, event.id, state, shown.pairing, card);
-      return;
-    }
-    if (browser.install === '') {
-      log(`${browser.name}: a pairing answer from an extension older than 0.7.0 is ignored`);
-      return;
-    }
-    // A remote link's card (0.12.0): the relay allows only what the card offers.
-    const keyed = this.cards.get(event.id);
-    if (keyed !== undefined) {
-      this.keyAnswer(browser, keyed, event).catch((error: unknown) =>
-        log(`${browser.name}: an answer to a remote link's card failed:`, error),
-      );
-      return;
-    }
-    // A remote link with no card (one that waited when the relay restarted ends at load) records no Allow: only its
-    // card allows. A Refuse still ends one.
-    const waitingRemote = this.pairings.prompt(event.id, event.code).pairing?.remote;
-    if (event.allow && waitingRemote !== undefined) {
-      log(`${browser.name}: an Allow of a remote link with no card was not recorded`);
-      return;
-    }
-    // With the check at Allow on (0.13.1), the computer confirms first, before the Allow is recorded.
-    if (event.allow && savedOsCheck(this.config.home)) {
-      this.osLocalAllow(browser, event).catch((error: unknown) =>
-        log(`${browser.name}: an Allow with the check at Allow failed:`, error),
-      );
-      return;
-    }
-    this.answerLocal(browser, event);
-  }
-
-  /** An Allow of a link on this computer with the check at Allow on (0.13.1): recorded only once the computer confirmed
-   * it. A no, 60 seconds with no answer or a helper that failed refuses the link (its page says `failed`); a computer
-   * that cannot ask now records nothing, and the link still waits (`unavailable`). */
-  private async osLocalAllow(browser: Browser, event: Extract<PairingEvent, { event: 'pairAnswer' }>): Promise<void> {
-    const shown = this.pairings.prompt(event.id, event.code);
-    const pairing = shown.pairing;
-    if (shown.state === 'ask' && pairing !== undefined) {
-      const text = osAllowText(pairing.agent, browser.name, this.untilText(pairing, event.grant));
-      const asked = await this.osConfirm(pairing, text);
-      if (asked === 'busy' || asked === 'unavailable' || asked === 'gone') return;
-      if (asked === 'failed') {
-        const result = this.pairings.answer(event.id, event.code, false, browser.install, browser.name);
-        log(`${pairing.agent}: the computer did not confirm an Allow in ${browser.name}; nothing was paired`);
-        const tabs = this.prompts.get(event.id) ?? [];
-        this.prompts.delete(event.id);
-        for (const tab of tabs) {
-          const state = tab.browser === browser ? 'failed' : 'used';
-          this.sendPrompt(tab.browser, tab.tabId, event.id, state, result.pairing ?? pairing);
-        }
-        return;
-      }
-      // confirmed: the mark stays until the Allow is recorded, so a second click asks nothing
-      try {
-        this.answerLocal(browser, event);
-      } finally {
-        this.osDone(pairing.id);
-      }
-      return;
-    }
-    this.answerLocal(browser, event);
-  }
-
-  /** The person's answer on the page of a link on this computer, recorded. */
-  private answerLocal(browser: Browser, event: Extract<PairingEvent, { event: 'pairAnswer' }>): void {
-    const result = this.pairings.answer(event.id, event.code, event.allow, browser.install, browser.name, event.grant);
-    const pairing = result.pairing;
-    if (pairing === undefined) return;
-    if (result.state === 'answer-refused') {
-      // The page sent more than the agent asked, or a length off the menu: it says which, and the pairing still waits.
-      log(`${pairing.agent}: an answer from ${browser.name} was not taken (${result.why})`);
-      const tabs = (this.prompts.get(event.id) ?? []).filter((tab) => tab.browser === browser);
-      for (const tab of tabs) {
-        this.sendPrompt(browser, tab.tabId, event.id, 'answer-refused', pairing, { why: result.why ?? '' });
-      }
-      return;
-    }
-    const tabs = this.prompts.get(event.id) ?? [];
-    if (result.state === 'allowed' || result.state === 'refused') {
-      // answered: a prompt of the computer's still asking about this link stops
-      this.osEnd(event.id);
-      this.prompts.delete(event.id);
-      for (const tab of tabs)
-        this.sendPrompt(tab.browser, tab.tabId, event.id, tab.browser === browser ? result.state : 'used', pairing);
-    }
-    if (result.state === 'allowed') {
-      log(`${pairing.agent}: paired with ${browser.name} until ${pairing.until}`);
-      this.options.notify?.(
-        `Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`,
-      );
-      this.sendPairings(browser);
-    } else if (result.state === 'refused') {
-      log(`${pairing.agent}: no pairing with ${browser.name} (${pairing.why})`);
-      // A remote agent hears a Refuse at once: its room ends, and its next try finds none.
-      if (pairing.remote !== undefined) {
-        this.meetingPointAt(pairing.remote.host)
-          .end(pairing.id, linkBrowserSeat(event.code))
-          .catch((error: unknown) => log(`${pairing.agent}: the room of a refused link did not end:`, error));
-      }
-    }
-  }
-
-  /** Shows a pairing link's page in a tab, in its state; `why`: the reason a remote link cannot be used, said with
-   * `unknown` (a check's own message, which holds no token, code or seat). */
-  private sendPrompt(
-    browser: Browser,
-    tabId: number,
-    id: string,
-    state: PromptState | OsOver | 'failed',
-    pairing: Pairing | undefined,
-    shown: { agent?: string; why?: string; card?: PairCard } = {},
-  ): void {
-    const until =
-      pairing?.until ?? (pairing === undefined ? undefined : new Date(Date.now() + pairing.forMs).toISOString());
-    const agent = pairing?.agent ?? shown.agent;
-    const waiting = pairing?.state === 'waiting';
-    browser.link
-      .request('pairPrompt', {
-        tabId,
-        link: id,
-        state,
-        ...(agent === undefined ? {} : { agent }),
-        ...(shown.why === undefined ? {} : { why: shown.why }),
-        ...(until === undefined ? {} : { until }),
-        browser: browser.name,
-        ...(pairing?.remote === undefined ? {} : { host: pairing.remote.host }),
-        // The sites the agent asked while it waits, with the length it asked; the ones the person kept after.
-        ...(pairing?.sites === undefined ? {} : { sites: pairing.sites }),
-        ...(pairing?.sites !== undefined && waiting ? { askedForMs: pairing.forMs } : {}),
-        ...(shown.card === undefined ? {} : { card: shown.card }),
-      })
-      .catch((error: unknown) => log(`${browser.name}: a pairing page did not update:`, error));
-  }
-
   /** Sends a browser profile its port, the meeting point whose remote links it takes (none unless the person saved one)
    * and its live pairings, for its icon menu, with the check at Allow (0.13.1): whether it is on, and whether the
    * computer could ask at the last look; an extension older than 0.7.0 gets none. */
@@ -1364,7 +1153,7 @@ export class Relay {
       ...(agentKey === undefined ? {} : { fingerprint: agentKey }),
     }));
     const meetingPoint = savedMeetingPoint(this.config.home);
-    const osCheck = { on: savedOsCheck(this.config.home), available: this.osAvailable === true };
+    const osCheck = { on: savedOsCheck(this.config.home), available: this.allow.check.available === true };
     browser.link
       .request('pairings', {
         port: this.config.port,
@@ -1394,30 +1183,25 @@ export class Relay {
     this.uploads.end(pairing.id);
     this.downloads.end(pairing.id);
     // the computer's prompts about it stop: its link's, and its first changes'
-    this.osEnd(pairing.id);
-    this.writesEnded(pairing.id);
+    osEnd(this.allow, pairing.id);
+    writesEnded(this.allow, pairing.id);
+    const card = this.cardOf(pairing.id)?.card;
+    const surfaces = closeAsk(this.allow, pairing.id);
     if (pairing.remote !== undefined && pairing.state !== 'expired') {
       // A remote pairing that ends before the person confirmed it: its page says so.
-      const keyed = this.cards.get(pairing.id);
-      this.cards.delete(pairing.id);
       const [shown, why] = endShown(pairing.why);
-      if (keyed !== undefined && (shown === 'code-locked' || shown === 'signature-bad' || shown === 'stopped'))
-        keyed.card.end(shown);
+      if (card !== undefined && (shown === 'code-locked' || shown === 'signature-bad' || shown === 'stopped'))
+        card.end(shown);
       const words = {
         ...(why === undefined ? {} : { why }),
-        ...(keyed === undefined ? {} : { card: keyed.card.shown().card }),
+        ...(card === undefined ? {} : { card: card.shown().card }),
       };
-      for (const tab of this.prompts.get(pairing.id) ?? [])
-        this.sendPrompt(tab.browser, tab.tabId, pairing.id, shown, pairing, words);
-      this.prompts.delete(pairing.id);
+      for (const surface of surfaces) surface.show(pairing.id, shown, pairing, words);
       this.remoteHeard.delete(pairing.id);
       this.meetingPointDown.delete(pairing.id);
     }
     if (pairing.state === 'expired') {
-      this.cards.delete(pairing.id);
-      for (const tab of this.prompts.get(pairing.id) ?? [])
-        this.sendPrompt(tab.browser, tab.tabId, pairing.id, 'expired', pairing);
-      this.prompts.delete(pairing.id);
+      for (const surface of surfaces) surface.show(pairing.id, 'expired', pairing);
       log(`${pairing.agent}: the pairing link ${pairing.id} expired`);
       return;
     }
@@ -1455,16 +1239,9 @@ export class Relay {
   /** A remote link the relay had not seen opened in a browser: a new pairing waiting for the person, with the checks a
    * local `POST /pair` makes, once the meeting point says its room is still there. A link whose room is gone shows as
    * expired, with nothing to allow; one that fails a check shows as unknown, with the check's message. */
-  private async remoteOpened(
-    browser: Browser,
-    event: {
-      tabId: number;
-      id: string;
-      code: string;
-      remote: { agent: string; forMs: number; host: string; sites?: string };
-    },
-  ): Promise<void> {
+  private async remoteOpened(browser: Browser, event: RemoteLink): Promise<void> {
     const { agent, forMs, host } = event.remote;
+    const surface = tabSurface(browser, event.tabId);
     try {
       // the extension takes links on the saved meeting point only; a link the person saved another one since is refused
       if (host !== savedMeetingPoint(this.config.home)) {
@@ -1474,7 +1251,7 @@ export class Relay {
       // A link of the older form names no sites: once sites are required, it pairs nothing.
       if (event.remote.sites === undefined && this.sitesRequired) {
         log(`${agent}: a remote pairing link that names no sites opened (${event.id}); nothing to allow`);
-        this.sendPrompt(browser, event.tabId, event.id, 'no-sites', undefined, { agent });
+        surface.show(event.id, 'no-sites', undefined, { agent });
         return;
       }
       let sites: Site[] | undefined;
@@ -1497,14 +1274,14 @@ export class Relay {
       if (!hasKeys(browser.version)) throw new PairingError(426, OLDER_EXTENSION);
       if (await this.roomGone(host, event.id, event.code)) {
         log(`${agent}: a remote pairing link opened whose room is gone (${event.id}); nothing to allow`);
-        this.sendPrompt(browser, event.tabId, event.id, 'expired', undefined, { agent });
+        surface.show(event.id, 'expired', undefined, { agent });
         return;
       }
       const remote = { host, seat: linkBrowserSeat(event.code) };
       // The card proves the agent's key before Allow: the relay's end starts now, with the link's own ask, and the link
       // counts toward the waiting ones only once its agent connected.
       const pairing = this.pairings.remoteAsk(event.id, event.code, agent, forMs, remote, sites, true);
-      this.cards.set(pairing.id, { card: new KeyCard(agent), browser });
+      askOf(this.allow, pairing.id).remote = { card: new KeyCard(agent), browser };
       this.remoteHeard.set(pairing.id, (this.options.clock ?? Date.now)());
       this.startRemote(pairing, event.code, { forMs, ...(sites === undefined ? {} : { sites }) });
       log(`${agent}: a remote pairing link opened (${event.id}), waiting 10 minutes for the person`);
@@ -1513,11 +1290,12 @@ export class Relay {
       log(`${browser.name}: a remote pairing link was not taken: ${why}`);
       // The page says why: only a check's own message, never an error that could hold anything else.
       const shown = error instanceof PairingError ? { why } : {};
-      if (!this.pairings.has(event.id)) this.sendPrompt(browser, event.tabId, event.id, 'unknown', undefined, shown);
-      else this.pairingEvent(browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
+      if (!this.pairings.has(event.id)) surface.show(event.id, 'unknown', undefined, shown);
+      else
+        pairingEvent(this.allow, browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
       return;
     }
-    this.pairingEvent(browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
+    pairingEvent(this.allow, browser, { event: 'pairOpened', tabId: event.tabId, id: event.id, code: event.code });
   }
 
   /** Whether the meeting point no longer holds a remote link's room: its 404 (ended, or never made) or 403 (the link's
@@ -1575,9 +1353,9 @@ export class Relay {
         },
         keys: () =>
           end.state.key === undefined
-            ? this.cards.has(pairing.id)
-            : (pairing.agentKey ?? this.cards.get(pairing.id)?.card.agentKey) !== undefined,
-        ...(this.cards.has(pairing.id)
+            ? this.cardOf(pairing.id) !== undefined
+            : (pairing.agentKey ?? this.cardOf(pairing.id)?.card.agentKey) !== undefined,
+        ...(this.cardOf(pairing.id) !== undefined
           ? { firstContact: (socket: TLSSocket, number: string) => this.firstContact(pairing, socket, number) }
           : {}),
         saved: () => {
@@ -1595,23 +1373,21 @@ export class Relay {
             // a link whose card waits ends with its room too (its agent stopped, or the room's time ran out)
             const open =
               this.pairings.live(pairing.id) ??
-              (this.cards.has(pairing.id) ? this.pairings.waitingOne(pairing.id) : undefined);
+              (this.cardOf(pairing.id) !== undefined ? this.pairings.waitingOne(pairing.id) : undefined);
             if (open !== undefined) void this.endPairing(pairing, why);
             return;
           }
           if (state === 'down') log(`${pairing.agent}: ${why}`);
           // a card that waits for its agent says when the meeting point cannot be reached, and waits on once it can
-          const card = this.cards.get(pairing.id)?.card;
+          const card = this.cardOf(pairing.id)?.card;
           if (state === 'down' && card?.state === 'waiting-agent' && !this.meetingPointDown.has(pairing.id)) {
             this.meetingPointDown.add(pairing.id);
-            for (const tab of this.prompts.get(pairing.id) ?? [])
-              this.sendPrompt(tab.browser, tab.tabId, pairing.id, 'meeting-point-down', pairing, {
-                card: card.shown().card,
-              });
+            for (const surface of this.allow.asks.get(pairing.id)?.surfaces ?? [])
+              surface.show(pairing.id, 'meeting-point-down', pairing, { card: card.shown().card });
           }
           if (state === 'up' && this.meetingPointDown.delete(pairing.id)) {
             this.remoteHeard.set(pairing.id, (this.options.clock ?? Date.now)());
-            this.showCard(pairing);
+            showCard(this.allow, pairing);
           }
         },
       },
@@ -1622,9 +1398,28 @@ export class Relay {
     if (pairing.acked === true && pairing.until !== undefined) end.confirm(Date.parse(pairing.until));
   }
 
+  /** The card of a remote link while it waits, with the browser that opened it. */
+  private cardOf(id: string): RemoteCard | undefined {
+    return this.allow.asks.get(id)?.remote;
+  }
+
+  /** The person allowed a remote link: its room is confirmed until the pairing's end. */
+  private confirmRemote(pairing: Pairing): void {
+    this.remoteHeard.delete(pairing.id);
+    this.remotes.get(pairing.id)?.confirm(Date.parse(pairing.until ?? ''));
+  }
+
+  /** The person refused a remote link: the relay's end of it stops, and its room ends. */
+  private async endRemote(id: string): Promise<void> {
+    this.remoteHeard.delete(id);
+    const end = this.remotes.get(id);
+    this.remotes.delete(id);
+    await end?.end();
+  }
+
   /** The agent of a remote pairing that is not confirmed yet connected: it is still there. */
   private heardFrom(pairing: Pairing): void {
-    if (this.cards.has(pairing.id)) this.remoteHeard.set(pairing.id, (this.options.clock ?? Date.now)());
+    if (this.cardOf(pairing.id) !== undefined) this.remoteHeard.set(pairing.id, (this.options.clock ?? Date.now)());
   }
 
   /** Ends each remote link whose card waits for its agent and whose agent has not connected for `AGENT_SILENT_MS`: its
@@ -1632,8 +1427,8 @@ export class Relay {
    * since no agent could connect then. */
   private endSilentRemotes(): void {
     const now = (this.options.clock ?? Date.now)();
-    for (const [id, { card }] of this.cards) {
-      if (card.state !== 'waiting-agent' || this.meetingPointDown.has(id)) continue;
+    for (const [id, { remote }] of this.allow.asks) {
+      if (remote?.card.state !== 'waiting-agent' || this.meetingPointDown.has(id)) continue;
       const heard = this.remoteHeard.get(id) ?? now;
       if (now - heard < AGENT_SILENT_MS) continue;
       const pairing = this.pairings.waitingOne(id);
@@ -1651,7 +1446,7 @@ export class Relay {
       return;
     }
     this.heardFrom(pairing);
-    const bound = pairing.agentKey ?? this.cards.get(pairing.id)?.card.agentKey;
+    const bound = pairing.agentKey ?? this.cardOf(pairing.id)?.card.agentKey;
     if (bound !== undefined) {
       const refused = await checkLaterProof(socket, bound);
       if (refused !== undefined) {
@@ -1685,7 +1480,7 @@ export class Relay {
    * whether its name looks like a saved agent's. The card moves on; false ends this connection (the agent may try
    * again, unless the link ended). */
   private async firstContact(pairing: Pairing, socket: TLSSocket, number: string): Promise<boolean> {
-    const held = this.cards.get(pairing.id);
+    const held = this.cardOf(pairing.id);
     if (held === undefined || held.card.state !== 'waiting-agent' || this.pairings.waitingOne(pairing.id) === undefined)
       return false;
     this.heardFrom(pairing);
@@ -1718,453 +1513,10 @@ export class Relay {
       }
       card.older(number.replace(' ', ''), typeof named.looksLike === 'string' ? named.looksLike : undefined);
     }
-    if (this.cards.get(pairing.id) !== held) return false; // ended meanwhile
+    if (this.cardOf(pairing.id) !== held) return false; // ended meanwhile
     log(`${pairing.agent}: the agent of a remote link connected; its card is ${card.state}`);
-    this.showCard(pairing);
+    showCard(this.allow, pairing);
     return true;
-  }
-
-  /** Sends a remote link's card to each tab that shows it, the check at Allow over it while it holds (0.13.1). */
-  private showCard(pairing: Pairing): void {
-    const held = this.cards.get(pairing.id);
-    if (held === undefined) return;
-    const { state, card } = held.card.shown();
-    const shown = this.osOver.get(pairing.id) ?? state;
-    for (const tab of this.prompts.get(pairing.id) ?? [])
-      this.sendPrompt(tab.browser, tab.tabId, pairing.id, shown, pairing, { card });
-  }
-
-  /** The key proof's events from a browser (0.12.0): a typed code, "This is a different agent", and Forget. */
-  private keyEvent(
-    browser: Browser,
-    event: Extract<Event, { event: 'pairCode' | 'pairDifferent' | 'forgetAgent' }>,
-  ): void {
-    if (browser.install === '') return;
-    if (event.event === 'forgetAgent') {
-      this.forgotAgent(browser, event.fingerprint);
-      return;
-    }
-    const held = this.cards.get(event.id);
-    const pairing =
-      this.pairings.prompt(event.id, event.code).state === 'ask' ? this.pairings.waitingOne(event.id) : undefined;
-    if (held === undefined || pairing === undefined || held.browser !== browser) return;
-    // while the computer asks, or cannot ask, the card takes no code and no other agent (0.13.1)
-    if (this.osOver.has(pairing.id)) return;
-    if (event.event === 'pairDifferent') {
-      if (held.card.different()) this.showCard(pairing);
-      return;
-    }
-    const result = held.card.typed(event.typed);
-    if (result === 'locked') {
-      log(`${pairing.agent}: three wrong codes; the remote link ends`);
-      void this.endPairing(pairing, CODE_LOCKED);
-    } else if (result !== undefined) this.showCard(pairing);
-  }
-
-  /** A first-write ask of a pairing's Write site from the browser profile that holds the pairing (0.13.0), or how it
-   * ended: an Allow is kept with the pairing (pairings.json), and the pairing's connections hear
-   * `Tabrika.firstWriteAllowed {site}` once per site (`keepWriteAllowed`), or
-   * `Tabrika.firstWriteRefused {site, reason}` after a Refuse (`refused`) or 5 minutes with no answer (`no answer`). The
-   * browser's rules hold the site Read or lift it, whatever the relay hears: an event of another profile, of a pairing
-   * that is not live, or of a site that is not one of its Write sites, is dropped. */
-  private firstWriteEvent(
-    browser: Browser,
-    event: Extract<Event, { event: 'firstWriteAsk' | 'firstWriteAnswer' }>,
-  ): void {
-    const { pairing: id, site } = event;
-    if (browser.install === '' || typeof id !== 'string' || typeof site !== 'string') return;
-    const pairing = this.pairings.live(id);
-    if (pairing === undefined || pairing.install !== browser.install) return;
-    if (pairing.sites?.some((each) => each.host === site && each.write) !== true) return;
-    if (event.event === 'firstWriteAsk') {
-      // a new ask: whatever the computer confirmed for an earlier one of this site no longer counts
-      this.writeEnded(writeKey(id, site));
-      log(`${pairing.agent}: ${browser.name} asks the person before its first change on ${site}`);
-      return;
-    }
-    if (typeof event.allow !== 'boolean') return;
-    if (event.allow) {
-      this.keepWriteAllowed(browser, pairing, site);
-      return;
-    }
-    // its ask ended with no Allow: a prompt still asking stops, and a confirmation not used goes
-    this.writeEnded(writeKey(id, site));
-    const reason = event.reason === 'no answer' ? 'no answer' : 'refused';
-    log(`${pairing.agent}: its first change on ${site} was not allowed in ${browser.name} (${reason})`);
-    this.tellPaired(pairing, 'Tabrika.firstWriteRefused', { site, reason });
-  }
-
-  /** The person allowed the first change on a Write site of a live pairing of this browser profile (0.13.0), as its
-   * `firstWriteAnswer` or a `grantHeld` says: kept with the pairing, and its connections hear
-   * `Tabrika.firstWriteAllowed {site}` only when it is kept now, so once per site and pairing, whichever came first.
-   * With the check at Allow on (0.13.1), only once the computer confirmed that Allow (`writeConfirm`). */
-  private keepWriteAllowed(browser: Browser, pairing: Pairing, site: string): void {
-    // a confirmation counts once: used now, whether it records the Allow or finds it recorded already
-    const confirmed = this.writesConfirmed.delete(writeKey(pairing.id, site));
-    if (pairing.writeAllowed?.includes(site) === true) return;
-    // with the check at Allow on (0.13.1), only a first change the computer confirmed is recorded
-    if (savedOsCheck(this.config.home) && !confirmed) {
-      log(`${pairing.agent}: its first change on ${site} was not recorded: the computer did not confirm it`);
-      return;
-    }
-    if (!this.pairings.allowWrite(pairing.id, site)) return;
-    log(`${pairing.agent}: the person allowed its first change on ${site} in ${browser.name}`);
-    this.tellPaired(pairing, 'Tabrika.firstWriteAllowed', { site });
-  }
-
-  // ---- the check at Allow (0.13.1) ------------------------------------------------------------------------------
-  // Off by default (config.ts, `savedOsCheck`). While it is on, every Allow the relay records (a link's, here or remote,
-  // and an agent's first change on a Write site) first asks the computer: Touch ID or the login password on macOS,
-  // Windows Hello on Windows (os-check.ts). Turning it on asks the computer once, and turning it off asks it too, while
-  // it can ask.
-
-  /** How the relay runs the computer's helpers: this system's own, or the test's. */
-  private osHow(): { platform: NodeJS.Platform; run: OsRun; env: Env } {
-    const how = this.options.osCheck ?? {};
-    return { platform: how.platform ?? process.platform, run: how.run ?? runHelper, env: how.env ?? process.env };
-  }
-
-  /** Whether the computer can ask now: true, false (its own answer that it cannot, or a system with no check), or
-   * `failed` (its helper did not answer). The menu's switch reads the last answer, and every connected browser profile
-   * hears a change, whichever look found it. */
-  private osLook(): Promise<boolean | 'failed'> {
-    if (this.osLooking !== undefined) return this.osLooking;
-    const { platform, run, env } = this.osHow();
-    const look = osCheckAvailable(platform, run, { env, signal: this.osStop.signal })
-      .catch((): 'failed' => 'failed')
-      .then((can) => {
-        const before = this.osAvailable === true;
-        this.osAvailable = can === true;
-        if (this.osAvailable !== before && !this.closing) for (const each of this.browsers) this.sendPairings(each);
-        return can;
-      })
-      .finally(() => {
-        this.osLooking = undefined;
-      });
-    this.osLooking = look;
-    return look;
-  }
-
-  /** Looks again whether the computer can ask (as a browser profile connects): every connected profile's menu hears the
-   * fresh `osCheck {on, available}` when it changed, not only the one that connected. */
-  private async osLookAgain(): Promise<void> {
-    await this.osLook();
-  }
-
-  /** Asks the computer, one prompt at a time, with `text` on its prompt: `confirmed`, `unavailable` (it says it cannot
-   * ask now, and nothing was asked), or `failed` (a no, a cancel, 60 seconds with no answer, or a helper that failed).
-   * `stop` ends its prompt, or skips it while it waits its turn, once what it asks about ended: then `failed`. */
-  private osAsk(text: string, stop?: AbortSignal): Promise<OsAnswer> {
-    // read again after each wait: the relay may close, or what it asks about end, while it waits
-    const stopped = (): boolean => this.closing || stop?.aborted === true;
-    const asked = this.osTurn.then(async (): Promise<OsAnswer> => {
-      if (stopped()) return 'failed';
-      const can = await this.osLook();
-      if (can === false) return 'unavailable';
-      if (can !== true || stopped()) return 'failed';
-      const { platform, run, env } = this.osHow();
-      const signal = stop === undefined ? this.osStop.signal : AbortSignal.any([this.osStop.signal, stop]);
-      return (await askOs(text, run, { platform, env, signal })) ? 'confirmed' : 'failed';
-    });
-    this.osTurn = asked.catch(() => {});
-    return asked;
-  }
-
-  /** Asks the computer before an Allow of the waiting link `pairing` is recorded: its page shows `confirming` while the
-   * computer asks, and `unavailable` while it cannot ask, the link still waiting. After `confirmed` the `confirming` mark
-   * stays until the caller recorded the Allow or gave up (`osDone`), so a second click asks nothing meanwhile. `busy`: the
-   * computer is asked about this link already, one prompt per Allow; `gone`: the link or its card ended meanwhile, which
-   * stops the prompt (`osEnd`). */
-  private async osConfirm(pairing: Pairing, text: string): Promise<OsAnswer | 'busy' | 'gone'> {
-    if (this.osOver.get(pairing.id) === 'confirming') return 'busy';
-    const stop = new AbortController();
-    this.osAborts.set(pairing.id, stop);
-    this.osOver.set(pairing.id, 'confirming');
-    this.showOver(pairing);
-    const answer = await this.osAsk(text, stop.signal);
-    if (this.osAborts.get(pairing.id) === stop) this.osAborts.delete(pairing.id);
-    // ended meanwhile, or the relay closes: nothing to record, and no link ends as not confirmed
-    if (stop.signal.aborted || this.closing || this.pairings.waitingOne(pairing.id) === undefined) {
-      this.osOver.delete(pairing.id);
-      return 'gone';
-    }
-    if (answer === 'unavailable') {
-      this.osOver.set(pairing.id, 'unavailable');
-      log(`${pairing.agent}: an Allow was not recorded: the computer cannot confirm it now`);
-      this.showOver(pairing);
-      return answer;
-    }
-    if (answer === 'failed') this.osOver.delete(pairing.id);
-    return answer;
-  }
-
-  /** A confirmed Allow of link `id` was recorded, or will not be: its `confirming` mark goes. */
-  private osDone(id: string): void {
-    if (this.osOver.get(id) === 'confirming') this.osOver.delete(id);
-  }
-
-  /** Link `id`, or its card, ended: the computer's prompt about it stops, and its page's mark goes. */
-  private osEnd(id: string): void {
-    this.osOver.delete(id);
-    this.osAborts.get(id)?.abort();
-    this.osAborts.delete(id);
-  }
-
-  /** Shows a waiting link's page in its state, the check at Allow over it while it holds. */
-  private showOver(pairing: Pairing): void {
-    if (this.cards.has(pairing.id)) {
-      this.showCard(pairing);
-      return;
-    }
-    const state = this.osOver.get(pairing.id) ?? 'ask';
-    for (const tab of this.prompts.get(pairing.id) ?? [])
-      this.sendPrompt(tab.browser, tab.tabId, pairing.id, state, pairing);
-  }
-
-  /** When an Allow of `pairing` now would end, as the computer's prompt says it: the length the page kept when it is a
-   * length at all, else the one asked. */
-  private untilText(pairing: Pairing, grant: unknown): string {
-    const kept = (typeof grant === 'object' && grant !== null ? grant : {}) as { forMs?: unknown };
-    const forMs =
-      typeof kept.forMs === 'number' && Number.isFinite(kept.forMs) && kept.forMs > 0 && kept.forMs <= MAX_PROMPT_MS
-        ? kept.forMs
-        : pairing.forMs;
-    const now = (this.options.clock ?? Date.now)();
-    return whenText(new Date(now + Math.min(forMs, MAX_PROMPT_MS)).toISOString());
-  }
-
-  /** The person ticked or unticked the switch in a browser's icon menu. On asks the computer once, and only its yes
-   * turns the check on: a no, no answer, a helper that fails or a computer that cannot ask keeps it off, and the person
-   * is told why, so a computer whose check cannot ask never leaves it on with every Allow refused. Off asks the computer
-   * first while it can ask, and a no keeps it on; only the computer's own answer that it cannot ask turns it off with no
-   * prompt, and a helper that fails keeps it on. Every browser then hears how it stands, and a link whose page said the
-   * computer cannot ask shows its own state again once the check is off. */
-  private async osSwitch(browser: Browser, on: unknown): Promise<void> {
-    if (browser.install === '' || typeof on !== 'boolean' || this.osSwitching) return;
-    const home = this.config.home;
-    if (on !== savedOsCheck(home)) {
-      this.osSwitching = true;
-      try {
-        if (on) {
-          const asked = await this.osAsk(OS_ON_TEXT);
-          if (asked === 'confirmed') saveOsCheck(home, true);
-          const why = asked === 'unavailable' ? 'the computer cannot ask now' : 'the computer did not confirm it';
-          log(
-            asked === 'confirmed'
-              ? 'the check at Allow is on: the computer confirmed it'
-              : `the check at Allow stays off: ${why}`,
-          );
-          if (asked !== 'confirmed') this.options.notify?.(osStaysOffText(asked === 'unavailable'));
-        } else {
-          const asked = await this.osAsk(OS_OFF_TEXT);
-          if (asked !== 'failed') saveOsCheck(home, false);
-          log(
-            asked === 'confirmed'
-              ? 'the check at Allow is off: the computer confirmed it'
-              : asked === 'unavailable'
-                ? 'the check at Allow is off: the computer cannot ask now'
-                : 'the check at Allow stays on: the computer did not confirm turning it off',
-          );
-        }
-      } finally {
-        this.osSwitching = false;
-      }
-    }
-    for (const each of this.browsers) this.sendPairings(each);
-    if (savedOsCheck(home)) return;
-    for (const [id, over] of this.osOver) {
-      if (over !== 'unavailable') continue;
-      this.osOver.delete(id);
-      const pairing = this.pairings.waitingOne(id);
-      if (pairing !== undefined) this.showOver(pairing);
-    }
-  }
-
-  /** The person clicked Allow on the first-write card of `site` (0.13.1; the extension sends it at every such Allow):
-   * the relay asks the computer while the check at Allow is on, then tells that browser profile how it answered
-   * (`firstWriteConfirmed`), and records the Allow its `firstWriteAnswer` then brings only once the computer confirmed
-   * it. With the check off it says `confirmed` at once and keeps nothing. An ask of another profile, of a pairing that is
-   * not live, or of a site that is not one of its Write sites, is dropped. */
-  private async writeConfirm(browser: Browser, event: Extract<Event, { event: 'firstWriteConfirm' }>): Promise<void> {
-    const { pairing: id, site } = event;
-    if (browser.install === '' || typeof id !== 'string' || typeof site !== 'string') return;
-    const pairing = this.pairings.live(id);
-    if (pairing === undefined || pairing.install !== browser.install) return;
-    if (pairing.sites?.some((each) => each.host === site && each.write) !== true) return;
-    const result = savedOsCheck(this.config.home) ? await this.writeChecked(pairing, site, browser) : 'confirmed';
-    if (!this.browsers.includes(browser)) return;
-    await browser.link
-      .request('firstWriteConfirmed', { pairing: id, site, result })
-      .catch((error: unknown) => log(`${browser.name}: a first change's check was not sent:`, error));
-  }
-
-  /** The computer's answer about the first change on `site` of `pairing`, with the check at Allow on: one it confirmed
-   * and that is not recorded yet counts at once (the extension asks again after its link came back); an ask about a site
-   * the computer is asked about now waits for that prompt; else the computer is asked, and its yes is kept until the
-   * Allow is recorded or its ask ends (`writeEnded`). */
-  private writeChecked(pairing: Pairing, site: string, browser: Browser): Promise<OsAnswer> {
-    const key = writeKey(pairing.id, site);
-    if (this.writesConfirmed.has(key)) return Promise.resolve('confirmed');
-    const asking = this.writesConfirming.get(key);
-    if (asking !== undefined) return asking.answer;
-    const stop = new AbortController();
-    const text = osWriteText(pairing.agent, site, browser.name, whenText(pairing.until ?? ''));
-    const answer = this.osAsk(text, stop.signal).then((asked): OsAnswer => {
-      if (this.writesConfirming.get(key)?.stop === stop) this.writesConfirming.delete(key);
-      const result = stop.signal.aborted ? 'failed' : asked;
-      log(`${pairing.agent}: the computer's check of its first change on ${site} in ${browser.name}: ${result}`);
-      if (result === 'confirmed') this.writesConfirmed.add(key);
-      return result;
-    });
-    this.writesConfirming.set(key, { answer, stop });
-    return answer;
-  }
-
-  /** The ask about a first change (`writeKey`) ended: a prompt still asking about it stops, and a confirmation not
-   * used goes. */
-  private writeEnded(key: string): void {
-    this.writesConfirming.get(key)?.stop.abort();
-    this.writesConfirming.delete(key);
-    this.writesConfirmed.delete(key);
-  }
-
-  /** Pairing `id` ended: each of its first changes' asks ends with it. */
-  private writesEnded(id: string): void {
-    const prefix = writeKey(id, '');
-    for (const key of [...this.writesConfirming.keys(), ...this.writesConfirmed])
-      if (key.startsWith(prefix)) this.writeEnded(key);
-  }
-
-  /** Sends an event of Tabrika's own to each connection of a live pairing, as the agent's CDP client hears events. */
-  private tellPaired(pairing: Pairing, method: string, params: Record<string, unknown>): void {
-    for (const agent of this.pairedAgents.get(pairing.id) ?? []) agent.send({ method, params });
-  }
-
-  /** The person forgot a known agent in a browser: that key's live pairings there end now, and a card still open for it
-   * allows nothing. */
-  private forgotAgent(browser: Browser, fingerprint: string): void {
-    if (!/^[A-Za-z0-9_-]{43}$/.test(fingerprint)) return;
-    for (const [id, { card, browser: opener }] of this.cards) {
-      if (opener !== browser || card.agentKey !== fingerprint) continue;
-      card.forgotten = true;
-      // its card ended: a prompt of the computer's about its Allow stops (0.13.1)
-      this.osEnd(id);
-    }
-    const live = this.pairings.allowed(browser.install).filter((pairing) => pairing.agentKey === fingerprint);
-    for (const pairing of live) void this.endPairing(pairing, FORGOTTEN);
-    log(
-      `${browser.name}: the person forgot an agent key${live.length > 0 ? `; its ${live.length} pairing(s) end` : ''}`,
-    );
-  }
-
-  /** The person answered a remote link's card (0.12.0). Refuse ends the link and its room. Allow is recorded only when
-   * the card offers it (a known agent, or the right code), and the browser, asked again, still holds the key the card
-   * showed (5 s, else nothing is recorded); then it confirms the room at once and binds the pairing to that key. */
-  private async keyAnswer(
-    browser: Browser,
-    held: { card: KeyCard; browser: Browser },
-    event: Extract<Event, { event: 'pairAnswer' }>,
-  ): Promise<void> {
-    const shown = this.pairings.prompt(event.id, event.code);
-    const pairing = shown.pairing;
-    if (shown.state !== 'ask' || pairing === undefined || browser !== held.browser) return;
-    const { card } = held;
-    if (!event.allow) {
-      this.pairings.answer(event.id, event.code, false, browser.install, browser.name);
-      log(`${pairing.agent}: refused in ${browser.name}`);
-      this.cards.delete(pairing.id);
-      this.osEnd(pairing.id);
-      for (const tab of this.prompts.get(pairing.id) ?? [])
-        this.sendPrompt(tab.browser, tab.tabId, pairing.id, tab.browser === browser ? 'refused' : 'used', pairing);
-      this.prompts.delete(pairing.id);
-      this.remoteHeard.delete(pairing.id);
-      const end = this.remotes.get(pairing.id);
-      this.remotes.delete(pairing.id);
-      await end?.end();
-      return;
-    }
-    // while the computer asks about this link's Allow, or its confirmed Allow is being recorded (0.13.1), a second click
-    // asks nothing more and counts no code
-    if (this.osOver.get(pairing.id) === 'confirming') return;
-    const answer = card.allow(event.typed);
-    if (answer === 'locked') {
-      await this.endPairing(pairing, CODE_LOCKED);
-      return;
-    }
-    if (answer !== 'ok') {
-      log(`${pairing.agent}: an Allow its card does not offer (${card.state}) was not recorded`);
-      this.showCard(pairing);
-      return;
-    }
-    // With the check at Allow on (0.13.1), the computer confirms before anything is recorded: a no ends the link.
-    if (savedOsCheck(this.config.home)) {
-      const text = osAllowText(card.name ?? pairing.agent, browser.name, this.untilText(pairing, event.grant));
-      const asked = await this.osConfirm(pairing, text);
-      if (asked === 'failed') {
-        log(`${pairing.agent}: the computer did not confirm an Allow in ${browser.name}; the remote link ends`);
-        await this.endPairing(pairing, OS_FAILED);
-      }
-      if (asked !== 'confirmed') return;
-      // confirmed: the mark stays while the Allow is recorded (the browser's lookup included), then goes
-      try {
-        await this.keyRecord(browser, held, event, pairing);
-      } finally {
-        this.osDone(pairing.id);
-      }
-      return;
-    }
-    await this.keyRecord(browser, held, event, pairing);
-  }
-
-  /** Records the Allow of a remote link's card that offers it (and, with the check at Allow on, that the computer
-   * confirmed): only while the browser, asked again, still holds the key the card showed (5 s, else nothing is
-   * recorded); then it confirms the room at once and binds the pairing to that key. */
-  private async keyRecord(
-    browser: Browser,
-    held: { card: KeyCard; browser: Browser },
-    event: Extract<Event, { event: 'pairAnswer' }>,
-    pairing: Pairing,
-  ): Promise<void> {
-    const { card } = held;
-    if (card.agentKey !== undefined) {
-      const again = await browser.link
-        .request('lookupAgain', { link: pairing.id, fingerprint: card.agentKey }, this.options.keyAskMs ?? KEY_ASK_MS)
-        .catch(() => undefined);
-      const saved = again !== undefined && typeof again === 'object' ? again.saved : undefined;
-      const fits = card.state === 'known' || card.state === 'known-code' ? saved === true : typeof saved === 'boolean';
-      if (!fits) {
-        log(`${pairing.agent}: an Allow was not recorded: the browser no longer holds the key its card showed`);
-        this.osDone(pairing.id);
-        this.showCard(pairing);
-        return;
-      }
-    }
-    // the card may have ended, or its key been forgotten, while the browser was asked
-    if (this.cards.get(pairing.id) !== held || card.forgotten || card.allow() !== 'ok') return;
-    const result = this.pairings.answer(event.id, event.code, true, browser.install, browser.name, event.grant, {
-      ...(card.agentKey === undefined ? {} : { agentKey: card.agentKey }),
-    });
-    if (result.state === 'answer-refused') {
-      log(`${pairing.agent}: an answer from ${browser.name} was not taken (${result.why})`);
-      for (const tab of this.prompts.get(pairing.id) ?? [])
-        if (tab.browser === browser)
-          this.sendPrompt(browser, tab.tabId, pairing.id, 'answer-refused', pairing, { why: result.why ?? '' });
-      return;
-    }
-    if (result.state !== 'allowed') return;
-    this.cards.delete(pairing.id);
-    for (const tab of this.prompts.get(pairing.id) ?? [])
-      this.sendPrompt(tab.browser, tab.tabId, pairing.id, tab.browser === browser ? 'allowed' : 'used', pairing);
-    this.prompts.delete(pairing.id);
-    this.remoteHeard.delete(pairing.id);
-    this.remotes.get(pairing.id)?.confirm(Date.parse(pairing.until ?? ''));
-    log(
-      `${pairing.agent}: paired with ${browser.name} through ${pairing.remote?.host} until ${pairing.until}${card.agentKey === undefined ? ', bound to no key' : ''}`,
-    );
-    this.options.notify?.(
-      `Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`,
-    );
-    this.sendPairings(browser);
   }
 
   /** The agent is done: its tabs close in the browsers given (servedFor; its own only, for a paired agent). A browser
@@ -2324,12 +1676,6 @@ const BROWSER_UNANSWERED = "tabrika: Tabrika in this browser did not check the a
 /** Why a remote link opened in a browser whose extension is older than 0.12.0 pairs nothing: it has no card. */
 export const OLDER_EXTENSION =
   'tabrika: Tabrika in this browser is older than 0.12.0, which proves the agent before Allow: update it, then open the link again';
-
-/** The longest end the computer's prompt names: a length past it is not one the page offers. */
-const MAX_PROMPT_MS = 31 * 24 * 3_600_000;
-
-/** A first change's key: its pairing and its site. */
-const writeKey = (pairing: string, site: string): string => `${pairing} ${site}`;
 
 /** What a remote pairing's page shows when it ends before the person allowed it, and the `why` it says. */
 function endShown(why: string | undefined): [PromptState | 'failed', string | undefined] {

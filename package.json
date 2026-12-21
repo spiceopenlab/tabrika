@@ -1,6 +1,6 @@
 {
   "name": "tabrika",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "private": true,
   "description": "Let AI agents use your own browser, with your sign-ins, in background tabs.",
   "license": "MIT",

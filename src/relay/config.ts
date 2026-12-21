@@ -143,7 +143,7 @@ export function savedOsCheck(home: string): boolean {
 }
 
 /** Turns the check at Allow on or off. On is written beside, then moved into place, private to this user; off removes
- * the file. The relay asks the computer before it turns the check on or off (src/relay/relay.ts). */
+ * the file. The relay asks the computer before it turns the check on or off (src/relay/allow-check.ts). */
 export function saveOsCheck(home: string, on: boolean): void {
   const path = osCheckPath(home);
   if (!on) {

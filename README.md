@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.18.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.18.1 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.18.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.18.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -180,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.18.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.18.1 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 

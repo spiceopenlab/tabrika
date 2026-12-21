@@ -5,6 +5,14 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.18.1 (2026-12-21)
+
+- Nothing changes for you: every page, question and Allow works as it did in 0.18.0.
+- Inside, the code that asks for your Allow, in the relay and in the extension, has files of its own, so that a later
+  version can change it safely. The extension's own pages now also ignore a message from a frame or from a tab an agent
+  drives; none of its pages is ever either.
+- The skill no longer tells an agent that it cannot ask for a local address, which it can since 0.18.0.
+
 ## 0.18.0 (2026-12-21)
 
 - **On a Write site, a paired agent reads the sign-in cookies in full, once you allowed its first change there.** It

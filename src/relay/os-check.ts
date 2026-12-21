@@ -1,7 +1,7 @@
 // The optional check at Allow (0.13.1): before the relay records an Allow, it asks the computer itself whether someone at
 // it confirms: on macOS LocalAuthentication's owner check (Touch ID, or the login password), on Windows Windows Hello
 // (UserConsentVerifier). Off by default; the person turns it on in the Tabrika icon's menu, and turning it off asks the
-// computer first while it can ask (src/relay/relay.ts).
+// computer first while it can ask (src/relay/allow-check.ts).
 //
 // Each helper is the system's own program, named by its absolute path (`/usr/bin/osascript`, the system PowerShell in
 // System32) and run with its arguments as an array, never through a shell. Its script is fixed text, and the words the

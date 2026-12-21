@@ -45,6 +45,7 @@ import {
   onDifferent,
   onOwnNetwork,
   onRefuse,
+  ownPageTab,
   PAGE_FINAL,
   type PageModel,
   type PagePrompt,
@@ -1297,6 +1298,30 @@ describe('the swap before a meeting point loads (AT14)', () => {
     ]) {
       assert.equal(fromConsentPage(url, page), false, url);
     }
+  });
+
+  it('takes a message only from its own page, in a tab of its own no agent drives', () => {
+    const extension = 'abcdefghijklmnopabcdefghijklmnop';
+    const page = `chrome-extension://${extension}/page/pair.html`;
+    const own = { extension, page, driven: new Set([9]) };
+    const sender = { id: extension, url: page, frameId: 0, tab: { id: 7 } };
+    assert.equal(ownPageTab(sender, own), 7);
+    assert.equal(ownPageTab({ ...sender, url: `${page}?v=1` }, own), 7);
+    assert.equal(ownPageTab({ ...sender, url: `${page}#write/abc/crm.example.com` }, own), 7);
+    const dropped: [string, Parameters<typeof ownPageTab>[0]][] = [
+      ['a web page', { ...sender, url: 'https://crm.example.com/pair.html' }],
+      ['a web page that names ours', { ...sender, url: `https://crm.example.com/#${page}` }],
+      ['another page of the extension', { ...sender, url: `chrome-extension://${extension}/page/pair.html.evil` }],
+      ['a page with no address', { id: extension, frameId: 0, tab: { id: 7 } }],
+      ["a web page's frame", { ...sender, url: 'https://crm.example.com/', frameId: 3 }],
+      ['our page in a frame', { ...sender, frameId: 3 }],
+      ['another extension', { ...sender, id: 'ponmlkjihgfedcbaponmlkjihgfedcba' }],
+      ["another extension's own page", { ...sender, id: 'ponmlkjihgfedcbaponmlkjihgfedcba', url: page }],
+      ['no extension named', { url: page, frameId: 0, tab: { id: 7 } }],
+      ['no tab', { id: extension, url: page, frameId: 0 }],
+      ["an agent's tab", { ...sender, tab: { id: 9 } }],
+    ];
+    for (const [who, from] of dropped) assert.equal(ownPageTab(from, own), undefined, who);
   });
 
   it('gives nothing for frame 1, the path /other, another host, or no meeting point saved', () => {

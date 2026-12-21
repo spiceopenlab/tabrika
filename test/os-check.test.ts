@@ -21,6 +21,7 @@ import {
   whenText,
 } from '../extension/src/pairing.ts';
 import type { PairPrompt } from '../extension/src/protocol.ts';
+import { OS_OFF_TEXT, OS_ON_TEXT, osStaysOffText } from '../src/relay/allow-check.ts';
 import { meetingPointPath, osCheckPath, savedOsCheck, saveOsCheck } from '../src/relay/config.ts';
 import { AGENT_ALPN, agentProof, spacedCode } from '../src/relay/key-proof.ts';
 import {
@@ -34,7 +35,6 @@ import {
   runHelper,
   TEXT_VARIABLE,
 } from '../src/relay/os-check.ts';
-import { OS_OFF_TEXT, OS_ON_TEXT, osStaysOffText } from '../src/relay/relay.ts';
 import {
   AUTH,
   FakeExtension,

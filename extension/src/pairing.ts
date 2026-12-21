@@ -144,6 +144,28 @@ export function fromConsentPage(url: string | undefined, page: string = CONSENT_
   return url !== undefined && url.split(/[?#]/)[0] === page;
 }
 
+/** Who sent a message, as `chrome.runtime.onMessage` says it. */
+export interface MessageSender {
+  id?: string | undefined;
+  url?: string | undefined;
+  /** The page's frame in its tab: 0 for the tab's own page. */
+  frameId?: number | undefined;
+  tab?: { id?: number | undefined } | undefined;
+}
+
+/** The tab a message from the extension's own consent page comes from; undefined, and the message is dropped, when it
+ * comes from another extension (`extension` is this one's id), from no tab, from a frame, from any other page (a web
+ * page's script), or from a tab an agent's debugger drives now (`driven`). Which tabs an agent owns or had is read from
+ * storage, so each click checks those too before it counts (background.ts, `mayAnswerIn`). */
+export function ownPageTab(
+  sender: MessageSender,
+  own: { extension: string; page: string; driven: ReadonlySet<number> },
+): number | undefined {
+  const tabId = sender.tab?.id;
+  if (sender.id !== own.extension || tabId === undefined || (sender.frameId ?? 0) !== 0) return undefined;
+  return fromConsentPage(sender.url, own.page) && !own.driven.has(tabId) ? tabId : undefined;
+}
+
 /** The remote link a consent page's address carries after the swap (`meetingPointSwap`), as the meeting point's address
  * it stood for; undefined for any other address, the consent page's own with no parameters included. */
 export function swappedLink(url: string, page: string = CONSENT_PAGE): string | undefined {

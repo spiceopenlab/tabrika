@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.18.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.18.1 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.18.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.18.1 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -55,8 +55,8 @@ person for the sites you need in one browser profile, by a link.
 1. Work out the sites before you ask, and ask for the fewest the task needs: each site is `--read` (open and read pages)
    unless you must send a form or save something, then `--write` for that site only; a site covers its subdomains, so
    name the one host you need, not a parent. At most 20 sites, a host name with no `https://` needed (a pasted address is
-   cut to its host), no IP address, `localhost`, `.local` or `.internal` name, no `*`, and for a shared name such as
-   `github.io` the exact site (`app.github.io`). Ask for the shortest length that does the task: `--for 30m`; with none you
+   cut to its host), an address of the person's own computer or network (`localhost`, `192.168.1.10`, `nas.local`) only
+   when the task is on it, no `*`, and for a shared name such as `github.io` the exact site (`app.github.io`). Ask for the shortest length that does the task: `--for 30m`; with none you
    get 1 hour, and the most is 7 days. A command with no site exits 2 (`tabrika: name the sites <agent> needs`): there is
    no ask for every site. Then ask for the link:
    - on the person's own computer: `tabrika pair <agent> --read <site,…> --write <site,…> --token-file <path> [--for 2h] [--expect <browser>]`;

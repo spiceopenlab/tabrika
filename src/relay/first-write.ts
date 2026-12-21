@@ -1,0 +1,134 @@
+// The first change on each Write site of a pairing (0.13.0), as the relay hears it from the browser profile that holds
+// the pairing: its ask, its Allow (which the computer confirms first while the check at Allow is on, allow-check.ts) and
+// how it ended. The browser's rules hold the site Read or lift it (the extension's first-write.ts), whatever the relay
+// hears; the relay keeps an Allow with the pairing and tells its agent.
+import { whenText } from '../../extension/src/pairing.ts';
+import type { Event } from '../../extension/src/protocol.ts';
+import { osAsk, osWriteText } from './allow-check.ts';
+import { type AllowState, askOf, type OsAnswer } from './allow-state.ts';
+import type { Browser } from './browser.ts';
+import { savedOsCheck } from './config.ts';
+import { log } from './log.ts';
+import type { Pairing } from './pairing.ts';
+
+/** The live pairing of this browser profile that an event about the first change on `site` names; undefined, and the
+ * event is dropped, for another profile's, a pairing that is not live, or a site that is not one of its Write sites. */
+function writePairing(allow: AllowState, browser: Browser, id: string, site: string): Pairing | undefined {
+  if (browser.install === '' || typeof id !== 'string' || typeof site !== 'string') return undefined;
+  const pairing = allow.host.pairings.live(id);
+  if (pairing === undefined || pairing.install !== browser.install) return undefined;
+  return pairing.sites?.some((each) => each.host === site && each.write) === true ? pairing : undefined;
+}
+
+/** A first-write ask of a pairing's Write site from the browser profile that holds the pairing (0.13.0), or how it
+ * ended: an Allow is kept with the pairing (pairings.json), and the pairing's connections hear
+ * `Tabrika.firstWriteAllowed {site}` once per site (`keepWriteAllowed`), or
+ * `Tabrika.firstWriteRefused {site, reason}` after a Refuse (`refused`) or 5 minutes with no answer (`no answer`). */
+export function firstWriteEvent(
+  allow: AllowState,
+  browser: Browser,
+  event: Extract<Event, { event: 'firstWriteAsk' | 'firstWriteAnswer' }>,
+): void {
+  const { pairing: id, site } = event;
+  const pairing = writePairing(allow, browser, id, site);
+  if (pairing === undefined) return;
+  if (event.event === 'firstWriteAsk') {
+    // a new ask: whatever the computer confirmed for an earlier one of this site no longer counts
+    writeEnded(allow, id, site);
+    log(`${pairing.agent}: ${browser.name} asks the person before its first change on ${site}`);
+    return;
+  }
+  if (typeof event.allow !== 'boolean') return;
+  if (event.allow) {
+    keepWriteAllowed(allow, browser, pairing, site);
+    return;
+  }
+  // its ask ended with no Allow: a prompt still asking stops, and a confirmation not used goes
+  writeEnded(allow, id, site);
+  const reason = event.reason === 'no answer' ? 'no answer' : 'refused';
+  log(`${pairing.agent}: its first change on ${site} was not allowed in ${browser.name} (${reason})`);
+  tellPaired(allow, pairing, 'Tabrika.firstWriteRefused', { site, reason });
+}
+
+/** The person allowed the first change on a Write site of a live pairing of this browser profile (0.13.0), as its
+ * `firstWriteAnswer` or a `grantHeld` says: kept with the pairing, and its connections hear
+ * `Tabrika.firstWriteAllowed {site}` only when it is kept now, so once per site and pairing, whichever came first.
+ * With the check at Allow on (0.13.1), only once the computer confirmed that Allow (`writeConfirm`). */
+export function keepWriteAllowed(allow: AllowState, browser: Browser, pairing: Pairing, site: string): void {
+  // a confirmation counts once: used now, whether it records the Allow or finds it recorded already
+  const writes = allow.asks.get(pairing.id)?.writes;
+  const confirmed = writes?.get(site) === 'confirmed';
+  if (confirmed) writes?.delete(site);
+  if (pairing.writeAllowed?.includes(site) === true) return;
+  // with the check at Allow on (0.13.1), only a first change the computer confirmed is recorded
+  if (savedOsCheck(allow.host.home) && !confirmed) {
+    log(`${pairing.agent}: its first change on ${site} was not recorded: the computer did not confirm it`);
+    return;
+  }
+  if (!allow.host.pairings.allowWrite(pairing.id, site)) return;
+  log(`${pairing.agent}: the person allowed its first change on ${site} in ${browser.name}`);
+  tellPaired(allow, pairing, 'Tabrika.firstWriteAllowed', { site });
+}
+
+/** The person clicked Allow on the first-write card of `site` (0.13.1; the extension sends it at every such Allow):
+ * the relay asks the computer while the check at Allow is on, then tells that browser profile how it answered
+ * (`firstWriteConfirmed`), and records the Allow its `firstWriteAnswer` then brings only once the computer confirmed
+ * it. With the check off it says `confirmed` at once and keeps nothing. */
+export async function writeConfirm(
+  allow: AllowState,
+  browser: Browser,
+  event: Extract<Event, { event: 'firstWriteConfirm' }>,
+): Promise<void> {
+  const { pairing: id, site } = event;
+  const pairing = writePairing(allow, browser, id, site);
+  if (pairing === undefined) return;
+  const result = savedOsCheck(allow.host.home) ? await writeChecked(allow, pairing, site, browser) : 'confirmed';
+  if (!allow.host.browsers.includes(browser)) return;
+  await browser.link
+    .request('firstWriteConfirmed', { pairing: id, site, result })
+    .catch((error: unknown) => log(`${browser.name}: a first change's check was not sent:`, error));
+}
+
+/** The computer's answer about the first change on `site` of `pairing`, with the check at Allow on: one it confirmed
+ * and that is not recorded yet counts at once (the extension asks again after its link came back); an ask about a site
+ * the computer is asked about now waits for that prompt; else the computer is asked, and its yes is kept until the
+ * Allow is recorded or its ask ends (`writeEnded`). */
+function writeChecked(allow: AllowState, pairing: Pairing, site: string, browser: Browser): Promise<OsAnswer> {
+  const { writes } = askOf(allow, pairing.id);
+  const known = writes.get(site);
+  if (known === 'confirmed') return Promise.resolve('confirmed');
+  if (known !== undefined) return known.answer;
+  const stop = new AbortController();
+  const text = osWriteText(pairing.agent, site, browser.name, whenText(pairing.until ?? ''));
+  const answer = osAsk(allow, text, stop.signal).then((asked): OsAnswer => {
+    const result = stop.signal.aborted ? 'failed' : asked;
+    log(`${pairing.agent}: the computer's check of its first change on ${site} in ${browser.name}: ${result}`);
+    // a check that was stopped left already, and another ask of the site may be in its place
+    if (!stop.signal.aborted) {
+      if (result === 'confirmed') writes.set(site, 'confirmed');
+      else writes.delete(site);
+    }
+    return result;
+  });
+  writes.set(site, { answer, stop });
+  return answer;
+}
+
+/** The ask about the first change on `site` of pairing `id` ended: a prompt still asking about it stops, and a
+ * confirmation not used goes. */
+function writeEnded(allow: AllowState, id: string, site: string): void {
+  const writes = allow.asks.get(id)?.writes;
+  const check = writes?.get(site);
+  if (check !== undefined && check !== 'confirmed') check.stop.abort();
+  writes?.delete(site);
+}
+
+/** Pairing `id` ended: each of its first changes' asks ends with it. */
+export function writesEnded(allow: AllowState, id: string): void {
+  for (const site of [...(allow.asks.get(id)?.writes.keys() ?? [])]) writeEnded(allow, id, site);
+}
+
+/** Sends an event of Tabrika's own to each connection of a live pairing, as the agent's CDP client hears events. */
+function tellPaired(allow: AllowState, pairing: Pairing, method: string, params: Record<string, unknown>): void {
+  for (const agent of allow.host.agentsOf(pairing.id)) agent.send({ method, params });
+}
