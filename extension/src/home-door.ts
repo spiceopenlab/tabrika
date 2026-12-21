@@ -5,17 +5,22 @@ import { ASK_MS } from './grant-rules.js';
 import {
   atPage,
   badgeText,
+  type HomeAction,
   type HomeMessage,
   type HomeParts,
   type HomeResult,
   type HomeState,
   type HomeStep,
+  type HubAction,
+  type HubResult,
   homeMessage,
   homePlan,
   homeSender,
   homeState,
+  hubChangeOf,
 } from './home.js';
-import { cleanName, HOME_AT } from './home-view.js';
+import { cleanName, HOME_AT, hubAddress } from './home-view.js';
+import type { HubChange } from './protocol.js';
 
 /** The home page's address. */
 export const HOME_PAGE = chrome.runtime.getURL('page/home.html');
@@ -43,6 +48,8 @@ export interface HomeHost {
   openTab(url: string): Promise<number>;
   /** Does one step of a click; whether it counted. The browser's name is kept here. */
   run(step: Exclude<HomeStep, { name: string }>): Promise<boolean>;
+  /** Asks the relay for a change of the hubs, and gives its answer (hub-door.ts). */
+  change(change: HubChange): Promise<HubResult>;
 }
 
 export class Home {
@@ -84,15 +91,17 @@ export class Home {
     });
   }
 
-  /** The home page in a tab: the one already open comes to the front, else a new one opens. */
-  async openInTab(): Promise<void> {
+  /** The home page in a tab: the one already open comes to the front, else a new one opens; on a hub's part of it, when
+   * one is named by its id. */
+  async openInTab(hub?: string): Promise<void> {
+    const part = hub === undefined ? undefined : `${HOME_PAGE}${hubAddress(hub)}`;
     for (const { id, windowId, url, pendingUrl } of await chrome.tabs.query({})) {
       if (id === undefined || !atPage(pendingUrl || url, HOME_PAGE) || !(await this.host.mayAnswerIn(id))) continue;
-      await chrome.tabs.update(id, { active: true });
+      await chrome.tabs.update(id, { active: true, ...(part === undefined ? {} : { url: part }) });
       await chrome.windows.update(windowId, { focused: true });
       return;
     }
-    await this.host.openTab(HOME_PAGE);
+    await this.host.openTab(part ?? HOME_PAGE);
   }
 
   /** Something the page or the badge shows may have changed: both follow in a moment, once for all that changed. */
@@ -136,10 +145,16 @@ export class Home {
     });
   }
 
-  /** Answers the page: its state, or how its click ended; `null` in a tab an agent has or had, or that is debugged. */
-  private async answer(from: number | 'panel', asked: HomeMessage): Promise<HomeState | HomeResult | null> {
+  /** Answers the page: its state, or how its click ended; `null` in a tab an agent has or had, or that is debugged. A
+   * change of the hubs waits outside the clicks' turn: the relay may take half a minute to check an added one, and a
+   * Stop must not wait for it. */
+  private async answer(from: number | 'panel', asked: HomeMessage): Promise<HomeState | HubResult | null> {
     if (from !== 'panel' && !(await this.host.mayAnswerIn(from))) return null;
     if (asked.kind === 'home') return this.state();
+    if (isHubAction(asked)) {
+      const change = hubChangeOf(asked, await this.state());
+      return typeof change === 'string' ? change : this.host.change(change);
+    }
     const next = this.turn.then(async (): Promise<HomeResult> => {
       const plan = homePlan(asked, await this.state());
       if (typeof plan === 'string') return plan;
@@ -156,6 +171,9 @@ export class Home {
     return next;
   }
 }
+
+const isHubAction = (asked: HomeAction | HubAction): asked is HubAction =>
+  asked.kind === 'hubAdd' || asked.kind === 'hubRename' || asked.kind === 'hubRemove';
 
 /** Opens the side panel of the window whose icon was clicked. The browser opens it only in the click's own turn: nothing
  * waits before the call. Rejects in a browser with no side panel, or that refuses it. */

@@ -366,6 +366,27 @@ describe('the known agents', () => {
     assert.deepEqual(owedForgetsIn({ k1 }), []);
   });
 
+  it('keeps the hub its first link came through, for the page alone, and nothing that is no hub id (0.20.0)', async () => {
+    const [before, after] = [agentKey(), agentKey()];
+    const agents = memoryAgents();
+    await save(agents, before.key, 'Halo', NOW);
+    await save(agents, after.key, 'Mail', NOW, 'hub-one');
+    const hubs = async () => (await listAgents(agents)).map(({ name, hub }) => [name, hub]);
+    assert.deepEqual(await hubs(), [
+      ['Halo', undefined],
+      ['Mail', 'hub-one'],
+    ]);
+    await save(agents, before.key, 'Halo', NOW, 'hub-two');
+    await save(agents, after.key, 'Mail', NOW, 'hub-two');
+    assert.deepEqual(await hubs(), [
+      ['Halo', 'hub-two'],
+      ['Mail', 'hub-one'],
+    ]);
+    const [halo] = await listAgents(agents);
+    assert.equal(knownAgentsIn([{ ...halo, hub: 'a hub' }])[0]?.hub, undefined);
+    assert.equal((await lookup(agents, after.key, 'mail-bot')).verdict.kind, 'saved', 'known through any hub');
+  });
+
   it('runs a Forget and a save one at a time', async () => {
     const agents = memoryAgents();
     const k1 = agentKey();

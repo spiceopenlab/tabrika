@@ -112,8 +112,8 @@ public issue for it.
   can: the relay refuses one that carries a page's origin, and opens nothing to one without its token.
 - **A remote pairing is end to end.** An agent on another computer reaches the relay through a meeting point
   (broker/), which passes TLS records it cannot read. Tabrika names none of its own: you deploy yours on your own
-  Cloudflare account and save its address (`tabrika meeting-point`), and your browsers take remote links on that
-  address only. Inside it: TLS 1.2 with a pre-shared key, the
+  Cloudflare account and save its address (`tabrika meeting-point`), or several from 0.20.0, and your browsers take
+  remote links on the addresses you saved only. Inside it: TLS 1.2 with a pre-shared key, the
   link's code for the first connection and then a key K both ends derive from it. Before you can click Allow, each end
   proves a key of its own over that connection (below), and you type the 6-digit code the agent shows at first contact;
   the relay serves the agent nothing until you click Allow. The link's name, length and sites are bound into the first
@@ -264,6 +264,23 @@ read against how things stand at that moment: an ask answered elsewhere or a pai
 do, and an answer names the ask you saw, so it never lands on a later one of the same agent and site. Names and sites are shown as text, cut to a bounded length, with characters that hide or reorder words taken out. A
 program that can click for you can click here too, as on every page of Tabrika; the check at Allow is what stops it.
 
+**Which hubs a browser takes links from is the profile's own choice (0.20.0).** Each browser profile keeps, in the
+extension's own storage, which hubs are on in it. The relay says which hubs are saved and, for a profile that has not
+chosen, whether each starts on; a choice made stands for as long as the hub is saved. Only a click in that profile's
+Tabrika page makes one, on the switch or as it adds a hub, under the rules above: not an agent, a web page, a hub, a
+link, or the page a link opens, whose one button for this opens the Tabrika page.
+
+- _A link of a hub that is off_ opens the extension's own page, which names the hub. Its code is taken out of the address,
+  and nothing goes to the relay, nor from Tabrika to the hub. As with any link, the hub's server may see that the address
+  was opened, and its page may load when Tabrika had not started yet. Switched off while a link's page is open, the hub's
+  links are refused there too, and a pairing allowed at that very moment ends.
+- _Switching a hub off_ ends its pairings in that profile by the same function as Stop, and no other's.
+- _Adding, renaming and removing_ go from the same page to the relay, which holds the list for every profile of this
+  computer. A hub is named there by the id Tabrika gave it, never by its place in the list, so a click lands on the hub you
+  saw. A hub's name is shown as text, cut to a bounded length; it decides nothing.
+- _What the switch is not._ It is no wall against a program that runs as you, which can use the relay token without any
+  hub.
+
 **A remote link is a secret until its agent connects.** Anyone who reads it first can pose as your browser to the agent
 (never as the agent to your browser, which needs the agent's own secret): the agent would then talk to them. Your page
 then never shows a code, so nothing of your browser is shared. The agent saves such a browser's key as not trusted, and
@@ -281,6 +298,12 @@ thing: this is the same key that was allowed at first contact. It does not prove
 saved never shows under a saved name, and a name that looks like a saved one (case, `_` for `-`, `1` for `l`, look-alike
 Cyrillic or Greek letters, one letter more or less, or a longer name that begins with it) gets a red card with Refuse. Code running as the browser's
 extension can use its key, never read it (it is not extractable).
+
+- **One browser key for each hub (0.20.0).** A browser profile shows each hub's agents a key made for that hub alone, so two
+  agents, or two hubs' owners who compare what their agents saved, cannot tell from the key that they met one browser. The
+  key made before 0.20.0 stays with the first hub, whose agents go on as before. An agent that comes through another hub
+  meets a key it does not trust yet, so you type its code there once. The extension signs only for the hub whose link you
+  opened in that profile, while that hub is saved and on. Removing a hub deletes its key; added again, it gets a new one.
 
 - **A first contact is trust on first use.** The card for a key never seen says so in the warning colour. A rogue agent
   whose name is unlike any you know shows an honest code and a name you do not know: the warning, and your knowing you
@@ -303,7 +326,7 @@ extension can use its key, never read it (it is not extractable).
   Windows an access list for you alone) and refused when others can read it. `--key-signer <socket>` is refused unless
   the socket is mode 600 in a folder of mode 700 that you own; the CLI checks every signature the signer returns, and
   refuses one that gives another key than the pairing's. `--key-signer` is refused on Windows: use `--key <file>`.
-  The browser's key lives in the extension's own storage; clearing it makes every agent new once.
+  The browser's keys live in the extension's own storage, one for each hub; clearing it makes every agent new once.
 - **Older Tabrika, on either side.** An agent that shows no key gets the "older" card with the typed code and nothing
   saved, or, when its name looks like a saved agent's, the red card with Refuse only. A 0.12 browser still accepts it;
   refusing agents with no key is planned for a later release. In the other direction, a browser older than 0.12.0
@@ -358,8 +381,8 @@ shows you the agent's first try there.
 - _What it could not do._ An agent reaches neither the page nor the tick: the page never shows in a tab an agent had, and
   a script's click on it does nothing.
 
-**The meeting point's page never loads (0.13.0).** The extension sends a tab that is about to open a link of your
-meeting point (`/pair/…`) to its own page before the meeting point's page comes, carrying the link in the address, so no
+**The meeting point's page never loads (0.13.0).** The extension sends a tab that is about to open a link of a
+meeting point you saved (`/pair/…`) to its own page before the meeting point's page comes, carrying the link in the address, so no
 script of the meeting point runs there. What stays: the meeting point's server may still see the request for the link
 (its address and when), as it does the agent's own connection. So the meeting point stays among what you trust for
 availability (it can refuse to pass bytes, or be slow), never for the code: it cannot read what passes, and its page can
@@ -368,6 +391,29 @@ update lands, or Chrome reports no fragment), the link is read after the page lo
 page's load and its `history.replaceState`, the link's code sits in the page's address (`?fragment=`), so the browser's
 history may keep it, as it kept the meeting point's `#code` address before 0.13.0; a used or ended link's code opens
 nothing.
+
+**What one hub learns of another (0.20.0).** A hub is a meeting point you saved, and you may save several, one for work
+and one of your own. Nothing Tabrika sends to one says that another is saved: not its address, its name, how many there
+are, nor an agent or a pairing of it. A hub gets the same few requests whatever else you saved: a room made, opened,
+confirmed or ended under random ids, and the sealed bytes of its own pairings. The names you give, and the id Tabrika
+keeps each hub by, stay on this computer (`hubs.json`, mode 600).
+
+- _What a hub still sees._ Your computer's internet address, and when each of its pairings connects. So two hubs whose
+  owners compare their logs can see the same address at the same hours, and guess that it is one person: a hub kept
+  apart by Tabrika is not hidden from someone who runs, or can read, both.
+- _What the check sends._ Saving a hub makes one room on that server and ends it, with nothing in it that says who asks
+  or what else is saved. An address that does not answer as a hub is not saved.
+- _What an agent sees._ An agent you allow reads this browser's name, with the account the profile is signed in to, and
+  what its sites show. One paired with the same profile through two hubs can tell by these that it is one browser; the
+  hubs, which pass sealed bytes, cannot.
+- _Removing a hub_ ends its pairings, closes their tabs and asks the hub to end their rooms, and no link of it is taken
+  any more; the other hubs' agents go on. A hub that does not answer then keeps an empty room until its time runs out,
+  7 days at most; nothing on this computer joins it. The server itself stays, on the account it was deployed on, with what that account logged:
+  delete the Worker there to take it down.
+- _A damaged list opens nothing._ A `hubs.json` that does not read as Tabrika writes it is set aside, never repaired by
+  a guess: no remote link is taken until you save your hubs again, and the remote pairings end, at the latest as Tabrika
+  next starts. A program running as you could write a hub into it, as it could run `tabrika meeting-point`: it is you,
+  to Tabrika (below), and a link of that hub still pairs nothing without your Allow.
 
 **What the permissions read.** Tabrika asks for what it uses. 0.13.0 adds the first two, 0.18.0 the third, and 0.19.0 the
 fourth:

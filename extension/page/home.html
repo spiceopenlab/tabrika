@@ -36,6 +36,7 @@
             <ul id="asks-list" class="sp-list" data-variant="rows"></ul>
           </section>
         </div>
+        <nav id="tabs" class="sp-tabs" aria-label="Your hubs, this computer and the settings" hidden></nav>
         <section id="working" class="sp-card sp-section" aria-labelledby="working-title" hidden>
           <header>
             <h2 id="working-title" tabindex="-1">Working now</h2>
@@ -47,11 +48,22 @@
           </div>
           <ul id="working-list" class="sp-list" data-variant="rows"></ul>
         </section>
+        <section id="hub" class="sp-card sp-section" aria-labelledby="hub-title" hidden>
+          <header><h2 id="hub-title" tabindex="-1">In this browser</h2></header>
+          <label class="sp-row" data-gap="3" data-wrap="none" data-align="start">
+            <!-- biome-ignore lint/a11y/useAriaPropsForRole: a checkbox says its own state -->
+            <input id="hub-on" type="checkbox" role="switch" class="sp-switch" aria-labelledby="hub-label" aria-describedby="hub-text" />
+            <span>
+              <span id="hub-label">Agents of this hub may use this browser</span><br />
+              <span id="hub-text" class="sp-muted"></span>
+            </span>
+          </label>
+        </section>
         <section id="known" class="sp-card sp-section" aria-labelledby="known-title" hidden>
           <header><h2 id="known-title" tabindex="-1">Agents you allowed before</h2></header>
           <ul id="known-list" class="sp-list" data-variant="rows"></ul>
         </section>
-        <section id="settings" class="sp-card sp-section" aria-labelledby="settings-title" hidden>
+        <section id="settings-card" class="sp-card sp-section" aria-labelledby="settings-title" hidden>
           <header><h2 id="settings-title" tabindex="-1">Settings</h2></header>
           <div class="sp-stack" data-gap="4">
             <div class="sp-field">
@@ -69,16 +81,72 @@
             </div>
             <label id="check-row" class="sp-row" data-gap="3" data-wrap="none" hidden>
               <!-- biome-ignore lint/a11y/useAriaPropsForRole: a checkbox says its own state -->
-              <input id="check" type="checkbox" role="switch" class="sp-switch" aria-describedby="check-text" />
+              <input id="check" type="checkbox" role="switch" class="sp-switch" aria-labelledby="check-label" aria-describedby="check-text" />
               <span>
-                Ask Touch ID, your password or Windows Hello every time you allow an agent<br />
+                <span id="check-label">Ask Touch ID, your password or Windows Hello every time you allow an agent</span><br />
                 <span id="check-text" class="sp-muted"></span>
               </span>
             </label>
           </div>
         </section>
+        <section id="hubs" class="sp-card sp-section" aria-labelledby="hubs-title" hidden>
+          <header>
+            <h2 id="hubs-title" tabindex="-1">Your hubs</h2>
+            <button id="hub-add" type="button" class="sp-btn sp-secondary sp-sm" hidden>Add a hub</button>
+          </header>
+          <p id="hubs-text" class="sp-muted"></p>
+          <ul id="hubs-list" class="sp-list" data-variant="rows"></ul>
+        </section>
         <p id="version" class="sp-muted" hidden></p>
       </div>
+      <dialog id="dialog" class="sp-dialog" aria-labelledby="dialog-title">
+        <form id="dialog-form" class="sp-stack" data-gap="4" novalidate>
+          <div class="sp-stack" data-gap="2">
+            <h2 id="dialog-title">Add a hub</h2>
+            <div id="dialog-text" class="sp-stack sp-muted" data-gap="2"></div>
+          </div>
+          <div id="dialog-failed" class="sp-alert sp-danger" role="status" hidden>
+            <div class="sp-stack" data-gap="1">
+              <b id="dialog-failed-head"></b>
+              <span id="dialog-failed-text"></span>
+            </div>
+          </div>
+          <div id="hub-name-field" class="sp-field">
+            <label for="hub-name">Name</label>
+            <input
+              id="hub-name"
+              class="sp-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="40"
+              aria-describedby="hub-name-wrong"
+            />
+            <span id="hub-name-wrong" class="sp-error" hidden></span>
+          </div>
+          <div id="hub-host-field" class="sp-field">
+            <label for="hub-host">Address</label>
+            <input
+              id="hub-host"
+              class="sp-input"
+              type="text"
+              inputmode="url"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              maxlength="300"
+              aria-describedby="hub-host-hint hub-host-wrong"
+            />
+            <span id="hub-host-hint" class="sp-hint">Your own Tabrika server, like tabrika.yourname.com</span>
+            <span id="hub-host-wrong" class="sp-error" hidden></span>
+          </div>
+          <p id="dialog-status" class="sp-muted" role="status" hidden></p>
+          <div class="sp-row" data-gap="2" data-justify="end">
+            <button id="dialog-close" type="button" class="sp-btn sp-ghost">Cancel</button>
+            <button id="dialog-press" type="submit" class="sp-btn"></button>
+          </div>
+        </form>
+      </dialog>
     </main>
     <script type="module" src="../dist/home-page.js"></script>
   </body>

@@ -88,6 +88,7 @@ export interface View {
   refuse?: string;
   different?: string;
   cancel?: boolean;
+  hub?: string;
   allowOff: boolean;
   refuseOff?: boolean;
   wakeAt?: number;
@@ -113,6 +114,7 @@ export interface Logic {
   onCancel(model: Model): Step;
   onCode(model: Model, text: string): Step;
   onDifferent(model: Model): Step;
+  onHub(model: Model): Step;
 }
 
 /** The function of known-agents.ts the page runs: whether a new agent's name looks like none of the saved names. */

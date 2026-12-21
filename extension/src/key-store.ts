@@ -1,12 +1,13 @@
-// Where the extension keeps known keys (0.12.0): this profile's key pair in IndexedDB (database `tabrika-keys`), as a
-// CryptoKey the browser holds and never exports, and the agents the person allowed in chrome.storage.local
-// (`knownAgents`). Both are this profile's own, as all extension storage is. The rules are known-agents.ts's.
+// Where the extension keeps known keys (0.12.0): this profile's key pairs in IndexedDB (database `tabrika-keys`), one for
+// each hub (0.20.0, hubs.ts), as CryptoKeys the browser holds and never exports, and the agents the person allowed in
+// chrome.storage.local (`knownAgents`). Both are this profile's own, as all extension storage is. The rules are
+// known-agents.ts's.
+import { keptFor, keyOf, keysPlan, OWN_KEY, OWN_KEY_FOR } from './hubs.js';
 import type { AgentStore, KeyStore, KnownAgent } from './known-agents.ts';
+import type { Hub } from './protocol.ts';
 
 const DATABASE = 'tabrika-keys';
 const KEYS = 'keys';
-/** The one entry of the database: this profile's key pair. */
-const OWN = 'browser';
 /** chrome.storage.local key: the known agents (known-agents.ts, `KnownAgent`). */
 export const AGENTS_KEY = 'knownAgents';
 
@@ -52,28 +53,50 @@ async function withKeys<T>(
   }
 }
 
-/** This profile's key pair in IndexedDB: read, and kept once, in one transaction, so two first needs keep one pair. */
-export function indexedDbKeys(): KeyStore {
-  return {
-    read: () =>
-      withKeys<CryptoKeyPair | undefined>('readonly', (keys, done) => {
-        const got = keys.get(OWN);
-        got.onsuccess = () => done(pairIn(got.result));
-      }),
-    keep: (pair) =>
-      withKeys<CryptoKeyPair>('readwrite', (keys, done) => {
-        const got = keys.get(OWN);
+const nameIn = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
+
+/** This profile's key pair for the links of `hub`: read, and kept once, in one transaction, so two first needs keep one
+ * pair. The same transaction says which hub the key made before 0.20.0 is kept for, so it never serves two. */
+export function hubKeys(hub: Hub): KeyStore {
+  const withPair = (made: CryptoKeyPair | undefined): Promise<CryptoKeyPair | undefined> =>
+    withKeys<CryptoKeyPair | undefined>('readwrite', (keys, done) => {
+      const named = keys.get(OWN_KEY_FOR);
+      named.onsuccess = () => {
+        const ownFor = nameIn(named.result);
+        const entry = keyOf(hub, ownFor);
+        const got = keys.get(entry);
         got.onsuccess = () => {
           const kept = pairIn(got.result);
-          if (kept !== undefined) {
-            done(kept);
-            return;
-          }
-          keys.put({ privateKey: pair.privateKey, publicKey: pair.publicKey }, OWN);
+          const pair = kept ?? made;
+          if (kept === undefined && made !== undefined)
+            keys.put({ privateKey: made.privateKey, publicKey: made.publicKey }, entry);
+          const holder = keptFor(hub);
+          if (pair !== undefined && entry === OWN_KEY && ownFor === undefined && holder !== undefined)
+            keys.put(holder, OWN_KEY_FOR);
           done(pair);
         };
-      }),
+      };
+    });
+  return {
+    read: () => withPair(undefined),
+    keep: async (pair) => (await withPair(pair)) ?? pair,
   };
+}
+
+/** Drops the keys of the hubs a connected relay no longer lists (hubs.ts, `keysPlan`). */
+export function followKeys(hubs: readonly Hub[]): Promise<void> {
+  return withKeys<undefined>('readwrite', (keys, done) => {
+    const named = keys.get(OWN_KEY_FOR);
+    named.onsuccess = () => {
+      const all = keys.getAllKeys();
+      all.onsuccess = () => {
+        const { drop, ownFor } = keysPlan(all.result.map(String), nameIn(named.result), hubs);
+        for (const entry of drop) keys.delete(entry);
+        if (ownFor !== undefined) keys.put(ownFor, OWN_KEY_FOR);
+        done(undefined);
+      };
+    };
+  });
 }
 
 /** The known agents in chrome.storage.local. */

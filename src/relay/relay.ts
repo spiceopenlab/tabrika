@@ -25,7 +25,7 @@ import {
   tabSurface,
 } from './allow-state.ts';
 import { Browser } from './browser.ts';
-import { type Config, proofOf, savedMeetingPoint, savedOsCheck } from './config.ts';
+import { type Config, proofOf, savedOsCheck } from './config.ts';
 import { type ExtensionListener, listenForExtensions, listenOn } from './extension-link.ts';
 import { DOWNLOADS_AT_ONCE, Downloads, UPLOAD_LIMITS, type UploadLimits, Uploads, uploadFolder } from './files.ts';
 import { firstWriteEvent, pairedCommand, writeConfirm, writesEnded } from './first-write.ts';
@@ -39,6 +39,7 @@ import {
   sitesText,
   takeSites,
 } from './grant.ts';
+import { hostsOf } from './hubs.ts';
 import { checkLaterProof, KEYS_ALPN, KEYS_SINCE, KeyCard, relayProof } from './key-proof.ts';
 import { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
@@ -48,6 +49,7 @@ import { type Pace, Pacer } from './pace.ts';
 import {
   CODE_LOCKED,
   DEFAULT_FOR_MS,
+  HUB_REMOVED,
   isPairingId,
   NEVER_CONNECTED,
   type Pairing,
@@ -58,6 +60,7 @@ import {
   TOO_MANY,
 } from './pairing.ts';
 import { localNetworkRefusal } from './policy.ts';
+import { RelayHubs } from './relay-hubs.ts';
 import { reloadAsk } from './reload-ask.ts';
 import {
   BrowserEnd,
@@ -255,6 +258,7 @@ export const NOT_HELD =
 const END_WORDS: Record<string, string> = {
   'its time ran out': 'its time ran out',
   'a tab left its sites': 'a tab it opened left its sites',
+  [HUB_REMOVED]: 'its hub is not saved on this computer any more',
 };
 
 export class Relay {
@@ -298,6 +302,8 @@ export class Relay {
   private readonly pairedAgents = new Map<string, Set<Agent>>();
   /** Ends pairings past their time, every second. */
   private sweeper: NodeJS.Timeout | undefined;
+  /** The hubs the person saved, and their changes (relay-hubs.ts). */
+  private readonly hubs: RelayHubs;
   /** The meeting points of live remote pairings, by host. */
   private readonly meetingPoints = new Map<string, MeetingPoint>();
   /** The relay's end of each remote link whose card waits, and of each live remote pairing (remote.ts). */
@@ -333,13 +339,22 @@ export class Relay {
     this.options = options;
     this.memory = new Memory(join(config.home, 'memory.json'));
     this.sitesRequired = options.sitesRequired ?? SITES_REQUIRED;
+    this.hubs = new RelayHubs({
+      home: config.home,
+      browsers: this.browsers,
+      open: () => this.pairings.open(),
+      meetingPointAt: (host) => this.meetingPointAt(host),
+      endPairing: (pairing, why) => this.endPairing(pairing, why),
+      sendPairings: (browser) => this.sendPairings(browser),
+    });
+    const hubs = this.hubs.saved();
     this.pairings = new Pairings(
       join(config.home, 'pairings.json'),
       options.clock,
       (pairing) => {
         void this.pairingEnded(pairing);
       },
-      { sitesRequired: this.sitesRequired },
+      { sitesRequired: this.sitesRequired, ...(hubs === undefined ? {} : { hubs: hostsOf(hubs) }) },
     );
     this.allow = allowState({
       home: config.home,
@@ -376,8 +391,9 @@ export class Relay {
     // Private before anything listens: the folder that will hold the socket, whatever it was made with. Windows has
     // no such modes: its access list is read at start instead (src/relay/main.ts).
     if (this.config.link !== 'tcp') chmodSync(this.config.home, 0o700);
-    // Pairings ended at load: their rooms end; for those that name no sites, the person is told and their tabs close
-    // once their browser connects; a remote link that waited for the person had neither.
+    // Pairings ended at load: their rooms end; for those that name no sites, or whose hub is not saved any more, the
+    // person is told and their tabs close once their browser connects; a remote link that waited for the person had
+    // neither.
     this.endAtLoad();
     // The port first: when another relay runs, it fails here, before this relay takes the other's link.
     await listenOn(this.http, this.config.port);
@@ -653,6 +669,10 @@ export class Relay {
         writeConfirm(this.allow, browser, event).catch((error: unknown) =>
           log(`${browser.name}: a first change's check at Allow failed:`, error),
         );
+      else if (event.event === 'hubChange')
+        this.hubs
+          .asked(browser, event)
+          .catch((error: unknown) => log(`${browser.name}: a change of the hubs was not answered:`, error));
       else passOn(event);
     };
     browser.onForgetLocal = (agent) => this.forgotLocal(browser, agent);
@@ -1072,9 +1092,10 @@ export class Relay {
         if (pairing !== undefined) await this.endPairing(pairing, 'ended by tabrika unpair');
         body = { ended: pairing === undefined ? 0 : 1 };
       } else if (route?.kind === 'meetingPoint' && req.method === 'POST') {
-        // `tabrika meeting-point` saved or removed the address: every browser hears it now
-        for (const browser of this.browsers) this.sendPairings(browser);
-        body = { meetingPoint: savedMeetingPoint(this.config.home) ?? null };
+        // `tabrika meeting-point` changed the hubs: every browser hears it now, and what came through a removed one ends
+        this.hubs.changed();
+        const hosts = (this.hubs.saved() ?? []).map(({ host }) => host);
+        body = { meetingPoint: hosts[0] ?? null, hubs: hosts };
       } else [status, body] = [404, { error: 'not found' }];
     } catch (error) {
       if (error instanceof PairingError) [status, body] = [error.status, { error: error.message }];
@@ -1143,25 +1164,30 @@ export class Relay {
     return false;
   }
 
-  /** Sends a browser profile its port, the meeting point whose remote links it takes (none unless the person saved one)
-   * and its live pairings, for its icon menu, with the check at Allow (0.13.1): whether it is on, and whether the
+  /** Sends a browser profile its port, the hubs whose remote links it takes (none unless the person saved one) and its
+   * live pairings, for its icon menu and its page, with the check at Allow (0.13.1): whether it is on, and whether the
    * computer could ask at the last look; an extension older than 0.7.0 gets none. */
   private sendPairings(browser: Browser): void {
     if (browser.install === '') return;
-    const list: PairingItem[] = this.pairings.allowed(browser.install).map(({ id, agent, until, sites, agentKey }) => ({
-      id,
-      agent,
-      until: until ?? '',
-      ...(sites === undefined ? {} : { sites }),
-      ...(agentKey === undefined ? {} : { fingerprint: agentKey }),
-    }));
-    const meetingPoint = savedMeetingPoint(this.config.home);
+    const hubs = this.hubs.saved();
+    const list: PairingItem[] = this.pairings.allowed(browser.install).map((pairing) => {
+      const { id, agent, until, sites, agentKey } = pairing;
+      const hub = this.hubs.idOf(browser, pairing, hubs);
+      return {
+        id,
+        agent,
+        until: until ?? '',
+        ...(sites === undefined ? {} : { sites }),
+        ...(agentKey === undefined ? {} : { fingerprint: agentKey }),
+        ...(hub === undefined ? {} : { hub }),
+      };
+    });
     const osCheck = { on: savedOsCheck(this.config.home), available: this.allow.check.available === true };
     browser.link
       .request('pairings', {
         port: this.config.port,
         list,
-        ...(meetingPoint === undefined ? {} : { meetingPoint }),
+        ...this.hubs.told(browser, hubs),
         osCheck,
       })
       .catch((error: unknown) => log(`${browser.name}: its pairings were not sent:`, error));
@@ -1243,13 +1269,18 @@ export class Relay {
    * local `POST /pair` makes, once the meeting point says its room is still there. A link whose room is gone shows as
    * expired, with nothing to allow; one that fails a check shows as unknown, with the check's message. */
   private async remoteOpened(browser: Browser, event: RemoteLink): Promise<void> {
-    const { agent, forMs, host } = event.remote;
+    const { agent, forMs } = event.remote;
     const surface = tabSurface(browser, event.tabId);
-    try {
-      // the extension takes links on the saved meeting point only; a link the person saved another one since is refused
-      if (host !== savedMeetingPoint(this.config.home)) {
-        throw new PairingError(403, `tabrika: ${host} is not the meeting point saved on this computer`);
+    /** The hub's host, while it is saved: the extension takes links of the saved hubs only, and one may be removed. */
+    const takingHost = (): string => {
+      const hub = this.hubs.taking(browser, event.remote.host);
+      if (hub === undefined) {
+        throw new PairingError(403, `tabrika: ${event.remote.host} is not a hub saved on this computer`);
       }
+      return hub.host;
+    };
+    try {
+      const host = takingHost();
       if (!isAgentName(agent)) throw new PairingError(400, `tabrika: ${agent} is not an agent name`);
       // A link of the older form names no sites: once sites are required, it pairs nothing.
       if (event.remote.sites === undefined && this.sitesRequired) {
@@ -1280,7 +1311,8 @@ export class Relay {
         surface.show(event.id, 'expired', undefined, { agent });
         return;
       }
-      const remote = { host, seat: linkBrowserSeat(event.code) };
+      // read again: a hub removed while its room was asked takes no link
+      const remote = { host: takingHost(), seat: linkBrowserSeat(event.code) };
       // The card proves the agent's key before Allow: the relay's end starts now, with the link's own ask, and the link
       // counts toward the waiting ones only once its agent connected.
       const pairing = this.pairings.remoteAsk(event.id, event.code, agent, forMs, remote, sites, true);
@@ -1323,7 +1355,7 @@ export class Relay {
     return answer;
   }
 
-  /** The meeting point at a host: a pairing keeps the host it was made on, whatever the person saves later. */
+  /** The meeting point at a host: a pairing keeps the hub it was made through, whichever others the person saves. */
   private meetingPointAt(host: string): MeetingPoint {
     const known = this.meetingPoints.get(host) ?? meetingPointFrom(this.options.meetingPoint, host);
     this.meetingPoints.set(host, known);
@@ -1680,6 +1712,9 @@ const BROWSER_UNANSWERED = "tabrika: Tabrika in this browser did not check the a
 export const OLDER_EXTENSION =
   'tabrika: Tabrika in this browser is older than 0.12.0, which proves the agent before Allow: update it, then open the link again';
 
+/** What the page of a waiting link says, in `why`, once the hub it goes through is not saved any more (0.20.0). */
+export const HUB_REMOVED_WHY = 'tabrika: the hub this link goes through is not saved on this computer any more';
+
 /** What a remote pairing's page shows when it ends before the person allowed it, and the `why` it says. */
 function endShown(why: string | undefined): [PromptState | 'failed', string | undefined] {
   switch (why) {
@@ -1693,6 +1728,8 @@ function endShown(why: string | undefined): [PromptState | 'failed', string | un
       return ['signature-bad', undefined];
     case CODE_LOCKED:
       return ['code-locked', undefined];
+    case HUB_REMOVED:
+      return ['unknown', HUB_REMOVED_WHY];
     default:
       // a check's own message, which holds no token, code or seat
       return why?.startsWith('tabrika: ') === true ? ['unknown', why] : ['expired', undefined];

@@ -105,8 +105,11 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
                                            your agent key's fingerprint (never the key)
   tabrika keys trust <fingerprint> [--key <file>]
                                            trust a browser key, only once the person said they typed its code
-  tabrika meeting-point [<host> | --off]   the meeting point this Mac's browsers take remote links from: the one you
-                                           deployed (README, "A meeting point of your own"); checked before saved
+  tabrika meeting-point [<host> [--name <name>] | --off [<host>]]
+                                           the meeting points this Mac's browsers take remote links from (Tabrika's
+                                           page calls each a hub): the ones you deployed (README, "A meeting point of
+                                           your own"). <host>: add one, checked before it is saved, or name a saved one
+                                           again; --off: remove one, and end what was paired through it
   tabrika pairings                         the agents paired by a link, and until when
   tabrika unpair <agent>                   end that agent's pairing now and close its tabs
   tabrika uninstall [--yes [--now]]        list what Tabrika put on this Mac; with --yes, remove it (--now: even
@@ -277,8 +280,9 @@ class RelayClient {
     return ((await response.json()) as { pairings: { agent: string; state: string }[] }).pairings;
   }
 
-  /** Tells the relay the saved meeting point changed, so its browsers hear it now; false when no relay answers. */
-  async meetingPointChanged(): Promise<boolean> {
+  /** Tells the relay the saved meeting points changed, so its browsers hear it now: false when no relay answers, and
+   * `old` when it is one of before 0.20.0, which reads another file and ends nothing. */
+  async meetingPointChanged(): Promise<boolean | 'old'> {
     try {
       if (!(await this.isRelay())) return false;
       const response = await fetch(`${this.base}/meeting-point`, {
@@ -286,7 +290,9 @@ class RelayClient {
         headers: this.headers,
         signal: AbortSignal.timeout(5000),
       });
-      return response.ok;
+      if (!response.ok) return false;
+      const heard = (await response.json().catch(() => ({}))) as { hubs?: unknown };
+      return Array.isArray(heard.hubs) ? true : 'old';
     } catch {
       return false;
     }

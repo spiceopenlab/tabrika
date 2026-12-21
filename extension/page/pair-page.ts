@@ -54,6 +54,7 @@ const allow = byId('allow') as HTMLButtonElement;
 const refuse = byId('refuse') as HTMLButtonElement;
 const different = byId('different') as HTMLButtonElement;
 const cancel = byId('cancel') as HTMLButtonElement;
+const hub = byId('hub') as HTMLButtonElement;
 
 let model: Model = logic.PAGE_START;
 let waitingSince = Date.now();
@@ -111,9 +112,10 @@ function render(): void {
   refuse.hidden = view.refuse === undefined;
   different.hidden = view.different === undefined;
   cancel.hidden = view.cancel !== true;
+  put(hub, view.hub);
   // beside Allow, Refuse is the quiet one; where it is the only answer, or keeps a site at Read, it shows as a button
   refuse.className = view.choice !== undefined ? 'sp-btn sp-ghost' : 'sp-btn sp-secondary';
-  buttons.hidden = allow.hidden && refuse.hidden && different.hidden && cancel.hidden;
+  buttons.hidden = allow.hidden && refuse.hidden && different.hidden && cancel.hidden && hub.hidden;
   bar.hidden = buttons.hidden && hint.hidden && status.hidden;
   // Allow turns on only `ARM_MS` after the state offered it (pairing.ts): the page draws again then.
   allow.disabled = view.locked || view.allowOff;
@@ -384,6 +386,7 @@ allow.addEventListener('click', (event) => void press(event, logic.onAllow));
 refuse.addEventListener('click', (event) => void press(event, logic.onRefuse));
 different.addEventListener('click', (event) => void press(event, logic.onDifferent));
 cancel.addEventListener('click', (event) => void press(event, logic.onCancel));
+hub.addEventListener('click', (event) => void press(event, logic.onHub));
 codeInput.addEventListener('input', typed);
 // the bar at the bottom never hides what the keyboard reaches
 document.addEventListener('focusin', ({ target }) => {
@@ -402,7 +405,7 @@ chrome.runtime.onMessage.addListener((message: unknown) => {
   if (kind === 'pairPrompt' && next !== undefined) apply(next);
 });
 
-// A remote link swapped to this page before its meeting point's page could load (0.13.0) came with the link in this
+// A remote link swapped to this page before its hub's page could load (0.13.0) came with the link in this
 // page's address, which the background has read: it leaves the address bar and this history entry, read by nothing here.
 if (location.search !== '') history.replaceState(null, '', location.pathname);
 render();

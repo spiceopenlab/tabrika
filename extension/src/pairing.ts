@@ -8,9 +8,9 @@ import type { KeyVerdict, OsCheck, PairGrant, PairingItem, PairPrompt, Site } fr
 /** A pairing link of a relay on this computer: `http://127.0.0.1:<port>/pair/<id>#<code>`. */
 const LINK = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/pair\/([A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})$/;
 
-/** A remote link: `https://<meeting point>/pair/<id>#<code>.<agent>.<seconds>.<sites>`, the meeting point being the one
- * the person deployed and saved (`tabrika meeting-point`): Tabrika names none of its own. The agent's name, the
- * pairing's length and its sites (0.11.0) ride in the fragment, which no server sees, and are bound into the first
+/** A remote link: `https://<hub>/pair/<id>#<code>.<agent>.<seconds>.<sites>`, the hub being a meeting point the person
+ * deployed and saved (on the home page, or by `tabrika meeting-point`): Tabrika names none of its own. The agent's name,
+ * the pairing's length and its sites (0.11.0) ride in the fragment, which no server sees, and are bound into the first
  * connection's key: a link edited to show another name, length or site never pairs. The fragment reads as its first
  * three dot-separated fields, and the rest as the sites, an IPv6 address among them in brackets (0.18.0); a link of the
  * older form has no sites part. */
@@ -54,8 +54,8 @@ export interface LinkCheck {
   agentTab: boolean;
   /** A debugger is attached to the tab (an agent's, or DevTools). */
   attached: boolean;
-  /** The meeting point the person saved, as the relay said it; undefined takes no remote link. */
-  meetingPoint?: string | undefined;
+  /** The hosts of the hubs the person saved, as the relay said them; none takes no remote link. */
+  hubs?: readonly string[] | undefined;
 }
 
 /** A link the extension takes: a local one of its relay, or a remote one (`remote` set, with its sites part as it
@@ -66,21 +66,22 @@ export interface OpenedLink {
   remote?: { agent: string; forMs: number; host: string; sites?: string };
 }
 
-/** The link's id and code when the tab shows a pairing link of this extension's relay, or a remote link of the person's
- * own meeting point, in a tab of the person that no debugger drives; else undefined, and the extension does nothing. */
-export function pairingLinkIn({ url, port, agentTab, attached, meetingPoint }: LinkCheck): OpenedLink | undefined {
+/** The link's id and code when the tab shows a pairing link of this extension's relay, or a remote link of a
+ * hub the person saved, in a tab of the person that no debugger drives; else undefined, and the extension does nothing. */
+export function pairingLinkIn({ url, port, agentTab, attached, hubs = [] }: LinkCheck): OpenedLink | undefined {
   if (port === undefined || agentTab || attached) return undefined;
   const [, linkPort, id, code] = LINK.exec(url) ?? [];
   if (id !== undefined && code !== undefined) return Number(linkPort) === port ? { id, code } : undefined;
-  const [, host, remoteId, fragment] = REMOTE.exec(url) ?? [];
-  if (meetingPoint === undefined || host?.toLowerCase() !== meetingPoint) return undefined;
+  const [, named, remoteId, fragment] = REMOTE.exec(url) ?? [];
+  const host = hubs.find((each) => each === named?.toLowerCase());
+  if (host === undefined) return undefined;
   const parts = fragment === undefined ? undefined : remoteFragment(fragment);
   if (remoteId === undefined || parts === undefined) return undefined;
   const { agent, forMs, sites } = parts;
   return {
     id: remoteId,
     code: parts.code,
-    remote: { agent, forMs, host: meetingPoint, ...(sites === undefined ? {} : { sites }) },
+    remote: { agent, forMs, host, ...(sites === undefined ? {} : { sites }) },
   };
 }
 
@@ -106,27 +107,26 @@ export interface Swap {
   address: string;
 }
 
-/** A navigation of a tab's own page to `https://<the meeting point the person saved>/pair/…` (0.13.0), seen before it
- * starts (`webNavigation.onBeforeNavigate`): the tab goes to the consent page instead, so the meeting point's page never
- * commits and its script never runs; its server may still see the request. Nothing for a frame, a page loaded ahead
+/** A navigation of a tab's own page to `https://<a hub the person saved>/pair/…` (0.13.0), on or off in this profile,
+ * seen before it starts (`webNavigation.onBeforeNavigate`): the tab goes to the consent page instead, so the hub's page
+ * never commits and its script never runs; its server may still see the request. Nothing for a frame, a page loaded ahead
  * (its tab is the one the person is on), another path or host, an address with a port, a user, a query, or no
  * fragment: the swap after the page loaded stays the way for those, as before 0.13.0. The consent page is not
  * web-accessible, so no web page sends a tab there with parameters of its own; `swappedLink` reads them back and
  * `pairingLinkIn` checks them as it checks a link the tab loaded. */
 export function meetingPointSwap(
   details: Navigation,
-  meetingPoint: string | undefined,
+  hubs: readonly string[],
   page: string = CONSENT_PAGE,
 ): Swap | undefined {
   if (details.frameId !== 0 || details.documentLifecycle === 'prerender') return undefined;
-  if (meetingPoint === undefined || meetingPoint === '') return undefined;
   let parsed: URL;
   try {
     parsed = new URL(details.url);
   } catch {
     return undefined;
   }
-  if (parsed.protocol !== 'https:' || parsed.hostname !== meetingPoint.toLowerCase()) return undefined;
+  if (parsed.protocol !== 'https:' || !hubs.includes(parsed.hostname)) return undefined;
   if (parsed.port !== '' || parsed.username !== '' || parsed.password !== '') return undefined;
   if (!parsed.pathname.startsWith('/pair/') || parsed.search !== '' || parsed.hash.length < 2) return undefined;
   const params = new URLSearchParams({
@@ -650,9 +650,15 @@ export type PageShown = Exclude<PairPrompt['state'], Retired> | 'loading' | 'sen
 
 /** What the extension passes the page for its tab: the relay's prompt as the extension checked it (`vouchedPrompt`);
  * on a card with a name field, the names this profile saved already, whose look-alikes the field refuses (`taken`);
- * while the tick of 0.19.0 is offered, whether the check at Allow is on (`osCheck`); and once allowed, the sites whose
- * second question the person's own tick skips (`skipped`). */
-export type PagePrompt = PairPrompt & { taken?: string[]; osCheck?: boolean; skipped?: string[] };
+ * while the tick of 0.19.0 is offered, whether the check at Allow is on (`osCheck`); once allowed, the sites whose
+ * second question the person's own tick skips (`skipped`); and, for a link the relay never heard of (`unknown`), the hub
+ * it is of, which is off in this profile (`hubOff`, 0.20.0), in words of one bounded line. */
+export type PagePrompt = PairPrompt & {
+  taken?: string[];
+  osCheck?: boolean;
+  skipped?: string[];
+  hubOff?: { name: string; host: string };
+};
 
 /** The `why` of a remote link stopped because a sixth link waited at once in this profile. */
 export const TOO_MANY = 'too many links';
@@ -883,7 +889,8 @@ export type PageMessage =
   | { kind: 'pairAnswer'; allow: boolean; grant?: PairGrant; typed?: string; name?: string }
   | { kind: 'pairCode'; typed: string }
   | { kind: 'pairDifferent' }
-  | { kind: 'pairCancel' };
+  | { kind: 'pairCancel' }
+  | { kind: 'pairHub' };
 
 /** The page after a click, and what it sends, if anything. */
 export interface PageStep {
@@ -949,6 +956,12 @@ export function onRefuse(model: PageModel): PageStep {
 /** Cancel, while a remote link waits for its meeting point: it goes once. */
 export function onCancel(model: PageModel): PageStep {
   return CANCELLING.includes(model.shown) ? sending(model, { kind: 'pairCancel' }) : { model };
+}
+
+/** Opens the home page on the hub this page says is off: as often as it is clicked, since it answers nothing. */
+export function onHub(model: PageModel): PageStep {
+  const off = model.shown === 'unknown' && model.prompt?.hubOff !== undefined;
+  return off ? { model, send: { kind: 'pairHub' } } : { model };
 }
 
 /** The person typed in a card's code field: once it holds six digits, they go once for the relay to check, and the field
@@ -1022,6 +1035,8 @@ export interface PageView {
   /** "This is a different agent", on a look-alike name's red card. */
   different?: string;
   cancel?: boolean;
+  /** The button that opens the home page on the link's hub, which is off here. */
+  hub?: string;
   /** Allow does nothing: the state does not offer it yet, it was offered under `ARM_MS` ago, no site is kept. */
   allowOff: boolean;
   /** Refuse does nothing yet: a local agent's ask shown under `ARM_MS` ago. */
@@ -1102,7 +1117,7 @@ export function cardFor(prompt: PairPrompt, now = new Date()): CardView | undefi
   const calls = card?.calls ?? prompt.agent ?? 'The agent';
   const saved = card?.name;
   const browser = profileText(prompt.browser);
-  const through = prompt.host ?? 'the meeting point';
+  const through = prompt.host ?? 'your hub';
   const remote = (who: string): string =>
     `In ${browser}. ${who} works from another computer, through ${through}. Nothing is shared until you click Allow; ` +
     'Refuse, or closing this tab, gives it nothing.';
@@ -1373,8 +1388,8 @@ export function pageView(model: PageModel, now = new Date()): PageView {
     case 'meeting-point-down':
       return {
         ...said(
-          'The meeting point does not answer',
-          `Tabrika cannot reach ${host ?? 'the meeting point'} and keeps trying. Nothing is shared. If it lasts, ask ` +
+          'The hub does not answer',
+          `Tabrika cannot reach ${host ?? 'your hub'} and keeps trying. Nothing is shared. If it lasts, ask ` +
             'the agent for a new link later.',
         ),
         cancel: true,
@@ -1477,6 +1492,7 @@ export function pageView(model: PageModel, now = new Date()): PageView {
           )
         : said('This link has ended. Ask the agent for a new link.', 'Nothing was paired. You can close this tab.');
     case 'unknown':
+      if (prompt?.hubOff !== undefined) return hubOffView(prompt.hubOff);
       return prompt?.why === undefined
         ? said('Tabrika does not know this link', 'It may be for another computer, or mistyped. Nothing was paired.')
         : { ...said("This link can't be used", 'Nothing was paired.'), why: prompt.why };
@@ -1498,6 +1514,20 @@ export function pageView(model: PageModel, now = new Date()): PageView {
         'Nothing was paired. Check that Tabrika runs (tabrika status in a terminal), then open the link again.',
       );
   }
+}
+
+/** A link of a hub the person saved and that is off in this profile (0.20.0). */
+function hubOffView({ name, host }: { name: string; host: string }): PageView {
+  return {
+    ...said(
+      `This link is from ${name} (${host}), which is off in this browser`,
+      'You can close this tab. To use the link here, switch the hub on, then open the link again.',
+    ),
+    lead:
+      `Nothing was paired, and ${name} was told nothing. Switched on, its agents may ask to use this browser: you still ` +
+      'answer each link, and choose its sites.',
+    hub: 'Open this hub',
+  };
 }
 
 /** What an Allow gave (0.19.0): what the agent does on its sites, and the sites it is asked about once more, those at

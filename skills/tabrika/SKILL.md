@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.19.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.20.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.19.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.20.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -61,8 +61,9 @@ person for the sites you need in one browser profile, by a link.
    no ask for every site. Then ask for the link:
    - on the person's own computer: `tabrika pair <agent> --read <site,…> --write <site,…> --token-file <path> [--for 2h] [--expect <browser>]`;
    - on another computer: `tabrika pair <agent> --remote <their meeting point> --read <site,…> --write <site,…> --token-file <path> [--for 2h] --require-keys`. The
-     meeting point is the address the person gave you (or `--remote` with `TABRIKA_MEETING_POINT` set to it). If they
-     have none, point them to the README's "A meeting point of your own". `--expect` is for the person's own computer
+     meeting point is the address the person gave you (or `--remote` with `TABRIKA_MEETING_POINT` set to it). They may
+     have several, which Tabrika's page calls hubs, one for work and one of their own: use the one they named for this
+     task. If they have none, point them to the README's "A meeting point of your own". `--expect` is for the person's own computer
      only. Both computers need Tabrika 0.11.0 or later, and should have 0.12.0 (`tabrika update`). Your key is
      `agent.key` in Tabrika's folder, made on first use; `--key <file>` or `--key-signer <socket>` name another.
      Never add `--skip-known-code` unless the person asked you to: without it, they type the code at every pairing.
@@ -71,7 +72,9 @@ person for the sites you need in one browser profile, by a link.
      and then tell them the pairing is not bound to a key.
 2. Send the link to the person in a private message, never a channel, with what you need the browser for. It works
    once, for 10 minutes. They open it in the profile you may use, see your sites with Read or Write each, may keep fewer,
-   lower Write to Read or change the length, and click Allow there. Say in your message why you need each site. Never
+   lower Write to Read or change the length, and click Allow there. When the page says the link's hub is off in that
+   browser, they open a browser where it is on, or switch it on there, and open the link again: that is their choice, and
+   the link still works. Say in your message why you need each site. Never
    open the link yourself and never click Allow for them, by any means.
 3. On another computer only: start `tabrika pair --remote … --token-file <path>` in the background (it runs up to 22
    minutes), post the link it prints, then, in the same turn, wait for the file `<path>.check`: it appears once they

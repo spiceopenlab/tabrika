@@ -11,12 +11,8 @@ import {
   homeSender,
 } from '../extension/src/home.ts';
 import { HOME_ITEM, menuItems } from '../extension/src/pairing.ts';
-import type { PairingItem } from '../extension/src/protocol.ts';
-import { type FakeChrome, FakeEvent, fakeChrome, loadExtensionSource } from './fake-chrome.ts';
+import { AGENT_TAB, events, HOME, ID, OWN_TAB, pass, settled, startWorker, type Worker } from './fake-worker.ts';
 import { asking, type Grants, INVOICE, inMinutes, MINUTE, NOW, PAIRINGS, RESEARCH, site, state } from './home-parts.ts';
-
-const ID = 'tabrikaextensiontestid';
-const HOME = `chrome-extension://${ID}/page/home.html`;
 
 // ---- the state -----------------------------------------------------------------------------------------------------
 
@@ -179,7 +175,7 @@ describe('what a click on the home page does', () => {
     assert.deepEqual(homePlan({ kind: 'homeStop', pairing: INVOICE }, now), [
       { send: { event: 'pairEnd', id: INVOICE } },
     ]);
-    assert.deepEqual(homePlan({ kind: 'homeStopAll' }, now), [
+    assert.deepEqual(homePlan({ kind: 'homeStopAll', of: 'all' }, now), [
       { send: { event: 'pairEnd', id: RESEARCH } },
       { send: { event: 'pairEnd', id: INVOICE } },
     ]);
@@ -197,7 +193,7 @@ describe('what a click on the home page does', () => {
     assert.equal(homePlan({ ...answer, site: 'bank.example.com' }, now), 'gone', 'a site nobody asked about');
     assert.equal(homePlan({ ...answer, pairing: INVOICE }, now), 'gone', "another agent's pairing");
     assert.equal(homePlan({ kind: 'homeStop', pairing: 'ended' }, now), 'gone');
-    assert.equal(homePlan({ kind: 'homeStopAll' }, state()), 'gone');
+    assert.equal(homePlan({ kind: 'homeStopAll', of: 'all' }, state()), 'gone');
     assert.equal(homePlan({ kind: 'homeForget', what: 'key', which: 'my-agent' }, now), 'gone', 'a name is no key');
     assert.equal(homePlan({ kind: 'homeForget', what: 'local', which: 'other' }, now), 'gone');
     assert.deepEqual(homePlan({ kind: 'homeForget', what: 'local', which: 'my-agent' }, now), [
@@ -208,7 +204,7 @@ describe('what a click on the home page does', () => {
   it('while the relay is away, only Forget and the name, which the browser keeps itself', () => {
     const away = state({ link: 'down', saved });
     for (const action of [
-      { kind: 'homeStopAll' },
+      { kind: 'homeStopAll', of: 'all' },
       { kind: 'homeStop', pairing: INVOICE },
       { kind: 'homeCheck', on: true },
       { kind: 'homeAnswer', pairing: RESEARCH, site: 'crm.example.com', until: inMinutes(5), allow: false },
@@ -250,125 +246,6 @@ describe("the icon's menu", () => {
 
 // ---- the background itself -----------------------------------------------------------------------------------------
 
-loadExtensionSource();
-
-interface Tab {
-  id: number;
-  groupId: number;
-  windowId: number;
-  url: string;
-}
-const OWN_TAB = { id: 3, groupId: -1, windowId: 1, url: HOME };
-const AGENT_TAB = { id: 7, groupId: 5, windowId: 1, url: 'https://crm.example.com/' };
-
-/** The extension's worker, running in a browser of the test's own, with the relay's side of its link. */
-interface Worker extends FakeChrome {
-  tabs: Tab[];
-  /** What the extension sent the relay on its last link. */
-  sent: Record<string, unknown>[];
-  /** The relay sends a request. */
-  relay(request: Record<string, unknown>): Promise<void>;
-  list(pairings: readonly PairingItem[]): Promise<void>;
-  /** A message from `sender`, and the answer it gets; `dropped` when nobody took it. */
-  ask(message: unknown, sender?: object): Promise<unknown>;
-  badge(): unknown;
-  /** The browser's debugger is attached to these tabs. */
-  debugged: Set<number>;
-  closeLink(): Promise<void>;
-}
-
-/** Lets what was started run to its end: nothing here waits for a clock but the timers, which the test moves. */
-async function settled(): Promise<void> {
-  for (let turn = 0; turn < 30; turn += 1) await new Promise((done) => setImmediate(done));
-}
-async function pass(ms: number): Promise<void> {
-  mock.timers.tick(ms);
-  await settled();
-}
-
-let workers = 0;
-/** Starts the worker: `kept`, what the browser had stored before; `values`, what it has or lacks. */
-async function startWorker(kept: Partial<FakeChrome['stored']> = {}, more: Record<string, unknown> = {}) {
-  const tabs: Tab[] = [OWN_TAB, AGENT_TAB];
-  const debugged = new Set<number>();
-  const rules = new Map<number, unknown>();
-  let port = { sent: [] as Record<string, unknown>[], onMessage: new FakeEvent(), onDisconnect: new FakeEvent() };
-  const fake = fakeChrome(
-    {
-      'runtime.getURL': (path) => `chrome-extension://${ID}/${String(path)}`,
-      'runtime.getManifest': () => ({ version: '0.19.0' }),
-      'runtime.connectNative': () => {
-        port = { sent: [], onMessage: new FakeEvent(), onDisconnect: new FakeEvent() };
-        const { sent } = port;
-        return { ...port, postMessage: (message: Record<string, unknown>) => sent.push(message) };
-      },
-      'identity.getProfileUserInfo': async () => ({ email: 'ana@example.com' }),
-      'permissions.contains': async () => true,
-      'tabs.query': async () => structuredClone(tabs),
-      'tabs.get': async (id) => {
-        const tab = tabs.find((each) => each.id === id);
-        if (tab === undefined) throw new Error('no such tab');
-        return structuredClone(tab);
-      },
-      'tabs.create': async (tab) => {
-        const made = { id: 20 + tabs.length, groupId: -1, windowId: 1, url: '', ...(tab as object) };
-        tabs.push(made);
-        return made;
-      },
-      'tabGroups.query': async () => [],
-      'windows.getAll': async () => [],
-      'debugger.getTargets': async () => [...debugged].map((tabId) => ({ tabId, attached: true })),
-      'declarativeNetRequest.getSessionRules': async () => [...rules.values()],
-      'declarativeNetRequest.updateSessionRules': async (change) => {
-        const { removeRuleIds = [], addRules = [] } = change as {
-          removeRuleIds?: number[];
-          addRules?: { id: number }[];
-        };
-        for (const id of removeRuleIds) rules.delete(id);
-        for (const rule of addRules) rules.set(rule.id, rule);
-      },
-      ...(more as Record<string, () => unknown>),
-    },
-    { 'runtime.id': ID, ...('sidePanel' in more ? { sidePanel: more.sidePanel } : {}) },
-  );
-  fake.stored.local = { owners: { [AGENT_TAB.id]: { agent: 'research-bot', groupId: 5 } }, ...kept.local };
-  fake.stored.session = { ...kept.session };
-  Object.assign(globalThis, { chrome: fake.chrome });
-  workers += 1;
-  await import(new URL(`../extension/src/background.ts?worker=${workers}`, import.meta.url).href);
-  await settled();
-  const worker: Worker = {
-    ...fake,
-    tabs,
-    debugged,
-    get sent() {
-      return port.sent;
-    },
-    async relay(request) {
-      port.onMessage.fire({ id: 1, ...request });
-      await settled();
-      await pass(100);
-    },
-    list: (pairings) =>
-      worker.relay({ op: 'pairings', port: 9333, list: pairings, osCheck: { on: false, available: true } }),
-    ask: (message, sender = { id: ID, url: HOME, frameId: 0 }) =>
-      new Promise((answer) => {
-        const taken = fake.event('runtime.onMessage').fire(message, sender, answer);
-        if (!taken.includes(true)) answer('dropped');
-      }),
-    badge: () => {
-      const said = fake.calls.filter(({ name }) => name === 'action.setBadgeText').at(-1);
-      return (said?.args[0] as { text: string } | undefined)?.text;
-    },
-    async closeLink() {
-      port.onDisconnect.fire();
-      await settled();
-      await pass(100);
-    },
-  };
-  return worker;
-}
-
 /** The agent's page tries its first change on crm.example.com: the browser blocks it, and the person is asked. */
 async function firstChange(worker: Worker): Promise<void> {
   worker.event('webRequest.onErrorOccurred').fire({
@@ -385,8 +262,6 @@ async function firstChange(worker: Worker): Promise<void> {
 /** The end of the one ask the page shows, which its answer names. */
 const endOfAsk = async (worker: Worker): Promise<string> =>
   ((await worker.ask({ kind: 'home' })) as HomeState).asks[0]?.until ?? '';
-
-const events = (worker: Worker, name: string) => worker.sent.filter(({ event }) => event === name);
 
 describe('the background with its home page', () => {
   beforeEach(() => {
@@ -431,7 +306,12 @@ describe('the background with its home page', () => {
       'another page of ours': { id: ID, url: HOME.replace('home', 'pair'), frameId: 0, tab: OWN_TAB },
       'another extension': { id: 'another', url: HOME, frameId: 0, tab: OWN_TAB },
     }))
-      for (const message of [{ kind: 'home' }, allow, { kind: 'homeStop', pairing: INVOICE }, { kind: 'homeStopAll' }])
+      for (const message of [
+        { kind: 'home' },
+        allow,
+        { kind: 'homeStop', pairing: INVOICE },
+        { kind: 'homeStopAll', of: 'all' },
+      ])
         assert.ok(['dropped', null].includes((await worker.ask(message, sender)) as string | null), who);
     worker.debugged.add(OWN_TAB.id);
     assert.equal(await worker.ask(allow, { id: ID, url: HOME, frameId: 0, tab: OWN_TAB }), null, 'a debugged tab');
@@ -518,7 +398,7 @@ describe('the background with its home page', () => {
     const working = async () => ((await worker.ask({ kind: 'home' })) as HomeState).working;
     assert.deepEqual(await working(), [{ kind: 'local', agent: 'my-agent', all: false, kept: true }]);
     assert.equal(worker.badge(), BADGE_DOT);
-    assert.equal(await worker.ask({ kind: 'homeStopAll' }), 'gone');
+    assert.equal(await worker.ask({ kind: 'homeStopAll', of: 'all' }), 'gone');
     await worker.relay({ op: 'detach', tabId: 8 });
     assert.deepEqual(await working(), []);
     assert.equal(worker.badge(), '');

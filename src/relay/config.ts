@@ -109,21 +109,16 @@ export function configIfValid(
 /** A meeting point's address: a DNS name, lower case, with no scheme, port or path. */
 const MEETING_POINT_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
-/** The host a text names as a meeting point, lower-cased; undefined when it is not a DNS name. */
+/** The host a text names as a meeting point, lower-cased and with no trailing dot, so that one host has one form;
+ * undefined when it is not a DNS name. */
 export function meetingPointHost(text: string): string | undefined {
-  const host = text.trim().toLowerCase();
+  const host = text.trim().toLowerCase().replace(/\.$/, '');
   return MEETING_POINT_HOST.test(host) ? host : undefined;
 }
 
-/** Where `tabrika meeting-point` keeps the address of this person's own meeting point. */
+/** Where `tabrika meeting-point` kept the one address it saved before 0.20.0; the hubs' own file (hubs.ts) takes it in
+ * the first time either is read. */
 export const meetingPointPath = (home: string): string => join(home, 'meeting-point');
-
-/** The meeting point this computer's browsers take remote links from, or undefined: Tabrika names none of its own, so
- * remote pairing is off until the person deploys one and saves its address. */
-export function savedMeetingPoint(home: string): string | undefined {
-  const text = readText(meetingPointPath(home));
-  return text === undefined ? undefined : meetingPointHost(text);
-}
 
 /** Where the relay keeps whether the person turned on the check at Allow (0.13.1): `on` in the file; no file is off. */
 export const osCheckPath = (home: string): string => join(home, 'os-check');

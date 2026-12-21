@@ -1,6 +1,6 @@
 // The tabs that show a card of the extension's own page, and what each shows: a pairing link's, a local agent's ask and
 // a first change's (first-write.ts). A card ends with its tab, or once the tab goes elsewhere. A remote link's tab is
-// sent here before its meeting point's page loads. What each card says and takes is background.ts's.
+// sent here before its hub's page loads. What each card says and takes is background.ts's.
 import { meetingPointSwap, type Navigation, type OpenedLink, type PagePrompt, swappedLink } from './pairing.js';
 import type { PairPrompt } from './protocol.js';
 
@@ -14,6 +14,8 @@ export interface PairTab {
   code: string;
   remote?: OpenedLink['remote'];
   prompt?: PagePrompt;
+  /** The id of the link's hub, on a page that says it is off here: the hub its button opens. */
+  hub?: string;
 }
 
 /** The tabs showing a pairing link's consent page. */
@@ -78,8 +80,8 @@ export function lostPairPages(): void {
 
 /** What the cards' tabs need of the background (background.ts). */
 export interface CardTabsHost {
-  /** The relay's port, and the meeting point the person saved, as the relay last said them. */
-  relay(): { port: number | undefined; meetingPoint: string | undefined };
+  /** The relay's port, and the hosts of the hubs the person saved, as the relay last said them. */
+  relay(): { port: number | undefined; hubs: readonly string[] };
   /** Whether no agent owns, had or debugs the tab. */
   mayAnswerIn(tabId: number): Promise<boolean>;
   /** A tab went to an address, which may be a pairing link; `onConsentPage`: the swap sent it to the consent page. */
@@ -88,17 +90,17 @@ export interface CardTabsHost {
 
 /** Hears the browser's tabs, from the worker's first turn on. */
 export function watchCardTabs(host: CardTabsHost): void {
-  /** The tabs the swap sent to the consent page (0.13.0), each with the meeting point's address its link stood for,
+  /** The tabs the swap sent to the consent page (0.13.0), each with the hub's address its link stood for,
    * until the consent page's address shows: the swap after the load skips that address, so a link opens once. */
   const swapped = new Map<number, string>();
 
-  /** Sends a tab about to load a remote link of the meeting point to the consent page, which carries the link; never a
+  /** Sends a tab about to load a remote link of a saved hub to the consent page, which carries the link; never a
    * tab an agent owns, had or debugs, where the link stays as it is and pairs nothing. When the update fails, the link
    * is read as the swap after the load reads it. */
   async function swapToConsent(details: Navigation): Promise<void> {
-    const { port, meetingPoint } = host.relay();
+    const { port, hubs } = host.relay();
     if (port === undefined) return;
-    const swap = meetingPointSwap(details, meetingPoint, PAIR_PAGE);
+    const swap = meetingPointSwap(details, hubs, PAIR_PAGE);
     if (swap === undefined) return;
     swapped.set(swap.tabId, swap.address);
     if (!(await host.mayAnswerIn(swap.tabId))) {
@@ -114,8 +116,8 @@ export function watchCardTabs(host: CardTabsHost): void {
     }
   }
 
-  // A remote link of the person's meeting point about to load in a tab's own page goes to the consent page first, so
-  // the meeting point's page never commits (pairing.ts, `meetingPointSwap`). The swap after the load (tabs.onUpdated)
+  // A remote link of a hub the person saved about to load in a tab's own page goes to the consent page first, so the
+  // hub's page never commits (pairing.ts, `meetingPointSwap`). The swap after the load (tabs.onUpdated)
   // stays for what this misses: should the update land after the page committed, or the event bring no fragment.
   chrome.webNavigation.onBeforeNavigate.addListener(
     (details) =>
@@ -128,7 +130,7 @@ export function watchCardTabs(host: CardTabsHost): void {
     const address = change.url.split('#')[0];
     if (address === PAIR_PAGE) return;
     writeTabs.delete(tabId);
-    // the meeting point's page of a link the swap is sending to the consent page: it opens from there, once
+    // the hub's page of a link the swap is sending to the consent page: it opens from there, once
     if (swapped.get(tabId) === address) return;
     const carried = swappedLink(change.url, PAIR_PAGE);
     if (carried === undefined) pairTabs.delete(tabId);

@@ -5,6 +5,23 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.20.0 (2026-12-21)
+
+- **Use several hubs, kept apart.** A hub is a meeting point you deployed, the server a link from another computer goes
+  through. Save one for work and one for yourself, each with a name: in the Tabrika page, **Settings**, then **Add a
+  hub**, or `tabrika meeting-point <host> --name <name>`. Each has its own tab, with its agents at work and the ones you
+  allowed before. No hub is told of another.
+- **Each browser chooses its hubs.** A switch in the hub's tab says whether its agents may use this browser. The first
+  hub is on everywhere, as it was; a later one is on only where you switch it on. A link of a hub that is off opens
+  Tabrika's page, which says so, and sends nothing. Switching a hub off ends its agents' access in that browser.
+- **Removing a hub ends what came through it**: its pairings end and their tabs close; before, they outlived `--off`. The
+  server itself stays until you delete it. With several saved, `tabrika meeting-point` lists them and `--off` needs the
+  address.
+- Your browser shows each hub's agents a key of its own. The first hub keeps the one your agents know; an agent that
+  comes through another hub shows its code once more.
+- The saved meeting point moves to `~/.tabrika/hubs.json`. Going back to 0.19.0 finds none: save it again. A damaged
+  list is kept aside and said, never guessed at.
+
 ## 0.19.0 (2026-12-21)
 
 - **Click the Tabrika icon to see who is using your browser.** The side panel opens with the agents at work, their sites

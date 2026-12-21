@@ -44,7 +44,7 @@ describe('the home page', () => {
       [page.asks, page.working?.stopAll, page.known, page.notice],
       [undefined, undefined, [], undefined],
     );
-    assert.match(page.settings?.version ?? '', /^Tabrika 0\.19\.0\b.*to update now, run: tabrika update$/);
+    assert.match(page.settings?.version ?? '', /^Tabrika 0\.20\.0\b.*to update now, run: tabrika update$/);
   });
 
   it('shows each agent with its sites and its end, and Stop all from two on', () => {
@@ -60,7 +60,7 @@ describe('the home page', () => {
         ['invoice-helper', `Until ${whenText(inMinutes(90), new Date(NOW))}`, 'Changes bank.example.com'],
       ],
     );
-    assert.deepEqual(page.working?.stopAll, { off: false, busy: false });
+    assert.deepEqual(page.working?.stopAll, { off: false, busy: false, text: 'Stop all 2', of: 'all' });
     assert.equal(view(shown(state({ pairings: PAIRINGS.slice(0, 1) }))).working?.stopAll, undefined);
   });
 
@@ -127,9 +127,9 @@ describe('the home page', () => {
       [false, true],
     );
     assert.equal(view(one).working?.stopAll?.busy, false);
-    const all = homePress(one, { kind: 'homeStopAll' }, NOW).model;
+    const all = homePress(one, { kind: 'homeStopAll', of: 'all' }, NOW).model;
     assert.equal(view(all).working?.stopAll?.busy, true);
-    assert.equal(homePress(all, { kind: 'homeStopAll' }, NOW).send, undefined);
+    assert.equal(homePress(all, { kind: 'homeStopAll', of: 'all' }, NOW).send, undefined);
   });
 
   it('an ask answered elsewhere while the page is open goes from it, and the page says how it ended', () => {
@@ -158,9 +158,9 @@ describe('the home page', () => {
   });
 
   it('says when a click changed nothing: the relay went away, or nothing answered', () => {
-    const { model } = homePress(shown(waiting), { kind: 'homeStopAll' }, NOW);
-    assert.match(homePressed(model, { kind: 'homeStopAll' }, 'down').said, /not connected/);
-    const silent = homePressed(model, { kind: 'homeStopAll' }, undefined);
+    const { model } = homePress(shown(waiting), { kind: 'homeStopAll', of: 'all' }, NOW);
+    assert.match(homePressed(model, { kind: 'homeStopAll', of: 'all' }, 'down').said, /not connected/);
+    const silent = homePressed(model, { kind: 'homeStopAll', of: 'all' }, undefined);
     assert.match(silent.said, /did not answer/);
     assert.equal(view(silent).working?.stopAll?.busy, false, 'and the button can be used again');
   });
@@ -202,7 +202,7 @@ describe('the home page', () => {
       assert.equal(row.stop?.pairing, pairings[at]?.id);
       for (const { host } of sites) assert.ok(row.text.includes(host), `${row.name} ${host}`);
     }
-    assert.equal((homePlan({ kind: 'homeStopAll' }, state({ pairings })) as unknown[]).length, 30);
+    assert.equal((homePlan({ kind: 'homeStopAll', of: 'all' }, state({ pairings })) as unknown[]).length, 30);
   });
 
   it('a hostile name is text of one line, bounded, with nothing unseen in it, and decides nothing', () => {

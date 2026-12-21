@@ -111,6 +111,12 @@ export function meetingPointFrom(source: MeetingPointSource | undefined, host: s
   return typeof source === 'function' ? source(host) : source;
 }
 
+/** What a meeting point said, as a log or a terminal may show it: one short line, with nothing that moves the cursor. */
+const heard = (said: unknown): string =>
+  String(said)
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .slice(0, 200);
+
 /** The meeting point on the internet. */
 export class HttpMeetingPoint implements MeetingPoint {
   readonly host: string;
@@ -138,10 +144,7 @@ export class HttpMeetingPoint implements MeetingPoint {
     }
     const answer = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) {
-      throw new MeetingPointError(
-        response.status,
-        `the meeting point said ${response.status}: ${String(answer.error)}`,
-      );
+      throw new MeetingPointError(response.status, `the meeting point said ${response.status}: ${heard(answer.error)}`);
     }
     return answer;
   }

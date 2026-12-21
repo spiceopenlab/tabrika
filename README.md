@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.19.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.20.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.19.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.20.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -128,7 +128,8 @@ reloads itself from the folder. The tag must be that version's own (a signed tag
 refused) and carry an SSH signature (no other kind is accepted). Each release's tag is signed by the release job, with
 a key only `main` may use; a merge reaches no installed copy until its release is signed. A folder on another branch or with changes of its own (a developer's
 checkout) is left alone. `tabrika update` updates now; the log is `~/Library/Logs/tabrika-update.log` (in `logs`, in Tabrika's folder, on Windows), with the reason
-for any release left aside; `touch ~/.tabrika/no-auto-update` turns it off.
+for any release left aside; `touch ~/.tabrika/no-auto-update` turns it off. An update to 0.20.0 moves the meeting point
+you saved into a new file (`hubs.json`): a folder you take back to 0.19.0 yourself finds none, so save it there again.
 
 **What reaches the browser, and the one click that may be left.** The build gives the extension's code a fingerprint
 (`scripts/build-id.ts`), and the relay keeps the one of its own code. Whenever the folder holds other code than runs,
@@ -180,7 +181,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.19.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.20.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -289,17 +290,19 @@ the browser to the front for a second or two (see the known limits below).
 
 Click the Tabrika icon: the browser's side panel opens with the agents of this profile, what each may do, and what waits for you (0.19.0). For
 the same page in a tab, right-click the icon and choose **Open Tabrika**; a browser with no side panel opens the tab by
-itself. From top to bottom it shows:
+itself. With a hub saved (0.20.0; [a meeting point of your own](#a-meeting-point-of-your-own)), it has a tab for each hub,
+then **This computer** and **Settings**; with none, all of it is on one page. It shows:
 
-- **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it at Read**, and until
-  when it waits.
+- **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it at Read**, until
+  when it waits, and the hub it came through. It stays above the tabs, whichever is open.
 - **Working now:** each paired agent, the sites it reads or changes, until when, and **Stop**, which ends it at once and
-  closes its tabs; **Stop all** from two agents on. An agent on this computer shows while it drives a tab; to stop it,
-  forget it.
+  closes its tabs; **Stop all** from two agents on, for the agents of the tab you are on. An agent on this computer shows
+  while it drives a tab; to stop it, forget it.
+- **Agents of this hub may use this browser:** the switch of each hub, for this browser profile alone (below).
 - **Agents you allowed before:** the agents whose key you saved and the names you allowed on this computer, each with
   **Forget**.
 - **Settings:** a name for this browser (40 characters at most; only this page shows it, and it stays on this
-  computer), the check at every Allow, and Tabrika's version.
+  computer), the check at every Allow, **Your hubs** with **Add a hub**, **Rename** and **Remove**, and Tabrika's version.
 
 The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
 and what to run, and shows no agent as if it were at work.
@@ -335,7 +338,7 @@ It works like adding a device to a VPN by a link:
    Read or Write each, and for how long. You may keep fewer sites, lower a Write site to Read, or pick another length.
    Nothing happens until you click **Allow**; **Refuse**, or closing the tab, gives it nothing. A link Tabrika cannot
    take says why (`tabrika: my-agent already has a pairing`, tabs of that name still open, the link's meeting point is
-   not yours, a link that names no sites).
+   not one you saved, a link that names no sites).
 3. From another computer only: before you can click Allow, Tabrika checks who the agent is, by a key each side keeps
    (see Known agents, below). The page says "Waiting for my-agent to connect…" until it has, and shows one of these:
    - **A new agent** ("An agent this profile has never paired with", in the warning colour): the agent prints a
@@ -386,7 +389,7 @@ What a pairing gives the agent:
 
 The link works once, for 10 minutes, and only in a tab of yours (never in an agent's).
 
-From 0.13.0 a pairing link of your meeting point opens Tabrika's own page before the meeting point's page loads: the
+From 0.13.0 a pairing link of a meeting point you saved opens Tabrika's own page before the meeting point's page loads: the
 tab's address is swapped before the page comes, so the meeting point's script never runs. Its server may still see the
 request for the link.
 
@@ -555,7 +558,8 @@ SIGTERM, SIGINT or SIGHUP, it ends the link at the meeting point before it exits
 Each agent and each browser profile makes a key of its own, on its own computer, with no account or organisation
 behind it. The agent's is `agent.key` in Tabrika's folder, made on first use (mode 600; on Windows an access list for you
 alone), or the file `--key <file>` names, or a program that holds it and signs for it, `--key-signer <socket>` (macOS
-and Linux; on Windows use `--key`). The browser's lives in the extension, in a form no page, agent or script can read out.
+and Linux; on Windows use `--key`). The browser's lives in the extension, in a form no page, agent or script can read out,
+and from 0.20.0 there is one for each hub, so an agent that comes through another hub shows its code there once more.
 `tabrika key` prints the agent's key fingerprint, never the key.
 
 - **First contact.** The agent proves its key, the browser proves its own, and both show the same 6-digit code, made so
@@ -601,8 +605,35 @@ What the agent prints, new with 0.12.0:
    tabrika meeting-point tabrika.example.com   # checks that it answers, then saves it
    ```
 
-Your browsers then take remote links on that address only. `tabrika meeting-point` shows it, and
-`tabrika meeting-point --off` turns remote pairing off. broker/README.md has the terminal way and the details.
+Your browsers then take remote links on the addresses saved here only. `tabrika meeting-point` shows them; with one
+saved, `tabrika meeting-point --off` turns remote pairing off. broker/README.md has the terminal way and the details.
+
+**Several, kept apart (0.20.0).** Tabrika's own page calls a meeting point a **hub**: they are the same thing. Save one
+for work and one for yourself, each deployed on its own account, up to 20, each with a name of 1 to 40 characters:
+
+```sh
+tabrika meeting-point tabrika.example.com --name Work
+tabrika meeting-point personal.example.net --name Personal
+tabrika meeting-point                              # lists them, name and address
+tabrika meeting-point --off personal.example.net   # removes that one; with several saved, --off needs the address
+```
+
+- The first one you save is on in each browser profile. A later one saved by this command is off until you switch it
+  on, in Tabrika's own page (click its icon) in each profile that should take its links.
+- An address is one hub, however you type it: save it again with another `--name` to rename it.
+- Removing one ends the pairings made through it and closes their tabs, and ends the links of it that wait; the others
+  go on. Before 0.20.0 a pairing outlived `--off`. The server itself stays on its account until you delete it there.
+- The page does the same as the command: Settings, then **Add a hub**, **Rename** or **Remove**. An address that does not
+  answer is not saved, and what you typed stays. A second or later hub added there is on in that browser at once, and
+  off in your others.
+- **On or off, in each browser.** So the work profile can take the work hub's links and the personal one its own. A link
+  of a hub that is off opens a page that says so, with a button to that hub's tab, and Tabrika sends the hub nothing.
+  Switching a hub off stops its agents in that browser, as Stop does; your other hubs and the agents on this computer
+  go on.
+- **Forget** is about the agent, not one hub: its access through every hub ends, and it shows its code the next time.
+- No hub learns that you saved another ([SECURITY.md](SECURITY.md)).
+- They are kept in `~/.tabrika/hubs.json`. A list Tabrika cannot read is renamed beside it (`hubs.json.damaged-…`),
+  never deleted, and the command says so: save your hubs again.
 
 ### When the connection drops
 

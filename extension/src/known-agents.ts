@@ -27,13 +27,16 @@ export interface KeyStore {
 }
 
 /** An agent whose key the person allowed in this profile, under the name they gave it. `key`: its ECDSA P-256 public
- * key, SPKI DER, base64url; `fingerprint`: the SHA-256 of that form, base64url; `since` and `lastSeen`: ISO 8601. */
+ * key, SPKI DER, base64url; `fingerprint`: the SHA-256 of that form, base64url; `since` and `lastSeen`: ISO 8601; `hub`
+ * (0.20.0): the id of the hub its first link came through, for the home page's tabs alone: its key is known whichever
+ * hub it comes through. */
 export interface KnownAgent {
   fingerprint: string;
   key: string;
   name: string;
   since: string;
   lastSeen: string;
+  hub?: string;
 }
 
 /** Where the known agents are kept, as a list: what `read` gives is checked here (`knownAgentsIn`). */
@@ -56,6 +59,7 @@ const SIG_BYTES = 64;
 /** No key, signature or value of a proof is near this long, base64url. */
 const TEXT_MAX = 1024;
 const FINGERPRINT = /^[A-Za-z0-9_-]{43}$/;
+const HUB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 // ---- bytes ---------------------------------------------------------------------------------------------------------
 
@@ -349,13 +353,14 @@ export function knownAgentsIn(stored: unknown): KnownAgent[] {
   const kept: KnownAgent[] = [];
   for (const entry of stored as unknown[]) {
     if (typeof entry !== 'object' || entry === null) continue;
-    const { fingerprint, key, name, since, lastSeen } = entry as Record<string, unknown>;
+    const { fingerprint, key, name, since, lastSeen, hub } = entry as Record<string, unknown>;
     if (typeof fingerprint !== 'string' || !FINGERPRINT.test(fingerprint)) continue;
     if (fromBase64url(key) === undefined || typeof key !== 'string' || key === '') continue;
     if (typeof name !== 'string' || !nameFree(name, []).ok || cleanName(name) !== name) continue;
     if (!isTime(since) || !isTime(lastSeen)) continue;
     if (kept.some((each) => each.fingerprint === fingerprint)) continue;
-    kept.push({ fingerprint, key, name, since, lastSeen });
+    const through = typeof hub === 'string' && HUB_ID.test(hub) ? { hub } : {};
+    kept.push({ fingerprint, key, name, since, lastSeen, ...through });
   }
   return kept;
 }
@@ -402,9 +407,10 @@ export async function isSaved(agents: AgentStore, fingerprint: string): Promise<
 }
 
 /** Saves an agent's key (SPKI DER, base64url, ECDSA P-256) the person allowed, under `name`, since `now`; a key saved
- * already keeps its name and date and is seen now. Refuses a name `nameFree` refuses beside the other saved agents.
- * Past `MAX_AGENTS` the agent seen longest ago goes. */
-export function save(agents: AgentStore, key: string, name: string, now: Date): Promise<KnownAgent> {
+ * already keeps its name, date and hub, and is seen now. `hub`: the id of the hub its link came through, kept when none
+ * was. Refuses a name `nameFree` refuses beside the other saved agents. Past `MAX_AGENTS` the agent seen longest ago
+ * goes. */
+export function save(agents: AgentStore, key: string, name: string, now: Date, hub?: string): Promise<KnownAgent> {
   return inTurn(agents, async () => {
     const spki = fromBase64url(key);
     if (spki === undefined || (await agentKeyOf(spki)) === undefined) {
@@ -413,15 +419,16 @@ export function save(agents: AgentStore, key: string, name: string, now: Date): 
     const fingerprint = await digest(spki);
     const list = await listAgents(agents);
     const at = now.toISOString();
+    const through = hub === undefined ? {} : { hub };
     const known = list.find((agent) => agent.fingerprint === fingerprint);
     if (known !== undefined) {
-      const seen = { ...known, lastSeen: at };
+      const seen: KnownAgent = { ...through, ...known, lastSeen: at };
       await agents.write(list.map((agent) => (agent.fingerprint === fingerprint ? seen : agent)));
       return seen;
     }
     const check = nameFree(name, list);
     if (!check.ok) throw new Error(`tabrika: ${check.why}`);
-    const made: KnownAgent = { fingerprint, key, name: check.name, since: at, lastSeen: at };
+    const made: KnownAgent = { fingerprint, key, name: check.name, since: at, lastSeen: at, ...through };
     const others = [...list].sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen)).slice(0, MAX_AGENTS - 1);
     await agents.write([...list.filter((agent) => others.includes(agent)), made]);
     return made;

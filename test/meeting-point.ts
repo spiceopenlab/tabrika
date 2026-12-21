@@ -17,7 +17,10 @@ export function tlsRecordsOnly(stream: Buffer): boolean {
 /** The meeting point in memory: broker/src/room.ts behind the routes the Worker gives it, with the bytes each socket
  * sent kept, to check it saw only TLS records. */
 export class MemoryMeetingPoint implements MeetingPoint {
-  readonly host = 'meeting.test';
+  readonly host: string;
+  /** Everything it was sent but the bytes of `passed`: each call with what it was given, each text a socket sent, and
+   * why each socket was closed. */
+  readonly heard: string[] = [];
   /** The bytes each connection socket sent, in order. */
   readonly passed: Buffer[][] = [];
   /** A meeting point that tampers with what the agent sends: it sees each binary frame of an agent's connection, one
@@ -25,6 +28,10 @@ export class MemoryMeetingPoint implements MeetingPoint {
    * one reorders them). */
   tamper: ((frames: Buffer[]) => Buffer[]) | undefined;
   private readonly rooms = new Map<string, { room: Room; open: Set<RoomSocket> }>();
+
+  constructor(host = 'meeting.test') {
+    this.host = host;
+  }
 
   private roomOf(id: string): { room: Room; open: Set<RoomSocket> } {
     let found = this.rooms.get(id);
@@ -53,26 +60,31 @@ export class MemoryMeetingPoint implements MeetingPoint {
   }
 
   async create(id: string, agentSeat: string, browserSeat: string): Promise<void> {
+    this.heard.push(`create ${id} ${agentSeat} ${browserSeat}`);
     const answer = await this.roomOf(id).room.create({ agentSeat, browserSeat });
     if (answer.status !== 201) throw new MeetingPointError(answer.status, String(answer.body.error));
   }
 
   async reseat(id: string, secret: string, next: string): Promise<boolean> {
+    this.heard.push(`reseat ${id} ${secret} ${next}`);
     const answer = await this.roomOf(id).room.reseat(secret, { next });
     if (answer.status !== 200) throw new MeetingPointError(answer.status, String(answer.body.error));
     return answer.body.seated === true;
   }
 
   async end(id: string, secret: string): Promise<void> {
+    this.heard.push(`end ${id} ${secret}`);
     const answer = await this.roomOf(id).room.end(secret);
     if (answer.status !== 200) throw new MeetingPointError(answer.status, String(answer.body.error));
   }
 
   control(id: string, secret: string): Promise<FrameSocket> {
+    this.heard.push(`control ${id} ${secret}`);
     return this.socket(id, (open) => this.roomOf(id).room.openControl(secret, open));
   }
 
   connection(id: string, connection: string, secret: string): Promise<FrameSocket> {
+    this.heard.push(`connection ${id} ${connection} ${secret}`);
     return this.socket(id, (open) => this.roomOf(id).room.join(connection, secret, open));
   }
 
@@ -87,6 +99,7 @@ export class MemoryMeetingPoint implements MeetingPoint {
     this.passed.push(sent);
     const client: FrameSocket = {
       send: (data, done) => {
+        if (typeof data === 'string') this.heard.push(`text ${data}`);
         setImmediate(() => {
           if (closed) return done?.(new Error('closed'));
           const agent = server.role.kind === 'connection' && server.role.seat === 'agent';
@@ -100,7 +113,8 @@ export class MemoryMeetingPoint implements MeetingPoint {
           done?.();
         });
       },
-      close: () => {
+      close: (code, reason) => {
+        this.heard.push(`close ${code ?? ''} ${reason ?? ''}`);
         if (closed) return;
         closed = true;
         open.delete(server);

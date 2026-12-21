@@ -7,13 +7,16 @@ import { registerHooks } from 'node:module';
 const SOURCE = '/extension/src/';
 const BUILD = 'tabrika-test:build';
 
-/** From here on, a file of the extension's source loads in Node as it is, with a build of the test's own. */
+/** From here on, a file of the extension's source loads in Node as it is, with a build of the test's own. A worker
+ * loaded under a query of its own (`background.ts?worker=2`) has its own copy of each file it is made of: two browser
+ * profiles share nothing. */
 export function loadExtensionSource(): void {
   registerHooks({
     resolve(name, context, next) {
       if (context.parentURL?.includes(SOURCE) !== true || !name.endsWith('.js')) return next(name, context);
       if (name === './build.js') return { url: BUILD, format: 'module', shortCircuit: true };
-      return next(name.replace(/\.js$/, '.ts'), context);
+      const own = /\?.*$/.exec(context.parentURL)?.[0] ?? '';
+      return next(name.replace(/\.js$/, `.ts${own}`), context);
     },
     load(url, context, next) {
       if (url !== BUILD) return next(url, context);

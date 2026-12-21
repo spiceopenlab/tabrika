@@ -32,6 +32,7 @@ import {
 } from '../src/cli/tunnel.ts';
 import { meetingPointPath } from '../src/relay/config.ts';
 import { sitesText } from '../src/relay/grant.ts';
+import { addHub, loadHubs, removeHub } from '../src/relay/hubs.ts';
 import {
   AGENT_ALPN,
   agentProof,
@@ -556,7 +557,7 @@ describe("the relay's end of a remote pairing", () => {
       headers: AUTH,
     });
     assert.equal(response.status, 200);
-    return (await response.json()) as { meetingPoint: string | null };
+    return (await response.json()) as { meetingPoint: string | null; hubs: string[] };
   }
 
   it('takes links on the saved meeting point only, and tells each browser when it changes', () =>
@@ -591,7 +592,8 @@ describe("the relay's end of a remote pairing", () => {
         'a link on another meeting point shown as unknown',
         3000,
       );
-      rmSync(meetingPointPath(relay.config.home));
+      const [saved] = loadHubs(relay.config.home, assert.fail) ?? [];
+      removeHub(relay.config.home, saved?.id ?? '', assert.fail); // `tabrika meeting-point --off`
       assert.equal((await setMeetingPoint(relay)).meetingPoint, null);
       await eventually(() => extension.sent('pairings').at(-1)?.meetingPoint === undefined, 'no address any more');
     }));
@@ -626,9 +628,9 @@ describe("the relay's end of a remote pairing", () => {
       assert.equal((await getOver(await connect(), '/pairings')).status, 403, 'no pairing list through the tunnel');
       assert.equal((await getOver(await connect(), `/pair/${id}/state`)).status, 404, 'no pairing routes');
       assert.equal((await getOver(await connect(), '/meeting-point')).status, 403, 'no setting through the tunnel');
-      // the person saves another meeting point: this pairing keeps the one it was made on
-      writeFileSync(meetingPointPath(relay.config.home), 'other.example.com\n');
-      assert.equal((await setMeetingPoint(relay)).meetingPoint, 'other.example.com');
+      // the person saves another meeting point beside it: this pairing keeps the one it was made on
+      addHub(relay.config.home, 'other.example.com', 'Other', assert.fail);
+      assert.deepEqual((await setMeetingPoint(relay)).hubs, [meetingPoint.host, 'other.example.com']);
       assert.equal((await getOver(await connect(), '/status?agent=my-agent')).status, 200, 'still served');
       const kept = JSON.parse(readFileSync(join(relay.config.home, 'pairings.json'), 'utf8')) as {
         pairings: { id: string; remote?: { key?: string; seat: string } }[];
@@ -664,7 +666,7 @@ describe("the relay's end of a remote pairing", () => {
       for (const each of extensions.splice(0)) each.close();
       await first.relay.close();
       // the person saves another meeting point meanwhile: the pairing still meets at the host it was made on
-      writeFileSync(meetingPointPath(first.config.home), 'other.example.com\n');
+      addHub(first.config.home, 'other.example.com', 'Other', assert.fail);
       const asked: string[] = [];
       const at = (host: string) => {
         asked.push(host);
@@ -1567,12 +1569,12 @@ describe('remote links', () => {
     );
   });
 
-  it("carry the agent and the length in the fragment, and are taken on the person's own meeting point only", () => {
+  it('carry the agent and the length in the fragment, and are taken on the hubs the person saved only', () => {
     const host = 'tabrika.example.com';
     const link = { id: randomId(), code: randomSecret(), agent: 'my-agent', forMs: FOR_MS };
     const url = remoteLinkText(link, host);
     assert.ok(url.startsWith(`https://${host}/pair/${link.id}#`));
-    const check = { url, port: 9340, agentTab: false, attached: false, meetingPoint: host };
+    const check = { url, port: 9340, agentTab: false, attached: false, hubs: ['personal.example.net', host] };
     assert.deepEqual(pairingLinkIn(check), {
       id: link.id,
       code: link.code,
@@ -1582,7 +1584,7 @@ describe('remote links', () => {
     assert.equal(pairingLinkIn({ ...check, agentTab: true }), undefined, "never in an agent's tab");
     assert.equal(pairingLinkIn({ ...check, attached: true }), undefined, 'never in a debugged tab');
     assert.equal(pairingLinkIn({ ...check, url: url.replace(host, 'pair.example.com') }), undefined, 'another host');
-    assert.equal(pairingLinkIn({ ...check, meetingPoint: undefined }), undefined, 'no meeting point saved');
+    assert.equal(pairingLinkIn({ ...check, hubs: [] }), undefined, 'no hub saved');
     assert.equal(
       pairingLinkIn({ ...check, url: url.replace(host, `${host}.evil.example`) }),
       undefined,

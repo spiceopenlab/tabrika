@@ -500,6 +500,7 @@ export class FakeExtension {
       case 'lookupAgain':
         return { result: { saved: this.savedAgents.has(request.fingerprint) } };
       case 'firstWriteConfirmed':
+      case 'hubChanged':
         return { result: null };
       case 'sitePermission':
         return { result: this.permissionAnswer };

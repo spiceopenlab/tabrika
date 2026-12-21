@@ -1,16 +1,21 @@
-// What the home page (home-page.ts) runs of extension/src/home-view.ts, which the extension's own compile puts beside
-// the page as home-view.js, and of extension/src/pairing.ts (pairing.js), whose words for a time it uses: the page
-// states the parts it reads itself. test/home.test.ts holds both files to them.
+// What the home page (home-page.ts, with the dialogs of hub-dialog.ts) runs of extension/src/home-view.ts and hub-view.ts,
+// which the extension's own compile puts beside the page as home-view.js and hub-view.js, and of extension/src/pairing.ts
+// (pairing.js), whose words for a time it uses: the page states the parts it reads itself. test/home-view.test.ts and
+// test/home-hubs.test.ts hold the files to them.
 
 /** The background's answer to `home`, and the page's state: the page reads nothing in either, and passes them on. */
 export type State = { readonly link: string };
 export type Model = { readonly said: string };
 
+/** Whose agents a button is about (home.ts, `HomePlace`). */
+export type Whose = { hub: string } | 'here' | 'all';
+
 /** What the person asked with a click (home.ts, `HomeAction`). */
 export type Action =
   | { kind: 'homeAnswer'; pairing: string; site: string; until: string; allow: boolean }
   | { kind: 'homeStop'; pairing: string }
-  | { kind: 'homeStopAll' }
+  | { kind: 'homeStopAll'; of: Whose }
+  | { kind: 'homeHub'; hub: string; on: boolean }
   | { kind: 'homeForget'; what: 'key' | 'local'; which: string }
   | { kind: 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
@@ -50,14 +55,34 @@ export interface Known {
   forget: Button;
 }
 
+export interface Tab {
+  key: string;
+  href: string;
+  name: string;
+  note?: string;
+  about?: string;
+  current: boolean;
+}
+
 export interface View {
   lead: string;
   said: string;
   notice?: { title: string; text: string };
+  tabs: Tab[];
   asks?: { title?: string; rows: Ask[] };
-  working?: { rows: Agent[]; none?: { title: string; text?: string }; stopAll?: Button };
+  working?: {
+    rows: Agent[];
+    none?: { title: string; text?: string };
+    stopAll?: Button & { text: string; of: Whose };
+  };
   known: Known[];
-  settings?: { typed: string; hint: string; check?: { on: boolean; busy: boolean; text: string }; version: string };
+  settings?: {
+    title: string;
+    typed: string;
+    hint: string;
+    check?: { on: boolean; busy: boolean; text: string };
+    version: string;
+  };
   wakeAt?: number;
 }
 
@@ -68,7 +93,62 @@ export interface Logic {
   homeRead(model: Model, given: State | null | undefined, now: number): Model;
   homePress(model: Model, action: Action, now: number): { model: Model; send?: Action };
   homePressed(model: Model, action: Action, result: unknown): Model;
-  homeView(model: Model, now: number, when: (iso: string, now: Date) => string): View;
+  homeView(model: Model, now: number, when: (iso: string, now: Date) => string, address: string): View;
+}
+
+/** The parts of what the page draws of the hubs (hub-view.ts, `HubCardView`, `HubsView`, `HubDialogView`). */
+export interface HubCard {
+  hub: string;
+  title: string;
+  on: boolean;
+  busy: boolean;
+  text: string;
+}
+
+export interface Hub {
+  key: string;
+  hub: string;
+  name: string;
+  host: string;
+  about: string;
+  note: string;
+}
+
+export interface Hubs {
+  text: string;
+  rows: Hub[];
+  changes: boolean;
+}
+
+/** A dialog's state, which the page passes on. */
+export type HubDialog = { readonly what: 'add' | 'rename' | 'remove'; readonly hub?: { readonly name: string } };
+
+export interface HubDialogView {
+  title: string;
+  text: string[];
+  name?: { wrong?: string };
+  host?: { wrong?: string };
+  failed?: { head?: string; text: string };
+  status?: string;
+  press: { text: string; busy: boolean; danger: boolean };
+}
+
+/** How the background answered a change of the hubs (home.ts, `HubResult`), as far as the page knows. */
+export type HubResult = 'done' | 'gone' | 'down' | { why: string } | null | undefined;
+
+/** The parts of hub-view.ts the page runs. */
+export interface HubLogic {
+  hubCard(model: Model, address: string, now: number): HubCard | undefined;
+  hubsCard(model: Model, address: string): Hubs | undefined;
+  hubDialog(model: Model, what: HubDialog['what'], id?: string): HubDialog | undefined;
+  hubPress(
+    model: Model,
+    dialog: HubDialog,
+    typed: { name: string; host: string },
+  ): { dialog: HubDialog; send?: { kind: string } };
+  hubAnswered(dialog: HubDialog, result: HubResult): HubDialog | undefined;
+  hubLate(dialog: HubDialog, result: HubResult): string;
+  hubDialogView(model: Model, dialog: HubDialog): HubDialogView;
 }
 
 /** The function of pairing.ts the page runs. */

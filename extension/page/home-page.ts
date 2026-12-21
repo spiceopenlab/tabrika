@@ -1,17 +1,38 @@
 // The home page: the asks that wait for the person, the agents at work with Stop, the agents allowed before with Forget,
-// and the settings, in the side panel or in a tab. What it shows comes from the extension's background, and what it sends
+// and the settings, in the side panel or in a tab; with a tab for each hub the person saved (0.20.0), named by the
+// address after its `#`. What it shows comes from the extension's background, and what it sends
 // back is only the person's own click: the background reads how things stand again, and does what the icon's menu or a
-// first change's card does. Its words and states are pure functions (src/home-view.ts, built beside this file as
-// home-view.js and tested in Node); this file draws them and passes the clicks on. Everything goes in as text.
+// first change's card does. Its words and states are pure functions (src/home-view.ts and
+// hub-view.ts, built beside this file and tested in Node); this file draws them and passes the clicks on. Everything goes in as text.
 
-import type { Action, Agent, Ask, Button, Known, Logic, Model, State, Times, View } from './home-logic.d.ts';
+import type {
+  Action,
+  Agent,
+  Ask,
+  Button,
+  Hub,
+  HubLogic,
+  HubResult,
+  Known,
+  Logic,
+  Model,
+  State,
+  Tab,
+  Times,
+  View,
+  Whose,
+} from './home-logic.d.ts';
+import { HubDialogBox } from './hub-dialog.js';
 
 const logic = (await import(new URL('./home-view.js', import.meta.url).href)) as Logic;
+const hubLogic = (await import(new URL('./hub-view.js', import.meta.url).href)) as HubLogic;
 const times = (await import(new URL('./pairing.js', import.meta.url).href)) as Times;
 
 /** How long the page waits for its state, and for a click's answer (Forget closes the agent's tabs first). */
 const STATE_WAIT_MS = 5_000;
 const CLICK_WAIT_MS = 15_000;
+/** How long it waits for a change of the hubs: the relay checks an added one, and the background gives up at a minute. */
+const HUB_WAIT_MS = 65_000;
 /** How long before it asks again when nothing answered. */
 const AGAIN_MS = 5_000;
 
@@ -25,7 +46,12 @@ const working = byId('working');
 const stopAll = byId('stop-all') as HTMLButtonElement;
 const none = byId('none');
 const known = byId('known');
-const settings = byId('settings');
+const tabs = byId('tabs');
+const hub = byId('hub');
+const hubOn = byId('hub-on') as HTMLInputElement;
+const hubsPart = byId('hubs');
+const hubAdd = byId('hub-add') as HTMLButtonElement;
+const settings = byId('settings-card');
 const nameInput = byId('name') as HTMLInputElement;
 const checkRow = byId('check-row');
 const check = byId('check') as HTMLInputElement;
@@ -39,6 +65,11 @@ let reads = 0;
 /** The names on their way to the background, and the name it last gave: the field keeps what is typed meanwhile. */
 let saving = 0;
 let savedName = '';
+/** Whose agents the button Stop all said it stops, and the hub whose switch shows, as last drawn. */
+let stopsOf: Whose = 'all';
+let hubShown = '';
+/** The tabs as last drawn. */
+let drawnTabs = '';
 
 function byId(id: string): HTMLElement {
   const found = document.getElementById(id);
@@ -180,6 +211,51 @@ function knownRow({ what, which }: Known): Part<Known> {
   };
 }
 
+/** A tab, a link to its part of the page: the browser moves the address, and the page draws the part it names. */
+function tabLink({ href }: Tab): Part<Tab> {
+  const name = element('span');
+  const note = element('span', 'sp-badge');
+  const link = element('a', '', name, ' ', note);
+  link.href = href;
+  return {
+    // in a box of its own: the kit lets a bare tab shrink under its words where many do not fit
+    root: element('div', '', link),
+    follow(view) {
+      say(name, view.name);
+      say(note, view.note ?? '');
+      note.hidden = view.note === undefined;
+      if (view.about === undefined) link.removeAttribute('aria-label');
+      else link.setAttribute('aria-label', `${view.name}, ${view.about}`);
+      if (view.current) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    },
+  };
+}
+
+/** A saved hub in the settings; its buttons name it by its id. */
+function hubRow({ hub: id }: Hub): Part<Hub> {
+  const name = element('b');
+  const host = element('div', 'sp-muted');
+  const note = element('div', 'sp-muted');
+  const rename = element('button', 'sp-btn sp-secondary sp-sm', 'Rename');
+  const remove = element('button', 'sp-btn sp-ghost sp-sm', 'Remove');
+  rename.type = remove.type = 'button';
+  rename.addEventListener('click', (event) => dialog.open(event, 'rename', id));
+  remove.addEventListener('click', (event) => dialog.open(event, 'remove', id));
+  const buttons = gap(element('div', 'sp-row', rename, remove), '2');
+  return {
+    root: element('li', '', gap(element('div', 'sp-stack', element('div', '', name, host, note), buttons), '2')),
+    follow(view) {
+      say(name, view.name);
+      say(host, view.host);
+      say(note, view.note);
+      rename.setAttribute('aria-label', `Rename ${view.about}`);
+      remove.setAttribute('aria-label', `Remove ${view.about}`);
+      buttons.hidden = !hubsChange;
+    },
+  };
+}
+
 // ---- drawing -------------------------------------------------------------------------------------------------------
 
 /** A list whose rows are kept while they stay: only what changed is touched, so the focus, a press under way and a
@@ -215,10 +291,32 @@ const loneAsks = new List(alone, loneAsk);
 const askRows = new List(byId('asks-list'), askRow);
 const agentRows = new List(byId('working-list'), agentRow);
 const knownRows = new List(byId('known-list'), knownRow);
+const tabLinks = new List(tabs, tabLink);
+const hubRows = new List(byId('hubs-list'), hubRow);
+/** Whether the relay takes a change of the hubs now, as last drawn. */
+let hubsChange = false;
+const dialog = new HubDialogBox({
+  logic: hubLogic,
+  model: () => model,
+  send: async (action) => {
+    const result = (await ask(action, HUB_WAIT_MS)) as HubResult;
+    await read();
+    return result;
+  },
+  told: (text) => {
+    if (text === '') return;
+    model = { ...model, said: text };
+    draw();
+  },
+  back: () => {
+    const [title] = [byId('hubs-title'), byId('title')].filter((one) => one.closest('[hidden]') === null);
+    title?.focus();
+  },
+});
 
 function draw(): void {
   const now = Date.now();
-  const view = logic.homeView(model, now, times.whenText);
+  const view = logic.homeView(model, now, times.whenText, location.hash);
   const place = focusPlace();
   say(lead, view.lead);
   say(said, view.said || '\u00a0'); // its line stays when it is empty, so that nothing below moves under a click
@@ -226,13 +324,30 @@ function draw(): void {
   say(byId('notice-title'), view.notice?.title ?? '');
   say(byId('notice-text'), view.notice?.text ?? '');
   drawAsks(view.asks);
+  drawTabs(view.tabs);
   drawWorking(view.working);
+  drawHubs(now);
   known.hidden = view.known.length === 0;
   knownRows.draw(view.known);
   drawSettings(view.settings);
   keepFocus(place);
   clearTimeout(drawAgain);
   if (view.wakeAt !== undefined) drawAgain = setTimeout(draw, Math.max(0, view.wakeAt - now) + 50);
+}
+
+/** The tabs; the one shown is brought into view in their row as they change, and nothing else moves: `scrollIntoView`
+ * would also start the Tab key there. */
+function drawTabs(shown: View['tabs']): void {
+  tabs.hidden = shown.length === 0;
+  tabLinks.draw(shown);
+  const now = shown.map(({ key, current }) => `${key} ${current}`).join('\n');
+  if (now === drawnTabs) return;
+  drawnTabs = now;
+  const link = tabs.querySelector('[aria-current]');
+  if (link === null) return;
+  const [row, at] = [tabs.getBoundingClientRect(), link.getBoundingClientRect()];
+  if (at.left < row.left) tabs.scrollLeft += at.left - row.left;
+  else if (at.right > row.right) tabs.scrollLeft += at.right - row.right;
 }
 
 /** One ask is an alert of its own; several are a list under their count. */
@@ -253,13 +368,36 @@ function drawWorking(shown: View['working']): void {
   say(byId('none-title'), shown?.none?.title ?? '');
   say(byId('none-text'), shown?.none?.text ?? '');
   stopAll.hidden = shown?.stopAll === undefined;
-  if (shown?.stopAll !== undefined)
-    setButton(stopAll, shown.stopAll, shown.stopAll.busy ? 'Stopping…' : 'Stop all', '');
+  if (shown?.stopAll === undefined) return;
+  stopsOf = shown.stopAll.of;
+  setButton(stopAll, shown.stopAll, shown.stopAll.busy ? 'Stopping…' : shown.stopAll.text, '');
+}
+
+/** The switch of the hub whose tab shows, the list of them where the settings are, and the dialog while one is open. */
+function drawHubs(now: number): void {
+  const card = hubLogic.hubCard(model, location.hash, now);
+  hub.hidden = card === undefined;
+  if (card !== undefined) {
+    hubShown = card.hub;
+    say(byId('hub-title'), card.title);
+    // as the check's: the switch shows what this browser holds, and moves only once the click was taken
+    hubOn.checked = card.on;
+    hubOn.setAttribute('aria-disabled', String(card.busy));
+    say(byId('hub-text'), card.text);
+  }
+  const list = hubLogic.hubsCard(model, location.hash);
+  hubsPart.hidden = list === undefined;
+  hubsChange = list?.changes === true;
+  hubAdd.hidden = !hubsChange;
+  say(byId('hubs-text'), list?.text ?? '');
+  hubRows.draw(list?.rows ?? []);
+  dialog.draw();
 }
 
 function drawSettings(shown: View['settings']): void {
   settings.hidden = version.hidden = shown === undefined;
   if (shown === undefined) return;
+  say(byId('settings-title'), shown.title);
   savedName = shown.typed;
   if (saving === 0 && document.activeElement !== nameInput) nameInput.value = savedName;
   say(byId('name-hint'), shown.hint);
@@ -360,7 +498,13 @@ async function rename(event: Event): Promise<void> {
   if (saving === 0 && nameInput.value === typed) nameInput.value = savedName;
 }
 
-stopAll.addEventListener('click', (event) => void press(event, { kind: 'homeStopAll' }));
+stopAll.addEventListener('click', (event) => void press(event, { kind: 'homeStopAll', of: stopsOf }));
+hubOn.addEventListener('click', (event) => {
+  const on = hubOn.checked; // as the click left it: it goes back until the background says so
+  event.preventDefault();
+  void press(event, { kind: 'homeHub', hub: hubShown, on });
+});
+hubAdd.addEventListener('click', (event) => dialog.open(event, 'add'));
 check.addEventListener('click', (event) => {
   const on = check.checked; // as the click left it: it goes back until the relay says so
   event.preventDefault();
@@ -370,6 +514,8 @@ nameInput.addEventListener('change', (event) => void rename(event));
 chrome.storage.session.onChanged.addListener((changes) => {
   if (logic.HOME_AT in changes) void read();
 });
+// the person chose a tab, or the background sent this page to a hub's
+addEventListener('hashchange', draw);
 // a tab that could not ask (a developer tool was on it) asks again when the person comes back to it
 addEventListener('focus', () => void read());
 

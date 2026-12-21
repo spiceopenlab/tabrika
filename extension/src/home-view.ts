@@ -1,7 +1,7 @@
 // What the home page (page/home.html, 0.19.0) says and draws, from the state the background gives it (home.ts): its
 // words, its buttons and what became of each click. No browser call here, so the tests run it in Node, and the page
 // loads the built file as it is (page/home-page.ts).
-import type { AskStanding, HomeAction, HomeAgent, HomeAsk, HomeKnown, HomeState } from './home.ts';
+import type { AskStanding, HomeAction, HomeAgent, HomeAsk, HomeHub, HomeKnown, HomePlace, HomeState } from './home.ts';
 import type { OsCheck, Site } from './protocol.ts';
 
 // ---- names ---------------------------------------------------------------------------------------------------------
@@ -24,11 +24,47 @@ export function plain(text: string, max: number): string {
 export const cleanName = (typed: string): string =>
   [...typed.replace(/\s+/g, ' ').replace(UNSEEN, '').trim()].slice(0, BROWSER_NAME_MAX).join('').trim();
 
+/** The longest name of a hub the page shows, as the relay keeps it. */
+const HUB_NAME_MAX = 40;
+
+/** How the page names a saved hub: by its name, with its host beside it where another hub has the same name. */
+export function hubLabel(hubs: readonly HomeHub[], id: string): string {
+  const named = ({ name, host }: HomeHub): string => plain(name, HUB_NAME_MAX) || plain(host, HOST_MAX);
+  const hub = hubs.find((each) => each.id === id);
+  if (hub === undefined) return 'a hub';
+  const twice = hubs.filter((each) => named(each) === named(hub)).length > 1;
+  return twice && named(hub) !== hub.host ? `${named(hub)} (${plain(hub.host, HOST_MAX)})` : named(hub);
+}
+
 /** The longest name an agent may have (pairing.ts), the longest host there is, and the longest name of this browser the
  * page shows: the browser's, with the account it is signed in to. */
 const AGENT_MAX = 64;
 const HOST_MAX = 253;
 const OWN_MAX = 120;
+
+// ---- the page's tabs (0.20.0) --------------------------------------------------------------------------------------
+
+/** The part of the page that shows: a hub's, this computer's own agents, the settings, or all in one with no hub. */
+export type HomeTab = HomePlace | 'settings';
+
+const HERE = '#here';
+const SETTINGS = '#settings';
+/** The address of a hub's tab, after the page's own. */
+export const hubAddress = (id: string): string => `#hub=${encodeURIComponent(id)}`;
+
+/** The tab an address names: the first hub's when it names none, or one that is not saved. */
+export function tabAt({ hubs }: HomeState, address: string): HomeTab {
+  const [first] = hubs;
+  if (first === undefined) return 'all';
+  if (address === HERE) return 'here';
+  if (address === SETTINGS) return 'settings';
+  return { hub: (hubs.find(({ id }) => hubAddress(id) === address) ?? first).id };
+}
+
+/** Whether something of a hub's (none: of this computer) is in a part of the page. */
+const isIn = (hub: string | undefined, tab: HomeTab): boolean =>
+  tab === 'all' || (tab === 'here' ? hub === undefined : tab !== 'settings' && tab.hub === hub);
+const hubOf = (each: HomeAgent | HomeKnown): string | undefined => (each.kind === 'local' ? undefined : each.hub);
 
 // ---- the page's state ----------------------------------------------------------------------------------------------
 
@@ -54,8 +90,8 @@ export interface HomeModel {
 export const HOME_START: HomeModel = { state: 'loading', busy: {}, since: {}, said: '' };
 
 /** The pairings at work, which Stop and Stop all end. */
-const pairingsOf = (state: HomeState): string[] =>
-  state.working.flatMap((each) => (each.kind === 'paired' ? [each.pairing] : []));
+const pairingsOf = (state: HomeState, of: HomePlace = 'all'): string[] =>
+  state.working.flatMap((each) => (each.kind === 'paired' && isIn(each.hub, of) ? [each.pairing] : []));
 
 /** An ask is one of its agent, site and end: a later ask of the same two is another, whose own pause starts over. */
 const askKey = ({ pairing, site, until }: { pairing: string; site: string; until: string }): string =>
@@ -63,6 +99,7 @@ const askKey = ({ pairing, site, until }: { pairing: string; site: string; until
 const stopKey = (pairing: string): string => `stop ${pairing}`;
 const forgetKeyOf = (each: HomeKnown): string =>
   `forget ${each.kind} ${each.kind === 'key' ? each.fingerprint : each.name}`;
+export const hubKey = (id: string): string => `hub ${id}`;
 
 /** The buttons an action uses. */
 function keysOf(action: HomeAction, state: HomeState): string[] {
@@ -72,7 +109,9 @@ function keysOf(action: HomeAction, state: HomeState): string[] {
     case 'homeStop':
       return [stopKey(action.pairing)];
     case 'homeStopAll':
-      return pairingsOf(state).map(stopKey);
+      return pairingsOf(state, action.of).map(stopKey);
+    case 'homeHub':
+      return [hubKey(action.hub)];
     case 'homeForget':
       return [`forget ${action.what} ${action.which}`];
     case 'homeCheck':
@@ -91,6 +130,7 @@ export function homeRead(model: HomeModel, given: HomeState | null | undefined, 
     ...given.asks.filter(({ standing }) => standing === 'open').map(askKey),
     ...pairingsOf(given).map(stopKey),
     ...given.known.map(forgetKeyOf),
+    ...given.hubs.map(({ id }) => hubKey(id)),
     'check',
     'name',
   ]);
@@ -123,7 +163,8 @@ export function homePress(model: HomeModel, action: HomeAction, now: number): { 
 export function homePressed(model: HomeModel, action: HomeAction, result: unknown): HomeModel {
   const { state } = model;
   if (typeof state === 'string') return model;
-  if (result === 'done' && action.kind !== 'homeName' && action.kind !== 'homeCheck') return model;
+  const atOnce: HomeAction['kind'][] = ['homeName', 'homeCheck', 'homeHub'];
+  if (result === 'done' && !atOnce.includes(action.kind)) return model;
   const free = new Set(keysOf(action, state));
   const busy = Object.fromEntries(Object.entries(model.busy).filter(([key]) => !free.has(key)));
   if (result === 'done') {
@@ -140,14 +181,15 @@ export function homePressed(model: HomeModel, action: HomeAction, result: unknow
   return { ...model, busy, said };
 }
 
-const waiting = (model: HomeModel, key: string, now: number): boolean => {
+/** Whether a button was used and waits for its change. */
+export const waiting = (model: HomeModel, key: string, now: number): boolean => {
   const at = Object.hasOwn(model.busy, key) ? model.busy[key] : undefined;
   return at !== undefined && now < at + HOME_BUSY_MS;
 };
 const armed = (model: HomeModel, key: string, now: number): boolean => now >= (model.since[key] ?? now) + HOME_ARM_MS;
 
 /** What changed between two states, in a line for the person: how an ask ended, an agent that stopped or started, one
- * forgotten, the check switched. An ask that opened is said by its own words on the page. Empty when nothing did, or
+ * forgotten, the check switched, a hub added, renamed, removed or switched. An ask that opened is said by its own words on the page. Empty when nothing did, or
  * when the relay came or went, which the page says itself. */
 function changeText(before: HomeState, after: HomeState): string {
   const said: string[] = [];
@@ -174,10 +216,29 @@ function changeText(before: HomeState, after: HomeState): string {
       else if (before.check.asking && !after.check.asking) said.push(`Not confirmed: the check stays ${how}.`);
     }
   }
+  said.push(...hubsChanged(before, after));
   const kept = new Set(after.known.map(forgetKeyOf));
   for (const each of before.known)
     if (!kept.has(forgetKeyOf(each))) said.push(`${plain(each.name, AGENT_MAX)} is forgotten.`);
   return said.join(' ');
+}
+
+/** What changed of the hubs, a sentence each. A list that came or went with the relay is no change. */
+function hubsChanged(before: HomeState, after: HomeState): string[] {
+  if (before.link !== 'up' || after.link !== 'up') return [];
+  if (before.older !== after.older || before.unread !== after.unread) return [];
+  const said: string[] = [];
+  for (const hub of after.hubs) {
+    const was = before.hubs.find(({ id }) => id === hub.id);
+    const name = hubLabel(after.hubs, hub.id);
+    const how = `${hub.on ? 'on' : 'off'} in this browser`;
+    if (was === undefined) said.push(`${name} is added, and ${how}.`);
+    else if (was.name !== hub.name) said.push(`${hubLabel(before.hubs, hub.id)} is now called ${name}.`);
+    if (was !== undefined && was.on !== hub.on) said.push(`${name} is ${how}.`);
+  }
+  for (const { id } of before.hubs)
+    if (!after.hubs.some((hub) => hub.id === id)) said.push(`${hubLabel(before.hubs, id)} is removed.`);
+  return said;
 }
 
 /** A button of the page: `off` for an Allow that showed a moment ago, `busy` once it was used. */
@@ -219,16 +280,35 @@ export interface KnownView {
   forget: HomeButton;
 }
 
+/** A tab: where it leads, its name, how many agents work there or that its hub is off here (`note`, and `about` in whole
+ * words), and whether it is the one shown. */
+export interface TabView {
+  key: string;
+  href: string;
+  name: string;
+  note?: string;
+  about?: string;
+  current: boolean;
+}
+
 /** What the page draws. A part that is not there is not drawn; `wakeAt`: when a time it shows passes (ms since the
  * epoch), and it draws again. */
 export interface HomeView {
   lead: string;
   said: string;
   notice?: { title: string; text: string };
+  /** None while no hub is saved: the page is then one. */
+  tabs: TabView[];
   asks?: { title?: string; rows: AskView[] };
-  working?: { rows: AgentView[]; none?: { title: string; text?: string }; stopAll?: HomeButton };
+  /** `stopAll`: its words, and whose agents it stops. */
+  working?: {
+    rows: AgentView[];
+    none?: { title: string; text?: string };
+    stopAll?: HomeButton & { text: string; of: HomePlace };
+  };
   known: KnownView[];
   settings?: {
+    title: string;
     typed: string;
     hint: string;
     check?: { on: boolean; busy: boolean; text: string };
@@ -242,11 +322,16 @@ const LEAD = 'Agents you let use your browser';
 const LOOKING: NonNullable<HomeView['working']> = { rows: [], none: { title: 'Looking for agents at work…' } };
 const CONFIRM = 'Confirm on your computer with Touch ID, your password or Windows Hello.';
 
-/** What the page draws for its state at `now`; `when` says a time in the computer's own words (pairing.ts,
- * `whenText`). */
-export function homeView(model: HomeModel, now: number, when: (iso: string, now: Date) => string): HomeView {
+/** What the page draws for its state at `now`; `when` says a time in the computer's own words (pairing.ts, `whenText`);
+ * `address`, the page's own after its `#`, names the tab. What waits for the person shows on every tab. */
+export function homeView(
+  model: HomeModel,
+  now: number,
+  when: (iso: string, now: Date) => string,
+  address = '',
+): HomeView {
   const { state, said } = model;
-  const page = { lead: `${LEAD}.`, said, known: [] };
+  const page = { lead: `${LEAD}.`, said, tabs: [], known: [] };
   if (state === 'loading') return { ...page, working: LOOKING };
   if (state === 'dropped') {
     return {
@@ -261,16 +346,20 @@ export function homeView(model: HomeModel, now: number, when: (iso: string, now:
   const at = (iso: string): string => when(iso, new Date(now));
   const button = (key: string): HomeButton => ({ off: false, busy: waiting(model, key, now) });
   const asks = state.asks.filter(({ until }) => Date.parse(until) > now);
-  const working = state.working.filter((each) => each.kind === 'local' || !(Date.parse(each.until) <= now));
+  const tab = tabAt(state, address);
+  const live = state.working.filter((each) => each.kind === 'local' || !(Date.parse(each.until) <= now));
+  const working = live.filter((each) => isIn(hubOf(each), tab));
   const stops = working.flatMap((each) => (each.kind === 'paired' ? [button(stopKey(each.pairing))] : []));
+  const settled = tab === 'settings' || tab === 'all';
   const wakeAt = nextTime(model, state, now);
   return {
     lead: `${LEAD}, ${plain(state.browser.typed ?? state.browser.own, OWN_MAX)}.`,
     said,
     ...(state.link === 'down' ? { notice: DOWN } : {}),
-    ...(asks.length === 0 ? {} : { asks: asksView(asks, model, now, at, button) }),
-    ...(state.link === 'starting' ? { working: LOOKING } : {}),
-    ...(state.link !== 'up'
+    tabs: tabsView(state, live, tab),
+    ...(asks.length === 0 ? {} : { asks: asksView(asks, state.hubs, model, now, at, button) }),
+    ...(state.link === 'starting' && tab !== 'settings' ? { working: LOOKING } : {}),
+    ...(state.link !== 'up' || tab === 'settings'
       ? {}
       : {
           working: {
@@ -278,28 +367,29 @@ export function homeView(model: HomeModel, now: number, when: (iso: string, now:
             ...(working.length > 0
               ? {}
               : {
-                  none: {
-                    title: 'No agent is using your browser',
-                    text: 'When an agent sends you a link, open it here to choose what it may do.',
+                  none: noneText(state.hubs, tab),
+                }),
+            ...(stops.length < 2
+              ? {}
+              : {
+                  stopAll: {
+                    off: false,
+                    busy: stops.every(({ busy }) => busy),
+                    text: `Stop all ${stops.length}${ofText(state.hubs, tab)}`,
+                    of: tab,
                   },
                 }),
-            ...(stops.length < 2 ? {} : { stopAll: { off: false, busy: stops.every(({ busy }) => busy) } }),
           },
         }),
-    known: state.known.map((each): KnownView => {
-      const key = forgetKeyOf(each);
-      const which = each.kind === 'key' ? each.fingerprint : each.name;
-      const text = each.kind === 'key' ? `First allowed ${dayText(each.since, now)}` : localText(each.all);
-      return { key, name: plain(each.name, AGENT_MAX), text, what: each.kind, which, forget: button(key) };
-    }),
-    settings: {
-      typed: state.browser.typed ?? '',
-      hint: `Only this page shows it, and it stays on this computer. With no name: ${plain(state.browser.own, OWN_MAX)}.`,
-      ...(state.check === undefined
-        ? {}
-        : { check: checkView(state.check, waiting(model, 'check', now) || state.check.asking) }),
-      version: `Tabrika ${state.version}. It updates by itself; to update now, run: tabrika update`,
-    },
+    known: state.known
+      .filter((each) => isIn(hubOf(each), tab))
+      .map((each): KnownView => {
+        const key = forgetKeyOf(each);
+        const which = each.kind === 'key' ? each.fingerprint : each.name;
+        const text = each.kind === 'key' ? firstText(each.since, state.hubs.length, now) : localText(each.all);
+        return { key, name: plain(each.name, AGENT_MAX), text, what: each.kind, which, forget: button(key) };
+      }),
+    ...(settled ? { settings: settingsView(state, tab, waiting(model, 'check', now)) } : {}),
     ...(wakeAt === undefined ? {} : { wakeAt }),
   };
 }
@@ -311,8 +401,72 @@ const DOWN = {
     'run in a terminal: tabrika status',
 };
 
+/** A tab for each hub, in the order they were saved, then this computer's and the settings: none while no hub is saved.
+ * Each says how many agents work there, so that a tab hides none of them. */
+function tabsView(state: HomeState, live: readonly HomeAgent[], tab: HomeTab): TabView[] {
+  if (state.hubs.length === 0) return [];
+  const count = (there: HomePlace, off = false): Pick<TabView, 'note' | 'about'> => {
+    const at = live.filter((each) => isIn(hubOf(each), there)).length;
+    if (state.link !== 'up') return off ? { note: 'Off', about: 'off in this browser' } : {};
+    const about = `${at === 0 ? 'no agent' : at === 1 ? '1 agent' : `${at} agents`} at work`;
+    if (!off) return { note: String(at), about };
+    return { note: at === 0 ? 'Off' : `${at}, off`, about: `off in this browser, ${about}` };
+  };
+  return [
+    ...state.hubs.map(
+      ({ id, on }): TabView => ({
+        key: hubKey(id),
+        href: hubAddress(id),
+        name: hubLabel(state.hubs, id),
+        ...count({ hub: id }, !on),
+        current: typeof tab === 'object' && tab.hub === id,
+      }),
+    ),
+    { key: 'here', href: HERE, name: 'This computer', ...count('here'), current: tab === 'here' },
+    { key: 'settings', href: SETTINGS, name: 'Settings', current: tab === 'settings' },
+  ];
+}
+
+/** Whose agents a Stop all stops, after its count: nothing more while the page shows them all. */
+function ofText(hubs: readonly HomeHub[], place: HomePlace): string {
+  if (place === 'all') return '';
+  return place === 'here' ? ' on this computer' : ` of ${hubLabel(hubs, place.hub)}`;
+}
+
+/** What a part of the page says while no agent works there. */
+function noneText(hubs: readonly HomeHub[], place: HomePlace): { title: string; text: string } {
+  if (place === 'all')
+    return {
+      title: 'No agent is using your browser',
+      text: 'When an agent sends you a link, open it here to choose what it may do.',
+    };
+  if (place === 'here')
+    return {
+      title: 'No agent on this computer is using your browser',
+      text: 'One that asks to use it shows its question in a tab.',
+    };
+  const on = hubs.find(({ id }) => id === place.hub)?.on === true;
+  return {
+    title: `No agent of ${hubLabel(hubs, place.hub)} is using your browser`,
+    text: on
+      ? 'When one sends you a link, open it here to choose what it may do.'
+      : 'This hub is off in this browser, so its links are refused here.',
+  };
+}
+
+function settingsView(state: HomeState, tab: HomeTab, asking: boolean): NonNullable<HomeView['settings']> {
+  return {
+    title: tab === 'all' ? 'Settings' : 'This browser',
+    typed: state.browser.typed ?? '',
+    hint: `Only this page shows it, and it stays on this computer. With no name: ${plain(state.browser.own, OWN_MAX)}.`,
+    ...(state.check === undefined ? {} : { check: checkView(state.check, asking || state.check.asking) }),
+    version: `Tabrika ${state.version}. It updates by itself; to update now, run: tabrika update`,
+  };
+}
+
 function asksView(
   asks: readonly HomeAsk[],
+  hubs: readonly HomeHub[],
   model: HomeModel,
   now: number,
   at: (iso: string) => string,
@@ -324,16 +478,21 @@ function asksView(
     const key = askKey(ask);
     const agent = plain(ask.agent, AGENT_MAX);
     const site = plain(ask.site, HOST_MAX);
+    // where it comes from, while the page has tabs: an ask shows on every one of them
+    const from =
+      hubs.length === 0 ? '' : ask.hub === undefined ? 'on this computer' : `through ${hubLabel(hubs, ask.hub)}`;
+    const [first, last] = from === '' ? ['', ''] : [`${from.charAt(0).toUpperCase()}${from.slice(1)}. `, `, ${from}`];
     const open = alone
-      ? `Until now it could only look. Without an answer by ${at(ask.until)}, it stays at Read.`
-      : `Wants to change ${site}, waits until ${at(ask.until)}`;
-    const how = ask.standing === 'open' ? open : alone ? STANDS[ask.standing] : `${site}: ${STANDS[ask.standing]}`;
+      ? `${first}Until now it could only look. Without an answer by ${at(ask.until)}, it stays at Read.`
+      : `Wants to change ${site}${last}, waits until ${at(ask.until)}`;
+    const stands = ask.standing === 'open' ? '' : STANDS[ask.standing];
+    const how = ask.standing === 'open' ? open : alone ? `${first}${stands}` : `${site}${last}: ${stands}`;
     return {
       key,
       pairing: ask.pairing,
       site: ask.site,
       until: ask.until,
-      about: `${agent} on ${site}`,
+      about: `${agent} on ${site}${last}`,
       title: alone ? `${agent} wants to change ${site}` : agent,
       text: how,
       ...(ask.standing === 'open'
@@ -350,7 +509,7 @@ function asksView(
 const STANDS: Record<Exclude<AskStanding, 'open'>, string> = {
   confirming: CONFIRM,
   holding: 'Waiting for Tabrika to answer. Nothing changes until it does.',
-  unavailable: "Your computer can't confirm it now. To allow it without that, switch the check off in Settings, below.",
+  unavailable: "Your computer can't confirm it now. To allow it without that, switch the check off in Settings.",
   failed: 'Not confirmed, so it stays at Read. It can ask again the next time it tries.',
 };
 
@@ -386,6 +545,11 @@ function checkView(check: OsCheck, busy: boolean): NonNullable<NonNullable<HomeV
       : 'Switching it on or off asks your computer once.';
   return { on: check.on, busy, text };
 }
+
+/** Since when an agent is known. With several hubs, that its Forget is not of the shown one alone: it is known by its key,
+ * and works through any. */
+const firstText = (since: string, hubs: number, now: number): string =>
+  `First allowed ${dayText(since, now)}${hubs > 1 ? '. Forget stops it through every hub' : ''}`;
 
 /** A day in the computer's own words: "12 Dec", with its year when it is another one. */
 function dayText(iso: string, now: number): string {

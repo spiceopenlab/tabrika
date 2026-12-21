@@ -53,9 +53,28 @@ export interface Operations {
    * as no. */
   localAsk: { request: { agent: string; all: boolean; ask?: boolean }; result: boolean };
   /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items;
-   * and the meeting point the person saved (0.9.0), the one host whose remote links the extension takes; and the
-   * check at Allow (`osCheck`, 0.13.1), for the menu's switch, sent again once the relay took the person's `osCheck`. */
-  pairings: { request: { port: number; list: PairingItem[]; meetingPoint?: string; osCheck?: OsCheck }; result: null };
+   * and the hubs the person saved (`hubs`, 0.20.0), oldest first and empty with none, the only hosts whose remote links
+   * the extension takes, sent to an extension whose hello says 0.20.0 or later in place of `meetingPoint` (0.9.0), the
+   * first hub's host alone, which an older one still gets; and the check at Allow (`osCheck`, 0.13.1), for the menu's
+   * switch, sent again once the relay took the person's `osCheck`. An extension of 0.20.0 that hears `meetingPoint` and
+   * no `hubs` (an older relay) takes it as one hub, on unless the person switched it off there, and offers no add,
+   * rename or remove; one that hears neither, from an older relay with none saved, or `hubsUnread`, from one that cannot
+   * read its list now, knows nothing of them and forgets nothing. */
+  pairings: {
+    request: {
+      port: number;
+      list: PairingItem[];
+      hubs?: Hub[];
+      hubsUnread?: true;
+      meetingPoint?: string;
+      osCheck?: OsCheck;
+    };
+    result: null;
+  };
+  /** Answers a `hubChange` (0.20.0) by its `ask`: `hub`, the id of the hub added (never named `id`, which is the
+   * request's own, as in `closeTabs`); `why`, one plain sentence, when nothing was changed. The new list came just
+   * before, with `pairings`. Only the extension that sent the ask gets it. */
+  hubChanged: { request: { ask: string; hub?: string; why?: string }; result: null };
   /** A pairing ended (0.11.0): the extension closes every tab of pairing `pairing` and answers once they are closed,
    * and the relay sends the pairings without it only after that answer, or after 5 seconds; the extension drops the
    * pairing's rules once its tabs are closed. The pairing's id is `pairing`, never `id`, which is the request's own.
@@ -151,6 +170,20 @@ export interface PairCard {
   matched?: boolean;
 }
 
+/** A hub the person saved (0.20.0). `everyProfile`: saved while there was none, so it is on in each browser profile
+ * until the person switches it off there; a later one is off until they switch it on, or add it on a page there. */
+export interface Hub {
+  id: string;
+  name: string;
+  host: string;
+  everyProfile: boolean;
+}
+
+/** A change of the hubs the person saved, as a page of the extension asks it (0.20.0): the relay makes the same check
+ * of an added host as `tabrika meeting-point <host>`, and names a hub by its id, never by its place in a list. */
+export type HubChange =
+  { add: { name: string; host: string } } | { rename: { id: string; name: string } } | { remove: { id: string } };
+
 /** The check at Allow (0.13.1): whether the person turned it on, and whether this computer can ask Touch ID or Windows
  * Hello now. */
 export interface OsCheck {
@@ -236,13 +269,15 @@ export interface PairPrompt {
 }
 
 /** A live pairing of this browser profile, for its End item; `sites` (0.11.0): the sites it holds, none for a pairing
- * that names no sites; `fingerprint` (0.12.0): the fingerprint of the key its agent proved, which Forget ends it by. */
+ * that names no sites; `fingerprint` (0.12.0): the fingerprint of the key its agent proved, which Forget ends it by;
+ * `hub` (0.20.0): the id of the hub it was made through, absent from a pairing on this computer. */
 export interface PairingItem {
   id: string;
   agent: string;
   until: string;
   sites?: Site[];
   fingerprint?: string;
+  hub?: string;
 }
 
 /** Why the extension ended a pairing itself (0.11.0): a tab its page opened went outside its sites first, or its time
@@ -358,6 +393,9 @@ export type Event =
   /** The person clicked Allow on the first-write card of `site` in pairing `pairing` (0.13.1, sent at every such Allow,
    * whether or not the extension thinks the check at Allow is on): the extension lifts nothing until the relay, having
    * asked the computer while the check is on, answers `firstWriteConfirmed`. */
-  | { event: 'firstWriteConfirm'; pairing: string; site: string };
+  | { event: 'firstWriteConfirm'; pairing: string; site: string }
+  /** The person added, renamed or removed a hub on a page of the extension (0.20.0): the relay answers `hubChanged`
+   * with the same `ask`, a value of the extension's own, and takes one change at a time. */
+  | { event: 'hubChange'; ask: string; change: HubChange };
 
 export type ExtensionMessage = Reply | Event;

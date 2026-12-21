@@ -48,7 +48,8 @@ import {
 } from './grant-rules.js';
 import type { HomeParts, HomeState, HomeStep } from './home.js';
 import { HOME_PAGE, Home, notOpened } from './home-door.js';
-import { AGENTS_KEY, indexedDbKeys, storedAgents } from './key-store.js';
+import { Hubs, hubWords, keptFailed } from './hub-door.js';
+import { AGENTS_KEY, followKeys, hubKeys, storedAgents } from './key-store.js';
 import {
   type ForgetStep,
   forgetPlan,
@@ -100,7 +101,9 @@ import { leavesAgentsGroup, marksOpened, mayShowConsent, NO_GROUP } from './pers
 import type {
   Command,
   ExtensionMessage,
+  Hub,
   KeyVerdict,
+  Operations,
   OsCheck,
   PairingItem,
   PairPrompt,
@@ -165,7 +168,7 @@ function connect(): void {
     osAsking = false;
     said = {};
     relayPort = undefined;
-    meetingPoint = undefined;
+    hubs.lost();
     linkKeys.clear();
     lostPairPages();
     // a first-write Allow the relay was asked about and has not answered waits for the next connection (0.13.1)
@@ -263,7 +266,7 @@ async function perform(request: Request): Promise<unknown> {
       return null;
     case 'pairings':
       relayPort = request.port;
-      meetingPoint = request.meetingPoint;
+      hubsHeard(request);
       await checkHeard(request.osCheck);
       osAsking = false; // the list comes once the relay took a change of the check, or refused it
       // the Forgets the relay may not have heard go again with this connection's first list, until it lists them no more
@@ -292,6 +295,9 @@ async function perform(request: Request): Promise<unknown> {
         const left = await pairingTabs(request.pairing);
         if (left.length > 0) throw new Error(`tabrika: tabs ${left.join(', ')} of the pairing did not close`);
       });
+      return null;
+    case 'hubChanged':
+      await hubs.answered(request);
       return null;
     case 'signExporter':
       return signFor(request);
@@ -970,10 +976,14 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
 
 /** The relay's port, which its pairing links name; undefined until the relay says it. */
 let relayPort: number | undefined;
-/** The meeting point the person saved, whose remote links the extension takes; none until the relay names one. */
-let meetingPoint: string | undefined;
+/** The hubs the person saved, whose remote links the extension takes while they are on in this profile (hub-door.ts). */
+const hubs = new Hubs({ connected: () => port !== undefined && listedOnce, send, moved: () => home.moved() });
 
-watchCardTabs({ relay: () => ({ port: relayPort, meetingPoint }), mayAnswerIn, linkOpened: pairLinkOpened });
+watchCardTabs({
+  relay: () => ({ port: relayPort, hubs: hubs.hosts() }),
+  mayAnswerIn,
+  linkOpened: pairLinkOpened,
+});
 
 // ---- tabs an agent had ---------------------------------------------------------------------------------------------
 // Every tab an agent owned, attached to or opened (a popup included) is kept for the browser's session, so that no
@@ -1022,14 +1032,15 @@ async function consentAllowedIn(tabId: number): Promise<boolean> {
 
 /** A tab went to an address: if it is a pairing link of the relay, in the person's own tab, the consent page takes it.
  * `onConsentPage`: the swap sent the tab to the consent page already, and `url` is the link it carried (0.13.0): a link
- * opened in that tab already is not opened again, and one that is not a link of this relay or meeting point says so
- * there, with nothing to answer. */
+ * opened in that tab already is not opened again, and one that is not a link of this relay or of a saved hub says so
+ * there, with nothing to answer. A link of a hub that is off in this profile (0.20.0) says that on the page, and the
+ * relay never hears of it, so nothing reaches the hub. */
 async function pairLinkOpened(tabId: number, url: string, onConsentPage = false): Promise<void> {
   if (relayPort === undefined || !/\/pair\//.test(url)) return;
   const link = pairingLinkIn({
     url,
     port: relayPort,
-    meetingPoint,
+    hubs: hubs.hosts(),
     agentTab: (await isAgentsOwn(tabId)) || !(await consentAllowedIn(tabId)),
     attached: await isDebugged(tabId),
   });
@@ -1041,9 +1052,59 @@ async function pairLinkOpened(tabId: number, url: string, onConsentPage = false)
     return;
   }
   if (onConsentPage && pairTabs.get(tabId)?.id === link.id) return;
+  const hub = link.remote === undefined ? undefined : hubs.at(link.remote.host);
+  if (hub !== undefined && !(await hubs.takes(hub))) {
+    const page = offPage(tabId, hub);
+    pairTabs.set(tabId, page);
+    if (!onConsentPage) await chrome.tabs.update(tabId, { url: PAIR_PAGE });
+    await tellPage(page.prompt);
+    return;
+  }
   pairTabs.set(tabId, link);
   if (!onConsentPage) await chrome.tabs.update(tabId, { url: PAIR_PAGE });
+  if (pairTabs.get(tabId) !== link) return; // its hub was switched off meanwhile, or the tab closed
   send({ event: 'pairOpened', tabId, ...link });
+}
+
+/** The page of a link whose hub is off here: it holds no link and no code, so nothing on it can answer one. */
+function offPage(tabId: number, hub: Hub): PairTab & { prompt: PagePrompt } {
+  return { id: '', code: '', hub: hub.id, prompt: { tabId, link: '', state: 'unknown', hubOff: hubWords(hub) } };
+}
+
+/** Whether a link's card may be answered: its hub, when it has one, is still saved, and on in this profile. */
+function hubStands(tab: PairTab): boolean {
+  if (tab.remote === undefined) return true;
+  const hub = hubs.at(tab.remote.host);
+  return hub !== undefined && hubs.isOn(hub);
+}
+
+/** The person switched a hub off here: a card still open for a link of it is refused to the relay, which ends the link
+ * and its room, and says instead that the hub is off. */
+async function closeHubCards(id: string): Promise<void> {
+  for (const [tabId, tab] of pairTabs) {
+    const hub = tab.remote === undefined ? undefined : hubs.at(tab.remote.host);
+    if (hub?.id !== id || (tab.prompt !== undefined && ENDED_STATES.includes(tab.prompt.state))) continue;
+    linkKeys.delete(tab.id);
+    firstTicks.answered(tab.id, []);
+    send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow: false });
+    const page = offPage(tabId, hub);
+    pairTabs.set(tabId, page);
+    await tellPage(page.prompt);
+  }
+}
+
+/** The relay listed the hubs, with the pairings of this profile: its links are taken from this list on, the keys of the
+ * hubs that are gone go, and a pairing through a hub that is off here ends (one allowed as it was switched off, or
+ * switched off while the relay was away). An older relay's list drops no key, nor does one that could not be read. */
+function hubsHeard(request: Operations['pairings']['request']): void {
+  hubs
+    .heard(request)
+    .then((list) => (list === undefined ? undefined : followKeys(list)))
+    .catch(keptFailed)
+    .then(async () => {
+      for (const id of await hubs.offHere(request.list)) send({ event: 'pairEnd', id });
+    })
+    .catch(keptFailed);
 }
 
 /** The tab is an agent's, or an agent's page opened it (its adoption may still be on its way). */
@@ -1157,6 +1218,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
     void pairCancel(tabId).then(reply, () => reply(false));
     return true;
   }
+  if (kind === 'pairHub') {
+    void showHubOf(tabId).then(reply, () => reply(false));
+    return true;
+  }
   return false;
 });
 
@@ -1186,6 +1251,7 @@ async function pairAnswer(tabId: number, allow: boolean, sent: SentAnswer): Prom
     send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
     return true;
   }
+  if (!hubStands(tab)) return false;
   if (prompt.state !== 'ask') return cardAnswer(tab, prompt, sent);
   if (!namesSites(prompt)) {
     send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
@@ -1207,7 +1273,8 @@ async function cardAnswer(tab: PairTab, prompt: PagePrompt, sent: SentAnswer): P
   let name: string | undefined;
   if (answer.named) {
     const check = nameFree(typeof sent.name === 'string' ? sent.name : '', await listAgents(agentStore));
-    if (!check.ok) return false;
+    // its hub may have been switched off while the saved agents were read
+    if (!check.ok || !hubStands(tab)) return false;
     name = check.name;
     const entry = linkKeys.get(tab.id);
     if (entry !== undefined) entry.name = name;
@@ -1232,7 +1299,7 @@ async function pairCode(tabId: number, typed: string): Promise<boolean> {
   const prompt = tab?.prompt;
   const digits = typedCode(typed);
   if (tab === undefined || prompt === undefined || port === undefined || digits === undefined) return false;
-  if (!takesCode(prompt) || !(await mayAnswerIn(tabId))) return false;
+  if (!takesCode(prompt) || !(await mayAnswerIn(tabId)) || !hubStands(tab)) return false;
   send({ event: 'pairCode', id: tab.id, code: tab.code, typed: digits });
   return true;
 }
@@ -1243,14 +1310,23 @@ async function pairDifferent(tabId: number): Promise<boolean> {
   const tab = pairTabs.get(tabId);
   const prompt = tab?.prompt;
   if (tab === undefined || prompt === undefined || port === undefined || !offersDifferent(prompt)) return false;
-  if (!(await mayAnswerIn(tabId))) return false;
+  if (!(await mayAnswerIn(tabId)) || !hubStands(tab)) return false;
   const entry = linkKeys.get(tab.id);
   if (entry !== undefined) entry.vouched = { ...entry.vouched, different: true };
   send({ event: 'pairDifferent', id: tab.id, code: tab.code });
   return true;
 }
 
-/** The person clicked Cancel on a remote link's page while it waits for its meeting point: the relay ends the pairing
+/** The person clicked the button of a page that says its link's hub is off here: the home page opens on that hub, where
+ * the switch is. The hub is the one kept with the tab, never one the page names. */
+async function showHubOf(tabId: number): Promise<boolean> {
+  const hub = pairTabs.get(tabId)?.hub;
+  if (hub === undefined || !(await mayAnswerIn(tabId))) return false;
+  await home.openInTab(hub);
+  return true;
+}
+
+/** The person clicked Cancel on a remote link's page while it waits for its hub: the relay ends the pairing
  * and its room (a no, sent with the link's code). */
 async function pairCancel(tabId: number): Promise<boolean> {
   const tab = pairTabs.get(tabId);
@@ -1268,10 +1344,10 @@ async function mayAnswerIn(tabId: number): Promise<boolean> {
 // ---- known keys (0.12.0) -------------------------------------------------------------------------------------------
 // The relay asks, for a remote link's first connection, this profile's signature over the value that connection exports
 // (`signExporter`), with the agent's key and its own signature, or, when the agent showed no key, whether its name looks
-// like a saved agent's (`nameCheck`); and asks again as it records an Allow (`lookupAgain`). This profile's key lives in
-// IndexedDB and is never exported; the agents the person allowed live in chrome.storage.local (key-store.ts).
+// like a saved agent's (`nameCheck`); and asks again as it records an Allow (`lookupAgain`). This profile's keys, one for
+// each hub (0.20.0), live in IndexedDB and are never exported; the agents the person allowed live in
+// chrome.storage.local (key-store.ts).
 
-const keyStore = indexedDbKeys();
 const agentStore = storedAgents();
 
 /** What this extension vouched for a remote link (by link id): the key its agent proved, with its fingerprint, and the
@@ -1281,6 +1357,8 @@ interface LinkKey {
   fingerprint?: string;
   vouched: Vouched;
   name?: string;
+  /** The id of the hub the link came through (0.20.0). */
+  hub?: string;
 }
 
 const linkKeys = new Map<string, LinkKey>();
@@ -1308,7 +1386,8 @@ type Asked<O extends Request['op']> = Extract<Request, { op: O }>;
 
 /** Signs the value a remote link's first connection exports, only for a link whose card this profile shows under the
  * name its link gives, only 32 bytes, and only once the agent's own signature over it verifies; and says what this
- * profile holds of the agent's key. */
+ * profile holds of the agent's key. The key it signs with is that of the hub at the host the person's link named
+ * (0.20.0), whatever the relay says of it: none for a hub that is off here, or not saved. */
 async function signFor({
   link,
   value,
@@ -1325,8 +1404,11 @@ async function signFor({
     throw new Error("tabrika: the agent's signature does not verify");
   }
   const { fingerprint, verdict } = await lookup(agentStore, key, calls);
-  const signed = await signExporter(keyStore, bytes);
-  rememberLink(link, { key, fingerprint, vouched: { verdict } });
+  const hub = hubs.at(tab.remote.host);
+  if (hub === undefined || !(await hubs.takes(hub))) throw new Error('tabrika: the hub of that link is off here');
+  const signed = await signExporter(hubKeys(hub), bytes);
+  const through = hub.id === '' ? {} : { hub: hub.id };
+  rememberLink(link, { key, fingerprint, vouched: { verdict }, ...through });
   return { ...signed, verdict };
 }
 
@@ -1335,6 +1417,7 @@ async function nameCheckFor({ link, calls }: Asked<'nameCheck'>): Promise<{ look
   const tab = remoteCardOf(link);
   if (tab === undefined || calls !== tab.remote.agent)
     throw new Error('tabrika: no card of this profile shows that link');
+  if (!hubStands(tab)) throw new Error('tabrika: the hub of that link is off here');
   const looksLike = lookAlike(await listAgents(agentStore), calls);
   rememberLink(link, { vouched: { noKey: true, looksLike } });
   return looksLike === undefined ? {} : { looksLike };
@@ -1349,11 +1432,11 @@ async function keepAgent(entry: LinkKey): Promise<KnownAgent | undefined> {
   try {
     if (verdict.kind === 'saved') {
       return (await isSaved(agentStore, entry.fingerprint))
-        ? await save(agentStore, entry.key, verdict.name, new Date())
+        ? await save(agentStore, entry.key, verdict.name, new Date(), entry.hub)
         : undefined;
     }
     if (entry.name === undefined) return undefined;
-    const made = await save(agentStore, entry.key, entry.name, new Date());
+    const made = await save(agentStore, entry.key, entry.name, new Date(), entry.hub);
     // a key forgotten, then saved again: no Forget owed for it can end its new pairing
     await changeOwedForgets((owed) => owed.filter((fingerprint) => fingerprint !== made.fingerprint)).catch(() => {});
     return made;
@@ -2158,19 +2241,34 @@ function linkNow(): HomeState['link'] {
 
 /** What the home page and the badge are made of, as it stands now. */
 async function homeParts(): Promise<HomeParts> {
-  const [tabs, owners, local, saved, own] = await Promise.all([
+  const [tabs, owners, local, saved, own, { list, older, unread }] = await Promise.all([
     chrome.tabs.query({}),
     readOwners(),
     readLocal().catch((): LocalAgents => ({})),
     listAgents(agentStore).catch((): KnownAgent[] => []),
     ownName(),
+    hubs.forPage(),
   ]);
   const atWork = tabs.flatMap((tab) => {
     const agent = tab.id !== undefined && attached.has(tab.id) ? ownerOf(tab, owners) : undefined;
     return agent === undefined ? [] : [agent];
   });
   const standing = (pairing: string, site: string) => firstWrites.standing(pairing, site);
-  return { link: linkNow(), pairings: livePairings, grants, standing, atWork, local, saved, own, osCheck, osAsking };
+  return {
+    link: linkNow(),
+    pairings: livePairings,
+    grants,
+    standing,
+    atWork,
+    local,
+    saved,
+    hubs: list,
+    older,
+    unread,
+    own,
+    osCheck,
+    osAsking,
+  };
 }
 
 /** A step of a click on the home page: what the icon's menu or a first change's card does, by the same function. */
@@ -2179,14 +2277,24 @@ async function homeStep(step: Exclude<HomeStep, { name: string }>): Promise<bool
     const { pairing, site, until, allow } = step.answer;
     return firstWrites.homeAnswer(pairing, site, until, allow);
   }
-  if ('send' in step) send(step.send);
+  if ('hub' in step) {
+    if (!(await hubs.switch(step.hub, step.on))) return false;
+    if (!step.on) await closeHubCards(step.hub);
+  } else if ('send' in step) send(step.send);
   else if ('forgetKey' in step) await forgetKnown(step.forgetKey);
   else if ('forgetLocal' in step) await forgetLocal(step.forgetLocal);
   else switchCheck(step.check);
   return true;
 }
 
-const home = new Home({ parts: homeParts, driven: attached, mayAnswerIn, openTab: openCard, run: homeStep });
+const home = new Home({
+  parts: homeParts,
+  driven: attached,
+  mayAnswerIn,
+  openTab: openCard,
+  run: homeStep,
+  change: (change) => hubs.ask(change),
+});
 home.listen();
 setTimeout(() => home.moved(), LINK_WAIT_MS);
 

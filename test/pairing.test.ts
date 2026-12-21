@@ -492,7 +492,7 @@ describe('the grant page', () => {
     const url = remoteLinkText({ id: link, code, agent: 'my-agent', forMs: HOUR, sites }, host);
     assert.equal(url, `https://${host}/pair/${link}#${code}.my-agent.3600.w:crm.example.com,r:mail.example.com`);
     assert.deepEqual(remoteFragment(url.split('#')[1] ?? ''), { code, agent: 'my-agent', forMs: HOUR, sites });
-    const check = { url, port: 9340, agentTab: false, attached: false, meetingPoint: host };
+    const check = { url, port: 9340, agentTab: false, attached: false, hubs: [host] };
     assert.deepEqual(pairingLinkIn(check)?.remote, { agent: 'my-agent', forMs: HOUR, host, sites });
     const older = remoteLinkText({ id: link, code, agent: 'my-agent', forMs: HOUR }, host);
     assert.equal(older, `https://${host}/pair/${link}#${code}.my-agent.3600`);
@@ -1246,6 +1246,7 @@ describe("the page's hold on pairing.ts", () => {
       onCancel: 'function',
       onCode: 'function',
       onDifferent: 'function',
+      onHub: 'function',
     } as const satisfies Record<keyof Logic, 'function' | 'object'>;
     const exported: Record<string, unknown> = { ...pageCode };
     for (const [name, kind] of Object.entries(kinds)) assert.equal(typeof exported[name], kind, name);
@@ -1310,7 +1311,7 @@ describe('the swap before a meeting point loads (AT14)', () => {
   const top = { tabId: 7, frameId: 0, url: `https://${host}/pair/abc#code` };
 
   it("gives a top-level navigation to the meeting point's /pair/ the consent page, carrying the link", () => {
-    const swap = meetingPointSwap(top, host, page);
+    const swap = meetingPointSwap(top, [host], page);
     assert.ok(swap);
     assert.equal(swap.tabId, 7);
     assert.equal(swap.address, `https://${host}/pair/abc`);
@@ -1319,11 +1320,11 @@ describe('the swap before a meeting point loads (AT14)', () => {
     const params = Object.fromEntries(new URLSearchParams(query));
     assert.deepEqual(params, { meetingPoint: host, path: '/pair/abc', fragment: 'code' });
     assert.equal(swappedLink(swap.url, page), top.url, 'the consent page reads the link back');
-    assert.equal(meetingPointSwap(top, host)?.url.startsWith(`${CONSENT_PAGE}?`), true);
+    assert.equal(meetingPointSwap(top, [host])?.url.startsWith(`${CONSENT_PAGE}?`), true);
   });
 
   it('takes the answers of the card the swap opened, as Chrome keeps the address a page loaded with', () => {
-    const swap = meetingPointSwap(top, host, page);
+    const swap = meetingPointSwap(top, [host], page);
     assert.ok(swap);
     // Chrome names the sender by this address even after the page drops its query: a check of the address alone
     // dropped every answer of a remote link's card, its code, Allow and Refuse
@@ -1365,13 +1366,13 @@ describe('the swap before a meeting point loads (AT14)', () => {
     for (const [who, from] of dropped) assert.equal(ownPageTab(from, own), undefined, who);
   });
 
-  it('gives nothing for frame 1, the path /other, another host, or no meeting point saved', () => {
-    assert.equal(meetingPointSwap({ ...top, frameId: 1 }, host, page), undefined, 'frame 1');
-    assert.equal(meetingPointSwap({ ...top, url: `https://${host}/other#code` }, host, page), undefined, '/other');
-    assert.equal(meetingPointSwap({ ...top, url: 'https://other.example.com/pair/abc#code' }, host, page), undefined);
-    assert.equal(meetingPointSwap({ ...top, url: `https://evil.${host}/pair/abc#code` }, host, page), undefined);
-    assert.equal(meetingPointSwap(top, undefined, page), undefined, 'no meeting point saved');
-    assert.equal(meetingPointSwap(top, '', page), undefined);
+  it('gives nothing for frame 1, the path /other, another host, or no hub saved', () => {
+    assert.equal(meetingPointSwap({ ...top, frameId: 1 }, [host], page), undefined, 'frame 1');
+    assert.equal(meetingPointSwap({ ...top, url: `https://${host}/other#code` }, [host], page), undefined, '/other');
+    assert.equal(meetingPointSwap({ ...top, url: 'https://other.example.com/pair/abc#code' }, [host], page), undefined);
+    assert.equal(meetingPointSwap({ ...top, url: `https://evil.${host}/pair/abc#code` }, [host], page), undefined);
+    assert.equal(meetingPointSwap(top, [], page), undefined, 'no hub saved');
+    assert.ok(meetingPointSwap(top, ['other.example.net', host], page), 'any of the hubs saved');
     for (const url of [
       `http://${host}/pair/abc#code`,
       `https://${host}:8443/pair/abc#code`,
@@ -1381,15 +1382,15 @@ describe('the swap before a meeting point loads (AT14)', () => {
       `https://${host}/pair/abc#`,
       'not a url',
     ]) {
-      assert.equal(meetingPointSwap({ ...top, url }, host, page), undefined, url);
+      assert.equal(meetingPointSwap({ ...top, url }, [host], page), undefined, url);
     }
-    assert.equal(meetingPointSwap({ ...top, documentLifecycle: 'prerender' }, host, page), undefined, 'a page ahead');
-    assert.ok(meetingPointSwap({ ...top, documentLifecycle: 'active' }, host, page));
-    assert.ok(meetingPointSwap({ ...top, url: `https://TABRIKA.example.com/pair/abc#code` }, host, page));
+    assert.equal(meetingPointSwap({ ...top, documentLifecycle: 'prerender' }, [host], page), undefined, 'a page ahead');
+    assert.ok(meetingPointSwap({ ...top, documentLifecycle: 'active' }, [host], page));
+    assert.ok(meetingPointSwap({ ...top, url: `https://TABRIKA.example.com/pair/abc#code` }, [host], page));
   });
 
   it('reads back only a link the swap carries, which the link check then checks as it checks a loaded one', () => {
-    const swap = meetingPointSwap(top, host, page);
+    const swap = meetingPointSwap(top, [host], page);
     assert.equal(swappedLink(page, page), undefined, 'the consent page alone');
     assert.equal(swappedLink(`${page}#x`, page), undefined);
     assert.equal(swappedLink(`${swap?.url}#x`, page), undefined, 'a fragment on top');
@@ -1412,9 +1413,9 @@ describe('the swap before a meeting point loads (AT14)', () => {
     const link = 'K'.repeat(22);
     const code = 'c'.repeat(43);
     const remote = remoteLinkText({ id: link, code, agent: 'my-agent', forMs: HOUR, sites: 'w:crm.example.com' }, host);
-    const carried = swappedLink(meetingPointSwap({ ...top, url: remote }, host, page)?.url ?? '', page);
+    const carried = swappedLink(meetingPointSwap({ ...top, url: remote }, [host], page)?.url ?? '', page);
     assert.equal(carried, remote);
-    const check = { url: carried ?? '', port: 9340, agentTab: false, attached: false, meetingPoint: host };
+    const check = { url: carried ?? '', port: 9340, agentTab: false, attached: false, hubs: [host] };
     assert.equal(pairingLinkIn(check)?.id, link);
     assert.equal(pairingLinkIn({ ...check, agentTab: true }), undefined, "an agent's tab pairs nothing");
   });

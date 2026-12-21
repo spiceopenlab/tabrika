@@ -37,10 +37,13 @@ const parts = (more: Partial<HomeParts> = {}): HomeParts => ({
   atWork: [],
   local: {},
   saved: [],
+  hubs: [],
+  older: false,
+  unread: false,
   own: 'Google Chrome (ana@example.com)',
   osCheck: { on: false, available: true },
   osAsking: false,
   ...more,
 });
 export const state = (more: Partial<HomeParts> = {}, now = NOW, typed = ''): HomeState =>
-  homeState(parts(more), { typed, version: '0.19.0', askMs: ASK_MS, now });
+  homeState(parts(more), { typed, version: '0.20.0', askMs: ASK_MS, now });

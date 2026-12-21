@@ -1662,6 +1662,7 @@ describe('pairings made before sites', () => {
     const iso = (at: number) => new Date(at).toISOString();
     const browserSeat = randomSecret();
     const remoteId = randomId();
+    writeFileSync(join(home, 'meeting-point'), `${meetingPoint.host}\n`); // the hub its remote pairing came through
     await meetingPoint.create(remoteId, seatHash(randomSecret()), seatHash(browserSeat));
     const pairing = (agent: string, extra: Partial<Pairing>, id = randomId()): Pairing => ({
       id,

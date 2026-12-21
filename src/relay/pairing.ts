@@ -98,6 +98,9 @@ export const TOO_MANY = 'too many links waited for an answer at once';
 export const SIGNATURE_BAD = "its agent's key proof did not check";
 export const CODE_LOCKED = 'three wrong codes were typed';
 export const FORGOTTEN = "the person forgot its agent's key";
+/** Why a pairing or a link made through a hub ended once that hub was not saved any more (0.20.0): the person removed
+ * it, now or while the relay was stopped, or the list of hubs was damaged and set aside. */
+export const HUB_REMOVED = 'the hub it came through is not saved on this computer any more';
 /** Why a remote link that waited for the person ended when the relay loaded: its card, its code and its end of the room
  * lived in the relay's memory alone, so nothing could allow it any more. Its page says `restarted`. */
 export const RESTARTED = 'the relay restarted while its link waited for the person';
@@ -161,6 +164,9 @@ export interface EndedAtLoad {
 export interface PairingsOptions {
   /** Pairings that name no sites are ended at load (grant.ts `SITES_REQUIRED` by default). */
   sitesRequired?: boolean;
+  /** The hosts of the hubs saved now (0.20.0): a remote pairing made through another is ended at load. None given: which
+   * ones are saved is not known, and none is ended for it. */
+  hubs?: ReadonlySet<string>;
 }
 
 export class PairingError extends Error {
@@ -218,6 +224,7 @@ export class Pairings {
   /** Told of each pairing that ends by its time, whichever read noticed it first. */
   private readonly onEnded: (pairing: Pairing) => void;
   private readonly sitesRequired: boolean;
+  private readonly hubs: ReadonlySet<string> | undefined;
   /** The stored pairings ended at load (they named no sites, or a remote link waited), until the relay takes them. */
   private endedAtLoad: EndedAtLoad[] = [];
 
@@ -231,12 +238,14 @@ export class Pairings {
     this.now = now;
     this.onEnded = onEnded;
     this.sitesRequired = options.sitesRequired ?? SITES_REQUIRED;
+    this.hubs = options.hubs;
     this.load();
   }
 
   /** The pairings ended at load, each once: those that name no sites (`sitesRequired`) and those made before 0.18.0 that
-   * name a local address (`LOCAL_BEFORE`), whose tabs the relay closes and whose person it tells, and the remote links that waited for the person (`RESTARTED`); the relay ends the room
-   * of each. */
+   * name a local address (`LOCAL_BEFORE`) or came through a hub that is not saved any more (`HUB_REMOVED`), whose tabs
+   * the relay closes and whose person it tells, and the remote links that waited for the person (`RESTARTED`); the relay
+   * ends the room of each. */
   takeEndedAtLoad(): EndedAtLoad[] {
     const ended = this.endedAtLoad;
     this.endedAtLoad = [];
@@ -524,6 +533,12 @@ export class Pairings {
     );
   }
 
+  /** Every pairing that has not ended: the live ones and each link that can still be answered, a remote link whose agent
+   * has not connected included. */
+  open(): Pairing[] {
+    return [...this.all.values()].filter(({ state }) => state === 'waiting' || state === 'allowed');
+  }
+
   /** The pairings still waiting for an answer: a remote link whose agent has not connected is not one yet. */
   waiting(): Pairing[] {
     return [...this.all.values()].filter((pairing) => pairing.state === 'waiting' && !this.unconnected.has(pairing.id));
@@ -622,6 +637,16 @@ export class Pairings {
         const room = pairing.remote === undefined ? undefined : { ...pairing.remote };
         this.finish(pairing, 'ended', LOCAL_BEFORE, false);
         this.endedAtLoad.push({ pairing, ...(room === undefined ? {} : { room }) });
+      }
+      // The person removed the hub it came through while the relay was stopped.
+      if (
+        pairing.state === 'allowed' &&
+        pairing.remote !== undefined &&
+        this.hubs?.has(pairing.remote.host) === false
+      ) {
+        const room = { ...pairing.remote };
+        this.finish(pairing, 'ended', HUB_REMOVED, false);
+        this.endedAtLoad.push({ pairing, room });
       }
       // The Write sites allowed (0.13.0) count only as Write sites of the pairing.
       if (pairing.writeAllowed !== undefined) {

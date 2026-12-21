@@ -36,10 +36,11 @@ deletes itself when the pairing ends, at the latest 7 days and 10 minutes after 
 2. Optional, a name of your own: in Cloudflare, open the Worker, then Settings, Domains & Routes, Add, Custom domain, and
    type a name in a domain of that account, e.g. `tabrika.example.com`.
 3. On the computer whose browser agents will use: `tabrika meeting-point <its address>`. Tabrika checks that it answers,
-   then your browsers take remote links on that address, and only on it.
+   then your browsers take remote links on that address. From 0.20.0 you may save several, each with a name
+   (`--name Work`); Tabrika's page calls each a hub, and none of them learns of another.
 4. Optional, a fuller check from a clone of this repo: `pnpm smoke-broker <its address>`. Every line says `ok`.
 
 From a terminal instead of the button, in this folder: `pnpm dlx wrangler@4.175.0 login`, then
 `pnpm dlx wrangler@4.175.0 deploy`. To take it down: delete the Worker in Cloudflare, or
 `pnpm dlx wrangler@4.175.0 delete --name tabrika-pair`; every pairing made through it then ends, and
-`tabrika meeting-point --off` stops your browsers waiting for its links.
+`tabrika meeting-point --off <its address>` stops your browsers waiting for its links.
