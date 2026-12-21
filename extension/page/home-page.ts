@@ -3,13 +3,14 @@
 // browser's name, the check at Allow and the hubs. What it shows comes from the extension's background, and what it sends
 // back is only the person's own click: the background reads how things stand again, and does what the icon's menu or a
 // first change's card does. Its words and states are pure functions (src/home-view.ts and hub-view.ts, built beside this
-// file and tested in Node); this file draws them and passes the clicks on. Everything goes in as text.
+// file and tested in Node); this file draws them and passes the clicks on. The phones and other browsers of a hub are
+// device-parts.ts's. Everything goes in as text.
 
+import { DevicesPart } from './device-parts.js';
 import type {
   Action,
   Agent,
   Ask,
-  Button,
   Hub,
   HubLogic,
   HubResult,
@@ -22,6 +23,7 @@ import type {
   Who,
 } from './home-logic.d.ts';
 import { HubDialogBox } from './hub-dialog.js';
+import { byId, element, gap, List, type Part, say, sayOrHide, setButton } from './parts.js';
 
 const logic = (await import(new URL('./home-view.js', import.meta.url).href)) as Logic;
 const hubLogic = (await import(new URL('./hub-view.js', import.meta.url).href)) as HubLogic;
@@ -32,6 +34,8 @@ const STATE_WAIT_MS = 5_000;
 const CLICK_WAIT_MS = 15_000;
 /** How long it waits for a change of the hubs: the relay checks an added one, and the background gives up at a minute. */
 const HUB_WAIT_MS = 65_000;
+/** And for one of a device: the background waits two minutes for the computer's check, and then for the relay. */
+const DEVICE_WAIT_MS = 185_000;
 /** How long before it asks again when nothing answered. */
 const AGAIN_MS = 5_000;
 
@@ -60,36 +64,8 @@ let reads = 0;
 /** The names on their way to the background, and the name it last gave: the field keeps what is typed meanwhile. */
 let saving = 0;
 let savedName = '';
-function byId(id: string): HTMLElement {
-  const found = document.getElementById(id);
-  if (found === null) throw new Error(`home.html lacks #${id}`);
-  return found;
-}
-
-/** Sets a part's text; untouched when it says the same, so nothing is announced again. */
-function say(element: HTMLElement, text: string): void {
-  if (element.textContent !== text) element.textContent = text;
-}
-
-/** The same for a part that is not there while it has nothing to say. */
-function sayOrHide(element: HTMLElement, text: string | undefined): void {
-  element.hidden = text === undefined || text === '';
-  say(element, text ?? '');
-}
 
 // ---- parts ---------------------------------------------------------------------------------------------------------
-
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', ...inside: (Node | string)[]) {
-  const made = document.createElement(tag);
-  if (className !== '') made.className = className;
-  made.append(...inside);
-  return made;
-}
-
-function gap<E extends HTMLElement>(made: E, size: string): E {
-  made.dataset.gap = size;
-  return made;
-}
 
 function pressable(text: string, className: string, action: () => Action | undefined): HTMLButtonElement {
   const made = element('button', className, text);
@@ -99,20 +75,6 @@ function pressable(text: string, className: string, action: () => Action | undef
     if (does !== undefined) void press(event, does);
   });
   return made;
-}
-
-/** A button's words and state. One that cannot answer now stays in the tab order and says so, so the focus stays. */
-function setButton(button: HTMLButtonElement, { off, busy }: Button, text: string, about: string): void {
-  say(button, text);
-  button.setAttribute('aria-label', `${text}${about === '' ? '' : ` ${about}`}`);
-  if (off || busy) button.setAttribute('aria-disabled', 'true');
-  else button.removeAttribute('aria-disabled');
-}
-
-/** What a row or an ask is drawn as: its part of the page, made once, and how it follows its state. */
-interface Part<V> {
-  root: HTMLElement;
-  follow(view: V): void;
 }
 
 /** What an agent asks, with its two buttons until it was answered. The minutes left are not announced as they go. */
@@ -238,38 +200,6 @@ function hubRow({ hub: id }: Hub): Part<Hub> {
 
 // ---- drawing -------------------------------------------------------------------------------------------------------
 
-/** A list whose rows are kept while they stay: only what changed is touched, so the focus, a press under way and a
- * reader's place stay where they are. */
-class List<V extends { key: string }> {
-  private readonly list: HTMLElement;
-  private readonly make: (first: V) => Part<V>;
-  private readonly rows = new Map<string, Part<V>>();
-
-  constructor(list: HTMLElement, make: (first: V) => Part<V>) {
-    this.list = list;
-    this.make = make;
-  }
-
-  /** A list with no row is not there, so that it takes no room. */
-  draw(views: readonly V[]): void {
-    this.list.hidden = views.length === 0;
-    const shown = new Set(views.map(({ key }) => key));
-    for (const [key, row] of this.rows) {
-      if (shown.has(key)) continue;
-      row.root.remove();
-      this.rows.delete(key);
-    }
-    for (const [at, view] of views.entries()) {
-      const row = this.rows.get(view.key) ?? this.make(view);
-      row.root.dataset.row = '';
-      this.rows.set(view.key, row);
-      row.follow(view);
-      const there = this.list.children[at];
-      if (there !== row.root) this.list.insertBefore(row.root, there ?? null);
-    }
-  }
-}
-
 const askParts = new List(asks, askPart);
 const agentRows = new List(byId('working-list'), agentRow);
 const knownRows = new List(byId('known-list'), knownRow);
@@ -277,24 +207,39 @@ const whoRows = new List(byId('who-list'), whoRow);
 const hubRows = new List(byId('hubs-list'), hubRow);
 /** Whether the relay takes a change of the hubs now, as last drawn. */
 let hubsChange = false;
+/** Asks the background for what a dialog or a device's button asks, and reads how things stand after its answer. */
+async function change(action: { kind: string }, waitMs: number): Promise<unknown> {
+  const result = await ask(action, waitMs);
+  await read();
+  return result;
+}
+
+/** Says what became of a change that no dialog says; nothing for one that shows by itself. */
+function told(text: string): void {
+  if (text === '') return;
+  model = { ...model, trouble: text };
+  draw();
+}
+
 const dialog = new HubDialogBox({
   logic: hubLogic,
   model: () => model,
-  send: async (action) => {
-    const result = (await ask(action, HUB_WAIT_MS)) as HubResult;
-    await read();
-    return result;
-  },
-  told: (text) => {
-    if (text === '') return;
-    model = { ...model, trouble: text };
-    draw();
-  },
+  send: async (action) => (await change(action, HUB_WAIT_MS)) as HubResult,
+  told,
   back: () => {
     const [title] = [byId('hubs-title'), byId('title')].filter((one) => one.closest('[hidden]') === null);
     title?.focus();
   },
 });
+const devices = new DevicesPart({
+  place: byId('devices'),
+  model: () => model,
+  send: (action) => change(action, DEVICE_WAIT_MS),
+  told,
+  draw,
+});
+// an invite opened meanwhile, in another window, waits for this page's dialog to close
+byId('dialog').addEventListener('close', () => draw());
 
 function draw(): void {
   const now = Date.now();
@@ -306,13 +251,15 @@ function draw(): void {
   say(byId('notice-text'), view.notice?.text ?? '');
   // one link, whose words and place change: the focus stays on it from one view to the other
   turn.hidden = view.turn === undefined;
-  say(turn, view.turn?.text ?? '');
+  say(byId('turn-text'), view.turn?.text ?? '');
+  sayOrHide(byId('turn-waits'), view.turn?.waits);
   turn.href = view.turn?.href ?? '#';
   askParts.draw(view.asks);
   drawWorking(view.working);
   const whoViews = hubLogic.whoView(model, location.hash, now);
   who.hidden = whoViews.length === 0;
   whoRows.draw(whoViews);
+  const devicesAt = devices.draw(now, view.settings !== undefined);
   known.hidden = view.known.length === 0;
   knownRows.draw(view.known);
   drawSettings(view.settings);
@@ -320,7 +267,8 @@ function draw(): void {
   keepFocus(place);
   arrive(whoViews);
   clearTimeout(drawAgain);
-  if (view.wakeAt !== undefined) drawAgain = setTimeout(draw, Math.max(0, view.wakeAt - now) + 50);
+  const wakeAt = Math.min(view.wakeAt ?? Number.POSITIVE_INFINITY, devicesAt ?? Number.POSITIVE_INFINITY);
+  if (Number.isFinite(wakeAt)) drawAgain = setTimeout(draw, Math.max(0, wakeAt - now) + 50);
 }
 
 /** Once the page is opened on a hub (`#hub=` and its id), its switch has the focus, in view. The address then goes, so
@@ -389,7 +337,8 @@ function focusPlace(): Place | undefined {
 /** After a redraw the focus is where it was; when its button is gone, on the button that says the same (one ask became
  * two), else on the row that took its place, else on the title of its section or of the next one shown. */
 function keepFocus(place: Place | undefined): void {
-  if (place === undefined || document.activeElement === place.had) return;
+  // a dialog that is open keeps its own
+  if (place === undefined || document.activeElement === place.had || document.querySelector('dialog[open]')) return;
   const { had, section, about, row } = place;
   const seen = (one: Element | null | undefined): one is HTMLElement =>
     one instanceof HTMLElement && one.isConnected && one.closest('[hidden]') === null;

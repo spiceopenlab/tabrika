@@ -2,6 +2,7 @@
 // who may ask for it, the plan of each click, and the icon's badge. No browser call here, so the tests run it in Node.
 // home-door.ts takes the page's messages and background.ts runs the plans, through the functions of the icon's menu and
 // of a first change's card: the page can do nothing they cannot. Its words are home-view.ts's.
+import type { InviteEnd } from './device-invite.ts';
 import type { HeldGrant } from './grant-rules.ts';
 import type { KnownAgent } from './known-agents.ts';
 import type { LocalAgents, MessageSender } from './pairing.ts';
@@ -46,6 +47,47 @@ export type HomeKnown =
   | { kind: 'key'; fingerprint: string; name: string; since: string; hub?: string }
   | { kind: 'local'; name: string; all: boolean };
 
+/** A phone or another browser added to a hub that is on here (0.21.0). `here`: whether this profile holds it, was not
+ * asked yet, or said no. `addedIn`: the browser it was added in, as the relay names it, absent while the relay's list is
+ * not known; `lost`: its hub no longer knows this computer. `asking`: the relay was asked to change something of it. */
+export interface HomeDevice {
+  hub: string;
+  credential: string;
+  name: string;
+  email: string;
+  shared: boolean;
+  added: string;
+  addedIn?: string;
+  lost: boolean;
+  here: 'yes' | 'ask' | 'no';
+  asking?: 'trust' | 'remove';
+}
+
+/** The devices of the hubs on here; `how`: the relay is older than 0.21.0 and has none, or cannot read its list now. */
+export interface HomeDevices {
+  list: HomeDevice[];
+  how?: 'older' | 'unread';
+}
+
+/** The invite that adds a device, one at a time in a profile (0.21.0): the computer's check is asked (`asking`); it
+ * stands (`open`), with its link, when it ends (ISO 8601), how many devices wait for their code, the one to look at,
+ * the wrong codes left and why the last saving failed; a device is being saved; or how it ended. */
+export type HomeAdding = { hub: string; hubName: string } & (
+  | { step: 'asking' }
+  | {
+      step: 'open';
+      link: string;
+      until: string;
+      waiting: number;
+      triesLeft: number;
+      device?: { knock: string; name: string; email: string };
+      failed?: string;
+    }
+  | { step: 'saving'; name: string }
+  | { step: 'added'; name: string }
+  | { step: 'over'; end: InviteEnd }
+);
+
 /** What the home page shows. While the relay is not connected (`link`), no ask and no agent at work is in it: the last
  * list is not how things stand; `hubs`, the hubs saved, oldest first, are then the last it named. `older`: the relay is
  * older than 0.20.0, and changes none of them; `unread`: it cannot read its list of them now. */
@@ -57,6 +99,9 @@ export interface HomeState {
   asks: HomeAsk[];
   working: HomeAgent[];
   known: HomeKnown[];
+  /** Absent while no hub is saved. */
+  devices?: HomeDevices;
+  adding?: HomeAdding;
   /** The name the person typed, if any, and the one the browser has without it. */
   browser: { typed?: string; own: string };
   /** The check at Allow, while the menu would show it; `asking`: the relay asks the computer about a change of it. */
@@ -78,6 +123,8 @@ export interface HomeParts {
   local: LocalAgents;
   saved: readonly Pick<KnownAgent, 'fingerprint' | 'name' | 'since' | 'hub'>[];
   hubs: HomeHub[];
+  devices: HomeDevices;
+  adding: HomeAdding | undefined;
   /** The relay is older than 0.20.0, and said no list of hubs; or it could not read its list. */
   older: boolean;
   unread: boolean;
@@ -160,6 +207,8 @@ export function homeState(
       ),
     ],
     known: known.sort((a, b) => byText(a.name, b.name) || byText(a.kind, b.kind)),
+    ...(hubs.length === 0 ? {} : { devices: parts.devices }),
+    ...(parts.adding === undefined ? {} : { adding: parts.adding }),
     browser: { ...(more.typed === '' ? {} : { typed: more.typed }), own: parts.own },
     ...(up && osCheck !== undefined && (osCheck.on || osCheck.available)
       ? { check: { on: osCheck.on, available: osCheck.available, asking: parts.osAsking } }
@@ -223,13 +272,24 @@ export type HubAction =
   | { kind: 'hubRename'; hub: string; name: string }
   | { kind: 'hubRemove'; hub: string };
 
+/** What the person asked about the phones and other browsers of a hub (0.21.0), a device by its passkey's id. */
+export type DeviceAction =
+  /** Add a device, or Try again. */
+  | { kind: 'deviceInvite'; hub: string }
+  /** Add this device: the code typed, and the device the page showed beside it, if any. */
+  | { kind: 'deviceAdd'; hub: string; code: string; knock?: string }
+  /** Cancel, and Close once it ended. */
+  | { kind: 'deviceClose'; hub: string }
+  | { kind: 'deviceTrust' | 'deviceNotHere' | 'deviceRemove'; hub: string; credential: string };
+
 /** A message of the home page: it asks for its state (`home`), or for what the person clicked. */
-export type HomeMessage = { kind: 'home' } | HomeAction | HubAction;
+export type HomeMessage = { kind: 'home' } | HomeAction | HubAction | DeviceAction;
 
 /** A message as the page sends it, each part checked; undefined for any other. */
 export function homeMessage(message: unknown): HomeMessage | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
-  const { kind, pairing, site, until, allow, what, which, on, name, hub, host } = message as Record<string, unknown>;
+  const parts = message as Record<string, unknown>;
+  const { kind, pairing, site, until, allow, what, which, on, name, hub, host, code, knock, credential } = parts;
   switch (kind) {
     case 'home':
     case 'homeStopAll':
@@ -242,6 +302,17 @@ export function homeMessage(message: unknown): HomeMessage | undefined {
       return typeof hub === 'string' && typeof name === 'string' ? { kind, hub, name } : undefined;
     case 'hubRemove':
       return typeof hub === 'string' ? { kind, hub } : undefined;
+    case 'deviceInvite':
+    case 'deviceClose':
+      return typeof hub === 'string' ? { kind, hub } : undefined;
+    case 'deviceAdd':
+      if (typeof hub !== 'string' || typeof code !== 'string') return undefined;
+      if (knock !== undefined && typeof knock !== 'string') return undefined;
+      return { kind, hub, code, ...(knock === undefined ? {} : { knock }) };
+    case 'deviceTrust':
+    case 'deviceNotHere':
+    case 'deviceRemove':
+      return typeof hub === 'string' && typeof credential === 'string' ? { kind, hub, credential } : undefined;
     case 'homeAnswer':
       return typeof pairing === 'string' &&
         typeof site === 'string' &&
@@ -277,6 +348,9 @@ export type HomeStep =
  * Nothing is done but for `done`. */
 export type HomeResult = 'done' | 'gone' | 'down';
 export type HubResult = HomeResult | { why: string };
+/** How a click about a device ended (0.21.0): a code also as not whole yet (`partial`), as no device's (`wrong`), or as
+ * another device's than the page showed (`look`), which the person reads before the next click. */
+export type DeviceResult = HubResult | 'partial' | 'wrong' | 'look';
 
 /** The plan of a click, read against how things stand now and never against what the page showed: an ask answered
  * elsewhere, a pairing that ended under the click or an agent forgotten already gives nothing to do. */

@@ -38,6 +38,8 @@ const parts = (more: Partial<HomeParts> = {}): HomeParts => ({
   local: {},
   saved: [],
   hubs: [],
+  devices: { list: [] },
+  adding: undefined,
   older: false,
   unread: false,
   own: 'Google Chrome (ana@example.com)',

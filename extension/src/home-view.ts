@@ -214,7 +214,7 @@ function changeText(before: HomeState, after: HomeState): string {
       else if (before.check.asking && !after.check.asking) said.push(`Not confirmed: the check stays ${how}.`);
     }
   }
-  said.push(...hubsChanged(before, after));
+  said.push(...hubsChanged(before, after), ...devicesChanged(before, after));
   const kept = new Set(after.known.map(forgetKeyOf));
   const stopped = new Set(before.working.flatMap((each) => (each.kind === 'local' ? [stopKeyOf(each)] : [])));
   for (const each of before.known) {
@@ -241,6 +241,27 @@ function hubsChanged(before: HomeState, after: HomeState): string[] {
   }
   for (const { id } of before.hubs)
     if (!after.hubs.some((hub) => hub.id === id)) said.push(`${hubLabel(before.hubs, id)} is removed.`);
+  return said;
+}
+
+/** What changed of the phones and other browsers added to the hubs that are on, a sentence each. */
+function devicesChanged(before: HomeState, after: HomeState): string[] {
+  const listed = ({ link, devices }: HomeState) =>
+    link === 'up' && devices !== undefined && devices.how === undefined ? devices.list : undefined;
+  const [was, now] = [listed(before), listed(after)];
+  if (was === undefined || now === undefined) return [];
+  const onIn = ({ hubs }: HomeState, id: string): boolean => hubs.some((hub) => hub.id === id && hub.on);
+  const said: string[] = [];
+  for (const { hub, credential, name, here } of now) {
+    const old = was.find((each) => each.hub === hub && each.credential === credential);
+    if (!onIn(before, hub) || (old !== undefined && (old.here === here || here !== 'yes'))) continue;
+    said.push(
+      `${plain(name, AGENT_MAX)} is added ${old === undefined ? `to ${hubLabel(after.hubs, hub)}` : 'in this browser too'}.`,
+    );
+  }
+  for (const { hub, credential, name } of was)
+    if (onIn(after, hub) && !now.some((each) => each.hub === hub && each.credential === credential))
+      said.push(`${plain(name, AGENT_MAX)} is removed from ${hubLabel(after.hubs, hub)}.`);
   return said;
 }
 
@@ -290,7 +311,7 @@ export interface HomeView {
   said: string;
   notice?: { title?: string; text: string };
   /** The link at the page's top: to the settings, or back from them. None while the page has neither. */
-  turn?: { text: string; href: string };
+  turn?: { text: string; href: string; waits?: string };
   asks: AskView[];
   working?: { rows: AgentView[]; none?: string; stopAll?: HomeButton };
   known: KnownView[];
@@ -349,7 +370,7 @@ export function homeView(
   return {
     ...page,
     ...(notice === undefined ? {} : { notice }),
-    turn: settled ? { text: 'Done', href: '#' } : { text: 'Settings', href: SETTINGS },
+    turn: settled ? { text: 'Done', href: '#' } : { text: 'Settings', href: SETTINGS, ...newDevices(state) },
     asks: state.asks
       .filter(({ until }) => Date.parse(until) > now)
       .map((ask) => askView(ask, state.hubs, model, now, button)),
@@ -491,8 +512,15 @@ function checkView(check: OsCheck, busy: boolean): NonNullable<NonNullable<HomeV
 const sinceText = (since: string, hubs: number, now: number): string =>
   `Since ${dayText(since, now)}${hubs > 1 ? ', through every hub' : ''}`;
 
+/** The devices added in another browser that wait for this one's yes, beside the link to the settings, where they are. */
+function newDevices({ link, devices }: HomeState): { waits?: string } {
+  const list = link === 'up' && devices?.how === undefined ? (devices?.list ?? []) : [];
+  const count = list.filter(({ here, lost }) => here === 'ask' && !lost).length;
+  return count === 0 ? {} : { waits: count === 1 ? '1 new device' : `${count} new devices` };
+}
+
 /** A day in the computer's own words: "12 December", with its year when it is another one. */
-function dayText(iso: string, now: number): string {
+export function dayText(iso: string, now: number): string {
   const day = new Date(iso);
   if (Number.isNaN(day.getTime())) return 'an earlier day';
   const year = day.getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' as const };

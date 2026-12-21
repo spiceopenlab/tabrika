@@ -66,6 +66,33 @@ describe('who may ask to use this browser', () => {
     assert.deepEqual(whoView(quiet, SETTINGS, NOW), []);
   });
 
+  it('switching a hub off also makes this browser forget the devices it holds of it, and says so', () => {
+    const device = { hub: A.id, credential: 'c', name: 'iPhone', email: 'ana@example.com', shared: false, lost: false };
+    const text = (here: 'yes' | 'ask', more: Partial<HomeParts>) => {
+      const devices = { list: [{ ...device, added: inMinutes(-60), here }] };
+      return who(shown(state({ ...BUSY, ...more, devices })))[1]?.[1];
+    };
+    assert.equal(text('yes', {}), '2 working. Switching off stops them and forgets its devices here');
+    assert.equal(text('yes', { pairings: [] }), 'None working. Switching off forgets its devices here');
+    assert.equal(text('ask', { pairings: [] }), 'None working', 'one it was only asked about is not held');
+  });
+
+  it('devices added in another browser are counted beside Settings until each was answered here', () => {
+    const device = { hub: A.id, name: 'iPhone', email: 'ana@example.com', shared: false, added: inMinutes(-60) };
+    const each = (credential: string, here: 'yes' | 'ask' | 'no', lost = false) => ({
+      ...device,
+      credential,
+      here,
+      lost,
+    });
+    const waits = (list: ReturnType<typeof each>[], more: Partial<HomeParts> = {}) =>
+      view(shown(state({ ...BUSY, ...more, devices: { list } }))).turn?.waits;
+    assert.equal(waits([each('a', 'ask'), each('b', 'yes'), each('c', 'no'), each('d', 'ask', true)]), '1 new device');
+    assert.equal(waits([each('a', 'ask'), each('b', 'ask')]), '2 new devices');
+    assert.equal(waits([each('b', 'yes')]), undefined);
+    assert.equal(waits([each('a', 'ask')], { link: 'down' }), undefined, 'nothing can be answered now');
+  });
+
   it('every agent at work is in the one list, and says its hub only where there are several', () => {
     const lost = { ...RESEARCH_BOT, id: 'Z'.repeat(22), hub: 'Z'.repeat(22) };
     const given = { ...BUSY, pairings: [...(BUSY.pairings ?? []), lost], atWork: ['shell-bot'] };
@@ -282,6 +309,16 @@ describe("the hubs' dialogs", () => {
     assert.match(text, /research-bot and invoice-helper|invoice-helper and research-bot/);
     assert.match(text, /The server at a\.example\.net stays/);
     assert.equal(said.press.danger, true);
+    // of a hub that is off here, this browser knows no device: it says one goes too, whether there is one or not
+    const removing = (devices: NonNullable<HomeParts['devices']>, id = A.id): string => {
+      const of = shown(state({ hubs: [{ ...A, on: id !== A.id }, B], devices }));
+      const asked = hubDialog(of, 'remove', A.id);
+      assert.ok(asked);
+      return hubDialogView(of, asked).text.join(' ');
+    };
+    assert.match(removing({ list: [] }), /A phone or another browser added to it is removed too\./);
+    assert.doesNotMatch(removing({ list: [], how: 'older' }), /removed too/);
+    assert.doesNotMatch(removing({ list: [] }, B.id), /removed too/, 'on, with none');
     // the list changed under the open dialog: the press still names that hub, and nothing else
     const changed = shown(state({ hubs: [B, { ...A, id: 'Q'.repeat(22) }] }));
     assert.deepEqual(hubPress(changed, dialog, { name: '', host: '' }).send, { kind: 'hubRemove', hub: A.id });

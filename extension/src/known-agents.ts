@@ -2,6 +2,7 @@
 // keeps a new key from passing for a known agent by its name. No browser call here: the key and the agents are kept
 // behind two interfaces (key-store.ts keeps them in the extension, the tests in memory), so Node runs every rule, and
 // the consent page loads the built file for the name rule alone (page/pair-page.ts).
+import { fromBase64url, toBase64url } from './bytes.ts';
 import type { KeyVerdict, SignedKey } from './protocol.ts';
 
 /** What every signature of a key proof starts with, then the signer's role, then the 32 bytes its connection exports
@@ -56,30 +57,8 @@ const CURVE = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGNING = { name: 'ECDSA', hash: 'SHA-256' } as const;
 /** ECDSA P-256 signatures in IEEE P1363 form (r‖s): 64 bytes. */
 const SIG_BYTES = 64;
-/** No key, signature or value of a proof is near this long, base64url. */
-const TEXT_MAX = 1024;
 const FINGERPRINT = /^[A-Za-z0-9_-]{43}$/;
 const HUB_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
-// ---- bytes ---------------------------------------------------------------------------------------------------------
-
-/** Bytes as base64url, with no padding. */
-export function toBase64url(bytes: Uint8Array): string {
-  let text = '';
-  for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-/** The bytes of a base64url text in its one form (no padding, no other alphabet, no stray bits); else undefined. */
-export function fromBase64url(text: unknown): Uint8Array<ArrayBuffer> | undefined {
-  if (typeof text !== 'string' || text.length > TEXT_MAX || !/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) {
-    return undefined;
-  }
-  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4));
-  const bytes = new Uint8Array(binary.length);
-  for (let at = 0; at < binary.length; at += 1) bytes[at] = binary.charCodeAt(at);
-  return toBase64url(bytes) === text ? bytes : undefined;
-}
 
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
   a.length === b.length && a.every((byte, at) => byte === b[at]);

@@ -42,6 +42,8 @@ export class Hubs {
   private older = false;
   /** The relay cannot read its list, or sent one that is not all hubs: nothing is known of them. */
   private unread = false;
+  /** The relay listed its hubs on this connection, and each was one. */
+  private known = false;
   /** What storage holds, once it was read. */
   private kept: KeptHubs | undefined;
   /** The changes of what is kept, one at a time. */
@@ -66,6 +68,7 @@ export class Hubs {
     const whole = Array.isArray(hubs) ? wholeList(hubs) : undefined;
     this.unread = whole === undefined && (hubs !== undefined || hubsUnread === true);
     this.older = whole === undefined && !this.unread;
+    this.known = whole !== undefined;
     this.listed = whole ?? (this.older && meetingPoint !== undefined ? [olderHub(meetingPoint)] : []);
     if (whole === undefined) await this.settled();
     else await this.change((kept) => this.follow(kept, whole));
@@ -77,6 +80,7 @@ export class Hubs {
     this.listed = [];
     this.older = false;
     this.unread = false;
+    this.known = false;
     this.added.clear();
     for (const { answer } of this.asks.values()) answer({ why: CUT_SHORT });
     this.asks.clear();
@@ -96,6 +100,13 @@ export class Hubs {
   async takes(hub: Hub): Promise<boolean> {
     await this.settled();
     return this.isOn(hub);
+  }
+
+  /** The hubs the relay lists that are on in this profile, by id, once a change under way landed; undefined while it
+   * lists none, being away, older or unable to read them: what is on is not known then, which is not the same as none. */
+  async onHere(): Promise<Map<string, Hub> | undefined> {
+    await this.settled();
+    return !this.known ? undefined : new Map(this.listed.filter((hub) => this.isOn(hub)).map((hub) => [hub.id, hub]));
   }
 
   /** The pairings of the relay's list whose hub is off here (hubs.ts, `offPairings`). */

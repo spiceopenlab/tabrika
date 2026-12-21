@@ -259,9 +259,7 @@ describe('tabrika meeting-point', () => {
     await again(home, ['tabrika.example.com']);
     const later = await again(home, []);
     assert.deepEqual(later.out, ['Remote pairings meet at tabrika.example.com.']);
-    assert.deepEqual(later.err, [
-      `tabrika: a damaged list of meeting points is kept as ${join(home, aside)}; delete it when done`,
-    ]);
+    assert.deepEqual(later.err, [`tabrika: a damaged list is kept as ${join(home, aside)}; delete it when done`]);
   });
 
   it('exits 1 and changes nothing when the list cannot be read', async () => {

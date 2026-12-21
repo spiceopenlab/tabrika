@@ -11,6 +11,9 @@ const HUB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** A hub's address: a DNS name, lower case, with no scheme, port or path, as the relay reads it (config.ts there). */
 const HUB_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
+export const isHubId = (id: unknown): id is string => typeof id === 'string' && HUB_ID.test(id);
+export const isHubHost = (host: unknown): host is string => typeof host === 'string' && HUB_HOST.test(host);
+
 /** The hubs a relay listed, or that were kept, each part checked: anything else is dropped, and so is a second hub of
  * one id or one host. */
 export function hubsFrom(said: unknown): Hub[] {
@@ -19,8 +22,7 @@ export function hubsFrom(said: unknown): Hub[] {
   for (const each of said as unknown[]) {
     if (typeof each !== 'object' || each === null) continue;
     const { id, name, host, everyProfile } = each as Record<string, unknown>;
-    if (typeof id !== 'string' || !HUB_ID.test(id) || typeof name !== 'string') continue;
-    if (typeof host !== 'string' || !HUB_HOST.test(host)) continue;
+    if (!isHubId(id) || typeof name !== 'string' || !isHubHost(host)) continue;
     if (hubs.some((hub) => hub.id === id || hub.host === host)) continue;
     hubs.push({ id, name, host, everyProfile: everyProfile === true });
   }

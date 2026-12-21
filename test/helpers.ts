@@ -17,6 +17,7 @@ import type {
   Event,
   KeyVerdict,
   Operation,
+  Operations,
   PairGrant,
   Request,
   SavedFile,
@@ -406,6 +407,10 @@ export class FakeExtension {
     this.socket.destroy();
   }
 
+  /** What this browser answers a device that says it holds its invite, and one that asks to be added (0.21.0): neither
+   * is taken by default, as with no invite open. */
+  takesHello: (request: Operations['deviceHello']['request']) => Promise<unknown> = async () => ({ taken: false });
+  takesKnock: (request: Operations['deviceKnock']['request']) => Promise<unknown> = async () => ({ taken: false });
   /** Commands of these CDP methods are never answered, as by a page that does not answer. */
   readonly unanswered = new Set<string>();
 
@@ -430,6 +435,11 @@ export class FakeExtension {
     await this.held.get(request.op);
     if (request.op === 'localAsk' && !this.failures.has('localAsk')) {
       this.send({ id: request.id, result: await this.localAsk(request.agent, request.all, request.ask !== false) });
+      return;
+    }
+    if (request.op === 'deviceHello' || request.op === 'deviceKnock') {
+      const result = request.op === 'deviceHello' ? this.takesHello(request) : this.takesKnock(request);
+      this.send({ id: request.id, result: await result });
       return;
     }
     this.send({ id: request.id, ...this.perform(request) });
@@ -501,7 +511,12 @@ export class FakeExtension {
         return { result: { saved: this.savedAgents.has(request.fingerprint) } };
       case 'firstWriteConfirmed':
       case 'hubChanged':
+      case 'deviceChanged':
+      case 'inviteOver':
         return { result: null };
+      case 'deviceHello':
+      case 'deviceKnock':
+        return { result: { taken: false } }; // answered in `handle`
       case 'sitePermission':
         return { result: this.permissionAnswer };
     }

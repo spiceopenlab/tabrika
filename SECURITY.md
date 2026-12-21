@@ -415,6 +415,116 @@ keeps each hub by, stay on this computer (`hubs.json`, mode 600).
   next starts. A program running as you could write a hub into it, as it could run `tabrika meeting-point`: it is you,
   to Tabrika (below), and a link of that hub still pairs nothing without your Allow.
 
+**What a hub learns of a device, and what it could do (0.21.0).** A phone or another browser you add reaches your
+computer through a hub: the hub serves the page the device opens, checks the email it signs in with, and passes sealed
+bytes between that page and your computer, which holds one room there.
+
+- _What it learns._ That the room exists, and when your computer is connected to it; the email of each device that signs
+  in, each time it does; when each device's page connects, from which internet address, and how many bytes pass.
+  Cloudflare Access, which sends the code and keeps the hub owner's list, sees the same emails. The room itself keeps no
+  email: it keeps a hash of your computer's secret and, once you added a device, a hash of the room's id and that
+  device's email, which hides it from nobody who guesses it.
+- _What it cannot do by passing bytes._ Read them or change them: the channel is sealed between the page and your
+  computer, whose key comes from the link, and a frame changed, repeated, left out or moved closes it. Nor add a device:
+  what asks to be added is proved with a secret your extension made, which no request to the hub carries, and you type
+  the code. It can refuse to pass anything, and it can lie about the email: the one Tabrika's page shows beside a device
+  is the hub's word.
+- _What whoever controls it could do._ Change the page it serves. The members of the Cloudflare account, its API tokens
+  and the Git repository a Deploy button connected can all do that, and a changed page reads what the device's own page
+  reads: the link, the name, the code. While you add a device, it could so ask to be added in your phone's place and
+  show you its own code to type. Outside the 5 minutes of an invite you opened, after your computer's own check, it can
+  add nothing. No web standard lets a phone tell a changed page from the true one yet: add devices only on a hub run by
+  someone you trust, and Remove one you do not know.
+- _What the sign-in by email is worth._ It opens the page, and adds nothing. The hub checks it itself: the token Access
+  signs, for that hub's application and no other, until it ends; never a header that only names an email. So an address
+  of the server that Access does not cover opens nothing. A device's connection is taken only from the hub's own page
+  and, once a device was added, only for the email that one came with. Someone else on the hub owner's list can open the
+  page, and learns nothing of your computer from it.
+- _When it stops._ An address taken off the list keeps its sign-in until its session ends, 24 hours at most when the hub
+  is set as [broker/README.md](broker/README.md) says; Remove on Tabrika's page counts at once. A device's connection
+  lasts 10 minutes at most. The room ends with your last device there, 10 minutes after it was made when none was added,
+  or 90 days after your computer was last connected.
+
+**What a device's page holds, and what it forgets (0.21.0).** The link you scan opens `/add` on the hub, a page that is
+the same for everyone, and then, once you signed in, `/device`. What stands after the link's `#` is a secret for the 5
+minutes of the invite.
+
+- _The link's secret._ `/add` takes it into the tab's own storage and clears it from the address before you sign in, so
+  the sign-in page, which is Cloudflare's and not the hub's, is not given it. The page sends it nowhere: it only proves
+  with it that what it asks comes from your link. It is gone from the tab once the passkey is made, once the invite is
+  over, or when you close the tab. Read by someone else in time, it adds nothing by itself: they also need an email on
+  the hub's list, and you must type the code their page shows.
+- _What the phone's history keeps._ The address as it was opened, that secret included, as may the camera app or the chat
+  you opened it from. After the 5 minutes, or once a device was added with it, it opens nothing. Copy the link, on your
+  computer, leaves it on the clipboard, where an agent that may paste there (0.18.0, above) can read it: scan the code
+  when you can.
+- _The passkey._ Your phone makes it and keeps it, for that hub's address alone; the page gets its public half and hands
+  it to your computer. It is named after the hub and the day, so you can tell it from another. The page makes one each
+  time you open the link, never a second, and keeps nothing of it once it is closed. Remove on Tabrika's page ends what
+  it was good for and cannot take it off the phone: delete it there, among your passwords.
+- _What the page says of that passkey is the page's word:_ that the phone checked your face, your finger or its code, and
+  whether the passkey is shared with your other devices. The page refuses one that says it was made with no such check,
+  but your computer has only the page's word for it, and nothing rests on it.
+- _What it shows._ The hub's name, which the link carries, is shown as text, cut to 40 characters, and decides nothing.
+  Before the code is typed the page is told nothing of your computer but that it is there, and when the invite ends.
+
+**What this computer keeps of your devices, and what its relay is trusted with (0.21.0).** The relay, Tabrika's program on
+your computer, passes what a device asks to the browser that opened the invite and to no other, and writes a device down
+once that browser says it holds its key.
+
+- _What is kept._ `devices.json` in Tabrika's folder, which only you can read: for each hub, this computer's room there,
+  the secret and the private key that open it, and each device's name, email, public key and the browsers that hold it.
+  The secret and the key are new for each hub and each room, so two hubs cannot compare them. Remove deletes a device
+  from the file; the last one of a hub deletes the room, its secret and its key, there and here. A file that does not
+  read as Tabrika writes it is set aside and said, never repaired by a guess: add the devices again.
+- _What the relay cannot do alone._ Make up a device. What a device asks with is proved under a secret that never leaves
+  the memory of the browser you clicked in, and the key that browser keeps is the one it checked itself. The relay gives
+  that secret to nobody, since it does not have it.
+- _What rests on the relay's word._ The email shown beside a device, which it has from the hub. And a device added in one
+  browser profile and taken in another: there the key comes from the relay, after your click and your computer's check. A
+  program that runs as you could change the relay or its file, as it could use the token (below).
+- _Your computer's own check comes first, always._ Before each invite, and before a second profile takes a device, your
+  computer asks for Touch ID, your password or Windows Hello, whatever the setting of the check at Allow. A computer that
+  cannot ask adds no device: on Linux there is none to ask, so none is added there. Remove asks nothing: it only takes
+  away.
+- _What an invite lets in._ Three devices at a time that have not proved they hold the link, for half a minute each at
+  most, and three that have. The 20th device refused over an encrypted channel ends the invite (one that never finishes
+  opening its channel only holds its place), and so do 5 minutes, Cancel, a browser that closes, and a relay that stops. With no invite open, every device's connection is closed unread.
+- _What a hub can make the relay do._ Open a connection for a device it announces while an invite is open, and wait, for a
+  bounded time. An answer that is too long, late or of another shape is not read, no address it redirects to is followed,
+  and a hub that sends too much is cut off. A hub that says it has no such room is not asked again: its devices are marked
+  so, and you remove them.
+- _What is never logged._ The link's secret, the room's secret and key, a proof, a code, and a device's email. The relay's
+  log names a device by the name you see.
+
+**What an invite is, and what each browser profile keeps of a device (0.21.0).** Add a device opens an invite in the
+browser profile where you clicked, one at a time. That profile's extension decides which device is added, and nothing else
+does.
+
+- _Its secret._ 16 random bytes the extension draws once your computer's check passed. They are in the link and its QR code,
+  which Tabrika's page alone shows, and in the extension's memory: never in its storage, a log or a message to the relay.
+  They are forgotten when the invite ends: after 5 minutes, at Cancel, once a device is added, at the third wrong code, at
+  the fourth passkey or the seventh ask, when its hub is switched off here or removed, and when the relay's link or the
+  extension's own program stops. A new invite has a new secret, and the old link opens nothing.
+- _What must hold before a device waits for you._ Its proof under that secret, over its channel, the hub's address, the
+  room, the relay's key, its passkey and its name; a key of one of two kinds, in its one form; a name of 1 to 40 characters
+  with none that hides or turns text; and a passkey that hub does not have already. Anything else is refused and says
+  nothing. The email beside it is not under the proof: it is the hub's word.
+- _The code._ The extension draws it after the device asked, so a device cannot try until it gets the code it wants, and no
+  two that wait show the same one. With one device waiting, the page names it from the start. With several, it names one
+  only once you typed its code, and the button that adds it waits again from there. A code that nobody shows costs one of
+  your three tries. The code tells the phone in your hand from another device that holds the link: type the one you read
+  on your own device, never one you were sent.
+- _What the profile keeps._ In the extension's own storage, for each device: its hub's id and address, this computer's room
+  and public key there, the passkey's id and public key, its name and email, whether it is shared, and when it was added;
+  and the devices you answered Not here. None of it opens the room or a channel. A program that runs as you can read and
+  change it (below).
+- _What the relay can change of it._ It can take a device away, by listing it no more or with another key, and it can never
+  add one: a device it lists that this profile does not hold is a question to you. A list that does not read whole
+  changes nothing. Switching a hub off here forgets its devices in this profile.
+- _Who may ask._ Only your own click on Tabrika's page, on a button that has shown the same meaning for a second and a
+  half. A web page, a frame, the page of a link and a tab an agent drives are refused.
+
 **What the permissions read.** Tabrika asks for what it uses. 0.13.0 adds the first two, 0.18.0 the third, and 0.19.0 the
 fourth:
 

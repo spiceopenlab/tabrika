@@ -22,7 +22,10 @@
               <img src="../icons/tabrika.svg" width="20" height="20" alt="" />
               <h1 id="title" class="sp-bar-title" tabindex="-1">Tabrika</h1>
             </div>
-            <a id="turn" class="sp-btn sp-ghost sp-sm" href="#settings" hidden>Settings</a>
+            <a id="turn" class="sp-btn sp-ghost sp-sm" href="#settings" hidden>
+              <span id="turn-text">Settings</span>
+              <span id="turn-waits" class="sp-badge" hidden></span>
+            </a>
           </header>
           <p id="said" class="sp-sr"></p>
           <div id="notice" class="sp-alert sp-warning" hidden>
@@ -88,6 +91,8 @@
               <ul id="hubs-list" class="sp-list" data-variant="rows"></ul>
             </div>
           </section>
+          <!-- the phones and other browsers of the hubs (device-parts.ts) -->
+          <section id="devices" aria-labelledby="devices-title" hidden></section>
           <p id="version" class="sp-hint"></p>
         </div>
       </div>
@@ -136,6 +141,62 @@
           <div class="sp-row" data-gap="2" data-justify="end">
             <button id="dialog-close" type="button" class="sp-btn sp-ghost">Cancel</button>
             <button id="dialog-press" type="submit" class="sp-btn"></button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="device-dialog" class="sp-dialog" aria-labelledby="device-title">
+        <form id="device-form" class="sp-stack" data-gap="4" novalidate>
+          <div class="sp-stack" data-gap="1">
+            <h2 id="device-title" tabindex="-1">Add a device</h2>
+            <p id="device-about" class="sp-muted"></p>
+          </div>
+          <p id="device-text" hidden></p>
+          <div id="device-choices" class="sp-stack" data-gap="2" hidden></div>
+          <div id="device-alert" class="sp-alert" role="status" hidden>
+            <div class="sp-stack" data-gap="1">
+              <b id="device-alert-head"></b>
+              <span id="device-alert-text"></span>
+            </div>
+          </div>
+          <div id="device-scan" class="sp-stack" data-gap="4" hidden>
+            <p>1. Scan this with your phone, or open the link in another browser.</p>
+            <div class="sp-row" data-justify="center">
+              <!-- black on white in the dark too: a camera reads it so -->
+              <svg id="device-qr" role="img" aria-label="QR code that opens the page to add this device" shape-rendering="crispEdges">
+                <rect width="100%" height="100%" fill="white" />
+                <path id="device-qr-path" fill="black" />
+              </svg>
+            </div>
+            <div class="sp-row" data-gap="2">
+              <button id="device-copy" type="button" class="sp-btn sp-secondary sp-sm">Copy the link</button>
+              <span id="device-copied" class="sp-muted" role="status"></span>
+            </div>
+            <p>2. Sign in there by email, then use Face ID, Touch ID or Windows Hello.</p>
+          </div>
+          <p id="device-status" role="status"></p>
+          <p id="device-who" role="status"><b id="device-name"></b><span id="device-email"></span></p>
+          <div id="device-field" class="sp-field" hidden>
+            <label id="device-label" for="device-code">Type the code that device shows</label>
+            <input
+              id="device-code"
+              class="sp-input"
+              type="text"
+              inputmode="numeric"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="20"
+              placeholder="6 digits"
+              aria-describedby="device-hint device-wrong"
+            />
+            <span id="device-hint" class="sp-hint" role="status"></span>
+            <span id="device-wrong" class="sp-error" role="alert"></span>
+          </div>
+          <details id="device-again" class="sp-disclosure" hidden>
+            <summary>Show the QR code again</summary>
+          </details>
+          <div class="sp-row" data-gap="2" data-justify="end">
+            <button id="device-close" type="button" class="sp-btn sp-ghost">Cancel</button>
+            <button id="device-press" type="submit" class="sp-btn">Add this device</button>
           </div>
         </form>
       </dialog>

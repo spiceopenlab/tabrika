@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" data-sp-theme="tabrika-indigo" data-sp-mode="system" data-density="comfortable">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabrika: add this device</title>
+    <link rel="stylesheet" href="/kit/font.css" />
+    <link rel="stylesheet" href="/kit/reset.css" />
+    <link rel="stylesheet" href="/kit/tokens.css" />
+    <link rel="stylesheet" href="/kit/theme.css" />
+    <link rel="stylesheet" href="/kit/base.css" />
+    <link rel="stylesheet" href="/kit/classes.css" />
+  </head>
+  <body>
+    <main class="sp-page">
+      <div class="sp-stack" data-gap="5">
+        <!-- what changes by itself is announced -->
+        <div class="sp-stack" data-gap="5" aria-live="polite">
+          <header class="sp-page-header">
+            <h1 id="title">Add this device</h1>
+            <!-- these words stay only in a browser that does not run the page's script -->
+            <p id="lead">One moment… If nothing comes, open Safari or Chrome, and scan the code again there.</p>
+          </header>
+          <div id="notice" class="sp-alert sp-warning" hidden>
+            <div class="sp-stack" data-gap="2">
+              <b id="notice-head"></b>
+              <span id="notice-text"></span>
+            </div>
+          </div>
+        </div>
+        <div id="sign-in" class="sp-stack" data-gap="5" hidden>
+          <p>This only opens the page. Nothing is added until you type a code on your computer.</p>
+          <button id="go" type="button" class="sp-btn">Continue to sign in</button>
+          <div class="sp-stack sp-muted" data-gap="3">
+            <p id="no-code"></p>
+            <p id="inside">
+              Did this open inside a chat or a mail app? A passkey may not work there. Open Safari or Chrome yourself,
+              and scan the code on your computer again there.
+            </p>
+          </div>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="/add.js"></script>
+  </body>
+</html>

@@ -1,4 +1,5 @@
-// The extension's pages draw with the design kit alone (extension/kit, NOTICE.md there): `pnpm check` runs this.
+// The extension's pages, and those a hub serves a device (broker/page), draw with the design kit alone (extension/kit,
+// NOTICE.md there): `pnpm check` runs this.
 // It refuses a kit file that differs from the hash recorded when it was copied, and a page that uses a class the kit
 // lacks, a style of its own, or a colour. `node scripts/kit-check.ts --record` records the hashes after a new copy.
 import { createHash } from 'node:crypto';
@@ -7,7 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const KIT = 'extension/kit';
-const PAGES = 'extension/page';
+/** The folders of pages, each with where its pages load the kit from: a hub serves it at /kit/. */
+const PAGES: Readonly<Record<string, string>> = { 'extension/page': '../kit/', 'broker/page': '/kit/' };
 const HASHES = 'hashes.json';
 
 const kitFiles = (root: string): string[] =>
@@ -29,7 +31,7 @@ export const kitClasses = (css: string): Set<string> =>
   new Set([...css.matchAll(/\.(sp-[a-z0-9-]+)/g)].map(([, name]) => name ?? ''));
 
 /** Where a page draws with anything but the kit: one line each. `source` is an HTML file or a page's script. */
-export function pageProblems(file: string, source: string, classes: ReadonlySet<string>): string[] {
+export function pageProblems(file: string, source: string, classes: ReadonlySet<string>, kit = '../kit/'): string[] {
   const problems = new Set<string>();
   // comments may name anything
   const text = file.endsWith('.html')
@@ -49,7 +51,7 @@ export function pageProblems(file: string, source: string, classes: ReadonlySet<
   if (/["'`:\s]#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b|\b(?:rgba?|hsla?|oklch)\(/i.test(text))
     problems.add(`${file}: a colour of its own`);
   for (const [, href = ''] of text.matchAll(/<link\b[^>]*\bhref="([^"]*)"/g)) {
-    if (/\.css$/.test(href) && !href.startsWith('../kit/')) problems.add(`${file}: a stylesheet of its own (${href})`);
+    if (/\.css$/.test(href) && !href.startsWith(kit)) problems.add(`${file}: a stylesheet of its own (${href})`);
   }
   return [...problems];
 }
@@ -64,9 +66,13 @@ export function kitProblems(root: string): string[] {
     .map((file) => `${KIT}/${file}: not the kit's file as it was copied`);
   const css = kitFiles(root).filter((file) => file.endsWith('.css'));
   const classes = kitClasses(css.map((file) => readFileSync(join(root, KIT, file), 'utf8')).join('\n'));
-  const pages = readdirSync(join(root, PAGES)).filter((file) => /\.(?:html|ts)$/.test(file) && !file.endsWith('.d.ts'));
-  for (const file of pages.sort()) {
-    problems.push(...pageProblems(`${PAGES}/${file}`, readFileSync(join(root, PAGES, file), 'utf8'), classes));
+  for (const [folder, kit] of Object.entries(PAGES)) {
+    const pages = readdirSync(join(root, folder)).filter(
+      (file) => /\.(?:html|ts)$/.test(file) && !file.endsWith('.d.ts'),
+    );
+    for (const file of pages.sort()) {
+      problems.push(...pageProblems(`${folder}/${file}`, readFileSync(join(root, folder, file), 'utf8'), classes, kit));
+    }
   }
   return problems;
 }

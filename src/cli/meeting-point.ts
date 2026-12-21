@@ -80,7 +80,7 @@ function list(io: MeetingPointIo): number {
   const kept = damagedLists(io.home);
   const hubs = loadHubs(io.home, said(io));
   if (hubs === undefined) return 1;
-  for (const path of kept) io.err(`tabrika: a damaged list of meeting points is kept as ${path}; delete it when done`);
+  for (const path of kept) io.err(`tabrika: a damaged list is kept as ${path}; delete it when done`);
   show(io, hubs);
   return 0;
 }

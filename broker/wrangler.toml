@@ -1,5 +1,5 @@
-# The meeting point of remote pairings. Each person who wants remote pairing deploys their own, on
-# their own Cloudflare account: see README.md beside this file. It names no domain: a deploy answers at
+# The meeting point of remote pairings, and the hub of the devices a person adds. Each person who wants either deploys
+# their own, on their own Cloudflare account: see README.md beside this file. It names no domain: a deploy answers at
 # tabrika-pair.<account>.workers.dev, and a custom domain is added in Cloudflare afterwards.
 name = "tabrika-pair"
 main = "src/worker.ts"
@@ -8,12 +8,25 @@ compatibility_date = "2026-12-01"
 compatibility_flags = ["web_socket_auto_reply_to_close"]
 workers_dev = true
 
+# Devices (0.21.0) need two settings, which this file leaves to whoever deploys it: add both in Cloudflare (this Worker,
+# Settings, Variables and Secrets, type Text), as README.md's "Let people add a phone" says, and nothing here changes.
+# Without both, the hub answers no device and pairs as before. Neither is a secret.
+#   ACCESS_TEAM  the team's domain in Cloudflare Access: <team>.cloudflareaccess.com, with no https:// and no path
+#   ACCESS_AUD   the Application Audience (AUD) tag of the application in Access that covers this hub's /device
+# A deploy would delete settings added in Cloudflare; this keeps them.
+keep_vars = true
+
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "PairingRoom"
 
-# Per address (an IPv6 /64) and per Cloudflare location: 10 rooms and 300 other calls a minute (a pairing makes one room
-# and a few calls). Each namespace_id must be unique in the Cloudflare account.
+# One for each computer that adds devices.
+[[durable_objects.bindings]]
+name = "HOMES"
+class_name = "HomeRoom"
+
+# Per address (an IPv6 /64) and per Cloudflare location: 10 rooms and 300 other calls a minute (a pairing, or a computer
+# that adds devices, makes one room and a few calls). Each namespace_id must be unique in the Cloudflare account.
 [[ratelimits]]
 name = "CREATE_LIMIT"
 namespace_id = "1473601"
@@ -27,3 +40,7 @@ simple = { limit = 300, period = 60 }
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PairingRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["HomeRoom"]

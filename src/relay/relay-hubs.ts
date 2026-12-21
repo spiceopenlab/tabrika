@@ -45,6 +45,8 @@ export interface HubsHost {
   open(): readonly Pairing[];
   meetingPointAt(host: string): MeetingPoint;
   endPairing(pairing: Pairing, why: string): Promise<void>;
+  /** The devices of a hub that is not saved any more go, before any browser hears the new list (relay-devices.ts). */
+  hubsAre(hubs: readonly Hub[]): void;
   /** Sends a browser profile its live pairings and the hubs. */
   sendPairings(browser: Browser): void;
 }
@@ -97,8 +99,8 @@ export class RelayHubs {
   }
 
   /** The list changed, here or by `tabrika meeting-point`: what came through a hub that is not in it any more ends
-   * now, its connections cut and its tabs closed as at an End, the others going on; and every browser hears the new
-   * list. */
+   * now, its connections cut and its tabs closed as at an End, and its devices go (0.21.0), the others going on; and
+   * every browser hears the new list. */
   changed(): void {
     const saved = this.saved();
     if (saved !== undefined) {
@@ -109,6 +111,7 @@ export class RelayHubs {
           .endPairing(pairing, HUB_REMOVED)
           .catch((error: unknown) => log(`${pairing.agent}: the end of its pairing failed:`, error));
       }
+      this.host.hubsAre(saved);
     }
     for (const browser of this.host.browsers) this.host.sendPairings(browser);
   }

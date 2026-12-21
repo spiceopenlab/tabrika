@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en" data-sp-theme="tabrika-indigo" data-sp-mode="system" data-density="comfortable">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabrika: add this device</title>
+    <link rel="stylesheet" href="/kit/font.css" />
+    <link rel="stylesheet" href="/kit/reset.css" />
+    <link rel="stylesheet" href="/kit/tokens.css" />
+    <link rel="stylesheet" href="/kit/theme.css" />
+    <link rel="stylesheet" href="/kit/base.css" />
+    <link rel="stylesheet" href="/kit/classes.css" />
+  </head>
+  <body>
+    <main class="sp-page">
+      <div class="sp-stack" data-gap="5">
+        <!-- what changes by itself is announced -->
+        <div class="sp-stack" data-gap="5" aria-live="polite">
+          <header class="sp-page-header">
+            <h1 id="title" tabindex="-1">Add this device</h1>
+            <!-- these words stay only in a browser too old to read the page's script -->
+            <p id="lead">One moment… If nothing comes, update this browser, or open Safari or Chrome.</p>
+          </header>
+          <div id="notice" class="sp-alert sp-info" hidden>
+            <div class="sp-stack" data-gap="2">
+              <b id="notice-head"></b>
+              <span id="notice-text"></span>
+            </div>
+          </div>
+        </div>
+        <form id="form" class="sp-stack" data-gap="5" novalidate hidden>
+          <div class="sp-field">
+            <label id="name-label" for="name">Name of this device</label>
+            <input
+              id="name"
+              class="sp-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="40"
+              aria-describedby="name-hint name-wrong"
+            />
+            <span id="name-hint" class="sp-hint">Your computer lists it under this name.</span>
+            <span id="name-wrong" class="sp-error" role="alert" hidden>Give it a name of 1 to 40 letters, numbers or signs.</span>
+          </div>
+          <p id="form-text"></p>
+          <button id="create" type="submit" class="sp-btn">Create a passkey</button>
+        </form>
+        <section id="code" class="sp-card sp-section" aria-labelledby="code-title" hidden>
+          <header><h2 id="code-title" tabindex="-1">Type this code on your computer, on Tabrika's page</h2></header>
+          <div class="sp-stack" data-gap="3">
+            <p id="digits" class="sp-display sp-num" data-size="figure"></p>
+            <p id="code-text" class="sp-muted"></p>
+          </div>
+        </section>
+        <button id="press" type="button" class="sp-btn" hidden></button>
+      </div>
+    </main>
+    <script type="module" src="/device/device.js"></script>
+  </body>
+</html>

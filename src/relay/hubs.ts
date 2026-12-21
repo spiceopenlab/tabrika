@@ -7,7 +7,6 @@ import { randomBytes } from 'node:crypto';
 import {
   closeSync,
   existsSync,
-  fsyncSync,
   linkSync,
   openSync,
   readdirSync,
@@ -21,6 +20,7 @@ import { join } from 'node:path';
 import type { Hub } from '../../extension/src/protocol.ts';
 import { meetingPointHost, meetingPointPath } from './config.ts';
 import { linkBrowserSeat, type MeetingPoint, MeetingPointError, randomId, randomSecret, seatHash } from './remote.ts';
+import { codeOf, held, messageOf, patiently, pause, type Say, setAside, writeWhole } from './whole-file.ts';
 
 /** The most hubs a person may add. */
 export const HUBS_MAX = 20;
@@ -30,8 +30,7 @@ export const HUB_NAME_MAX = 40;
 /** Where the hubs are kept. */
 export const hubsPath = (home: string): string => join(home, 'hubs.json');
 
-/** Says one line about the list to whoever reads it: the relay's log, the command's stderr. */
-export type Say = (line: string) => void;
+export type { Say } from './whole-file.ts';
 
 /** A change of the list that was not made; its message is one plain sentence for the person. */
 export class HubError extends Error {}
@@ -74,11 +73,11 @@ export function loadHubs(home: string, say: Say, waitMs = LOCK_WAIT_MS): Hub[] |
   }
 }
 
-/** The lists set aside because they were damaged, which the person may delete. */
+/** The lists set aside because they were damaged, of hubs or of their devices, which the person may delete. */
 export function damagedLists(home: string): string[] {
   try {
     return readdirSync(home)
-      .filter((name) => /^(?:hubs\.json|meeting-point)\.damaged-/.test(name))
+      .filter((name) => /^(?:hubs\.json|meeting-point|devices\.json)\.damaged-/.test(name))
       .sort()
       .map((name) => join(home, name));
   } catch {
@@ -126,6 +125,9 @@ function hubIn(entry: unknown): Hub | undefined {
 
 export const hostsOf = (hubs: readonly Hub[]): Set<string> => new Set(hubs.map(({ host }) => host));
 
+/** What the person does once a list was set aside. */
+const SAVE_AGAIN = 'Save your hubs again.';
+
 /** The list once it is put right, under the lock: a damaged file set aside, and the address kept before 0.20.0 moved
  * in. That file goes only once the list holding it is on disk: a stop in between leaves both, and the next read finds
  * the host in the list already, so one hub. */
@@ -133,7 +135,7 @@ function settled(home: string, still: () => void, say: Say): Hub[] {
   const kept = readKept(home);
   if ('damaged' in kept) {
     still();
-    setAside(hubsPath(home), kept.damaged, say);
+    setAside(hubsPath(home), kept.damaged, 'hub', SAVE_AGAIN, say);
   }
   const hubs = 'damaged' in kept ? [] : kept.hubs;
   const old = meetingPointPath(home);
@@ -147,7 +149,7 @@ function settled(home: string, still: () => void, say: Say): Hub[] {
   const host = meetingPointHost(text);
   if (host === undefined) {
     still();
-    setAside(old, 'it is not an address', say);
+    setAside(old, 'it is not an address', 'hub', SAVE_AGAIN, say);
     return hubs;
   }
   const moved = hostsOf(hubs).has(host) ? hubs : [...hubs, newHub(hubs, host)];
@@ -157,13 +159,6 @@ function settled(home: string, still: () => void, say: Say): Hub[] {
   }
   rmSync(old, { force: true });
   return moved;
-}
-
-/** Renames a damaged file aside, the time in its name, and says so: never deleted, and nothing in it is guessed. */
-function setAside(path: string, why: string, say: Say): void {
-  const aside = `${path}.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-  patiently(() => renameSync(path, aside));
-  say(`${path} is damaged (${why}), so no hub is read from it: it is kept as ${aside}. Save your hubs again.`);
 }
 
 // ---- changing ------------------------------------------------------------------------------------------------------
@@ -228,23 +223,9 @@ function change<T>(home: string, say: Say, waitMs: number, make: (hubs: Hub[]) =
   });
 }
 
-/** Writes the list to a new private file, on disk, then renames it over the old one: a reader never finds half of it. */
-function write(home: string, hubs: readonly Hub[]): void {
-  const path = hubsPath(home);
-  const draft = `${path}.${process.pid}.${randomBytes(4).toString('hex')}`;
-  try {
-    const file = openSync(draft, 'wx', 0o600);
-    try {
-      writeFileSync(file, `${JSON.stringify({ v: 1, hubs }, null, 2)}\n`);
-      fsyncSync(file);
-    } finally {
-      closeSync(file);
-    }
-    patiently(() => renameSync(draft, path));
-  } finally {
-    rmSync(draft, { force: true });
-  }
-}
+/** Writes the list whole. */
+const write = (home: string, hubs: readonly Hub[]): void =>
+  writeWhole(hubsPath(home), `${JSON.stringify({ v: 1, hubs }, null, 2)}\n`);
 
 // ---- two writers at once -------------------------------------------------------------------------------------------
 
@@ -325,25 +306,6 @@ function freeStale(lock: string): void {
   }
 }
 
-/** Runs a step on a file again for a moment while another program holds it open, which only Windows refuses. */
-function patiently<T>(step: () => T): T {
-  for (let tries = 1; ; tries += 1) {
-    try {
-      return step();
-    } catch (error) {
-      if (process.platform !== 'win32' || tries >= 20 || !held(codeOf(error))) throw error;
-      pause(25);
-    }
-  }
-}
-
-const held = (code: string): boolean => ['EPERM', 'EACCES', 'EBUSY'].includes(code);
-
-/** Waits without giving the thread back: a change is one step for the program that makes it. */
-function pause(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 function textOf(path: string): string | undefined {
   try {
     return readFileSync(path, 'utf8');
@@ -351,9 +313,6 @@ function textOf(path: string): string | undefined {
     return undefined;
   }
 }
-
-const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException | undefined)?.code ?? '';
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 // ---- the check before a hub is saved -------------------------------------------------------------------------------
 

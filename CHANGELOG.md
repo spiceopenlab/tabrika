@@ -5,6 +5,21 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.21.0 (2026-12-21)
+
+- **Add your phone, or another browser, to a hub of yours.** In the Tabrika page, **Settings**, then **Add a device**:
+  confirm on your computer, scan the QR code (or open the link), sign in there by email, make a passkey, and type on
+  your computer the 6 digits the device shows. In this version a device cannot allow an agent yet: that comes next.
+- **Your computer always asks first.** A device is added only after Touch ID, your password or Windows Hello, and a
+  link works for 5 minutes and one device. Your other browsers on this computer ask once whether to take it too.
+  **Remove** takes it out of all of them.
+- **A hub signs people in by email**, with Cloudflare Access, for the pages a device opens. You choose who may sign in.
+  Agents reach the hub as before. A hub deployed before 0.21.0 needs a new deploy to take devices (broker/README.md).
+- What a device and your computer say to each other is encrypted from one to the other: the hub passes it on and cannot
+  read it. SECURITY.md says what a hub could still do, and what the check at each step proves.
+- Switching a hub off in a browser makes that browser forget its devices; removing a hub removes them all. They are kept
+  in `~/.tabrika/devices.json`, on your computer.
+
 ## 0.20.1 (2026-12-21)
 
 - **The Tabrika page is one page again, and easier to read.** What waits for you, then the agents at work, then who may

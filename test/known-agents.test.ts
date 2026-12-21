@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync, type KeyObject, sign, verify } from 'node:crypto';
 import { describe, it } from 'node:test';
+import { fromBase64url, toBase64url } from '../extension/src/bytes.ts';
 import {
   type AgentStore,
   browserKey,
   fingerprintOf,
   forget,
   forgetPlan,
-  fromBase64url,
   isSaved,
   type KeyStore,
   type KnownAgent,
@@ -22,7 +22,6 @@ import {
   save,
   signExporter,
   skeleton,
-  toBase64url,
   verifyAgent,
 } from '../extension/src/known-agents.ts';
 

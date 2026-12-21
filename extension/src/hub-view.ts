@@ -45,20 +45,25 @@ export interface WhoView {
 export function whoView(model: HomeModel, address: string, now: number): WhoView[] {
   const state = stateOf(model);
   if (state === undefined || address === SETTINGS) return [];
-  const count = (working: number, switched: boolean): string => {
+  const count = (working: number, hub?: string): string => {
     if (state.link !== 'up') return state.link === 'down' ? 'Not connected' : 'Looking for agents…';
-    if (working === 0) return 'None working';
-    return `${working} working${switched ? `. Switching off stops ${working === 1 ? 'it' : 'them'}` : ''}`;
+    // what switching the hub off does: its agents stop, and this browser forgets its phones and other browsers
+    const held = state.devices?.list.some((each) => each.hub === hub && each.here === 'yes') === true;
+    const does = [
+      ...(hub === undefined || working === 0 ? [] : [`stops ${working === 1 ? 'it' : 'them'}`]),
+      ...(held ? ['forgets its devices here'] : []),
+    ];
+    return `${working === 0 ? 'None' : working} working${does.length === 0 ? '' : `. Switching off ${does.join(' and ')}`}`;
   };
   const here = state.working.filter((each) => each.kind === 'local' || each.hub === undefined).length;
   return [
-    { key: 'here', name: 'Agents on this computer', text: count(here, false), on: true, busy: false },
+    { key: 'here', name: 'Agents on this computer', text: count(here), on: true, busy: false },
     ...state.hubs.map(({ id, on }): WhoView => {
       const working = state.working.filter((each) => each.kind === 'paired' && each.hub === id).length;
       return {
         key: hubKey(id),
         name: hubLabel(state.hubs, id),
-        text: on ? count(working, id !== '') : 'Off: its links are refused here',
+        text: on ? count(working, id === '' ? undefined : id) : 'Off: its links are refused here',
         ...(id === '' ? {} : { hub: id }),
         on,
         busy: waiting(model, hubKey(id), now),
@@ -259,6 +264,11 @@ export function hubDialogView(model: HomeModel, dialog: HubDialog): HubDialogVie
         : `This stops ${namesText(working)}, and any agent at work through it in another browser.`,
       `Links of ${host} are refused in every browser of this computer from then on. The server at ${host} stays as it ` +
         'is: Tabrika only forgets it.',
+      ...(state?.devices?.list.some((each) => each.hub === hub?.id) === true
+        ? ['The phones and other browsers added to it are removed too.']
+        : hub?.on === false && state?.devices?.how === undefined
+          ? ['A phone or another browser added to it is removed too.'] // off here, this browser lists none of them
+          : []),
     ],
     press: { text: busy ? 'Removing…' : 'Remove', busy, danger: true },
   };

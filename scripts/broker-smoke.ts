@@ -1,8 +1,10 @@
 // The meeting point's smoke test, run after each deploy of broker/: `pnpm smoke-broker <host>`, the address of the
 // meeting point you deployed (Tabrika names none of its own).
 // It makes one throwaway pairing on the live Worker, joins a control socket and one connection, passes bytes both ways,
-// re-registers both seats, confirms and ends it. Each step passes or says why; it prints no secret, and the room it makes
-// is gone at the end (or by itself 10 minutes later if a step fails).
+// re-registers both seats, confirms and ends it. Then, for devices (0.21.0), it reads whether the hub is ready for them,
+// checks that nothing of a device opens without a sign-in, and makes, opens and ends one home room. Each step passes or
+// says why; it prints no secret, and the rooms it makes are gone at the end (or by themselves 10 minutes later if a step
+// fails). It signs in nowhere, so a device that joins is checked by hand: README.md beside the Worker.
 import { createHash, randomBytes } from 'node:crypto';
 
 const host = process.argv[2] ?? '';
@@ -122,11 +124,53 @@ async function main(): Promise<void> {
   result(gone.status === 404, 'the room is gone', `${gone.status}`);
 }
 
+/** Whether a WebSocket opened at an address, as a page of `origin` would ask for it with no sign-in. */
+async function opens(path: string, origin: string): Promise<boolean> {
+  const ws = new WebSocket(`wss://${host}${path}`, { headers: { origin } } as unknown as string[]);
+  return new Promise((resolve) => {
+    ws.addEventListener('open', () => {
+      ws.close();
+      resolve(true);
+    });
+    ws.addEventListener('error', () => resolve(false));
+  });
+}
+
+async function devices(): Promise<void> {
+  const hub = await fetch(`https://${host}/v1/hub`);
+  const about = (await hub.json().catch(() => ({}))) as { v?: unknown; devices?: unknown };
+  const known = ['ready', 'no-email', 'no-keys'].includes(String(about.devices));
+  result(hub.status === 200 && about.v === 1 && known, 'the hub says whether devices can sign in', `${about.devices}`);
+  const add = await fetch(`https://${host}/add`);
+  const policy = add.headers.get('content-security-policy') ?? '';
+  result(add.status === 200 && /script-src 'self'/.test(policy), 'the page before the sign-in opens', `${add.status}`);
+  // Cloudflare Access sends it to its own sign-in page (a redirect); without Access in front, the Worker refuses it.
+  const device = await fetch(`https://${host}/device`, { redirect: 'manual' });
+  result([301, 302, 303, 307, 401, 503].includes(device.status), 'the device page needs a sign-in', `${device.status}`);
+
+  const room = randomBytes(16).toString('base64url');
+  const seat = secret();
+  const made = await post('/v1/homes', { id: room, seat: hash(seat) });
+  result(made.status === 201, 'a home room is made', `${made.status}`);
+  result((await post('/v1/homes', { id: room, seat: hash(seat) })).status === 409, 'its id is taken once');
+  const control = await socket(`/v1/homes/${room}/control`, seat);
+  control.ws.send('ping');
+  result((await control.frame((data) => data === 'pong')) === 'pong', 'the platform answers the relay’s ping');
+  result(!(await opens(`/device/socket/${room}`, `https://${host}`)), 'no device joins it without a sign-in');
+  const wrong = await post(`/v1/homes/${room}/end`, {}, secret());
+  result(wrong.status === 403, 'another seat cannot end it', `${wrong.status}`);
+  const ended = await post(`/v1/homes/${room}/end`, {}, seat);
+  result(ended.status === 200, 'its seat ends it', `${ended.status}`);
+  const code = await control.closed;
+  result(code === 4404, 'its control socket closes', `${code}`);
+}
+
 const timer = setTimeout(() => {
   result(false, 'the smoke test', 'took over 60 s');
   process.exit(1);
 }, 60_000);
 main()
+  .then(devices)
   .catch((error: unknown) => result(false, 'the smoke test', error instanceof Error ? error.message : String(error)))
   .finally(() => {
     clearTimeout(timer);

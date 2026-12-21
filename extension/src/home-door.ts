@@ -5,6 +5,8 @@ import { ASK_MS } from './grant-rules.js';
 import {
   atPage,
   badgeText,
+  type DeviceAction,
+  type DeviceResult,
   type HomeAction,
   type HomeMessage,
   type HomeParts,
@@ -50,6 +52,8 @@ export interface HomeHost {
   run(step: Exclude<HomeStep, { name: string }>): Promise<boolean>;
   /** Asks the relay for a change of the hubs, and gives its answer (hub-door.ts). */
   change(change: HubChange): Promise<HubResult>;
+  /** Does a click about the phones and other browsers of a hub, and gives how it ended (device-door.ts). */
+  device(action: DeviceAction): Promise<DeviceResult>;
 }
 
 export class Home {
@@ -146,11 +150,12 @@ export class Home {
   }
 
   /** Answers the page: its state, or how its click ended; `null` in a tab an agent has or had, or that is debugged. A
-   * change of the hubs waits outside the clicks' turn: the relay may take half a minute to check an added one, and a
-   * Stop must not wait for it. */
-  private async answer(from: number | 'panel', asked: HomeMessage): Promise<HomeState | HubResult | null> {
+   * change of the hubs or of their devices waits outside the clicks' turn: the relay may take half a minute to check an
+   * added hub, and a minute to ask the computer, and a Stop must not wait for it. */
+  private async answer(from: number | 'panel', asked: HomeMessage): Promise<HomeState | DeviceResult | null> {
     if (from !== 'panel' && !(await this.host.mayAnswerIn(from))) return null;
     if (asked.kind === 'home') return this.state();
+    if (isDeviceAction(asked)) return this.host.device(asked);
     if (isHubAction(asked)) {
       const change = hubChangeOf(asked, await this.state());
       return typeof change === 'string' ? change : this.host.change(change);
@@ -172,6 +177,13 @@ export class Home {
   }
 }
 
+const isDeviceAction = (asked: HomeAction | HubAction | DeviceAction): asked is DeviceAction =>
+  asked.kind === 'deviceInvite' ||
+  asked.kind === 'deviceAdd' ||
+  asked.kind === 'deviceClose' ||
+  asked.kind === 'deviceTrust' ||
+  asked.kind === 'deviceNotHere' ||
+  asked.kind === 'deviceRemove';
 const isHubAction = (asked: HomeAction | HubAction): asked is HubAction =>
   asked.kind === 'hubAdd' || asked.kind === 'hubRename' || asked.kind === 'hubRemove';
 

@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.20.1 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.21.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.20.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.21.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -181,7 +181,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.20.1 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.21.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -302,8 +302,8 @@ itself. All of it is on one page (0.20.1), with **Settings** behind the link at 
 - **Allowed before:** the agents whose key you saved and the names you allowed on this computer that are not at work,
   each with **Forget**.
 - **Settings:** a name for this browser (40 characters at most; only this page shows it, and it stays on this
-  computer), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, and Tabrika's
-  version.
+  computer), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, **Phones and
+  other browsers** (0.21.0; [how to add one](#a-meeting-point-of-your-own)), and Tabrika's version.
 
 The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
 and what to run, and shows no agent as if it were at work.
@@ -491,6 +491,8 @@ your computer once: it turns on only if you pass, and otherwise stays off and a 
   link. For a first change, the site stays at Read.
 - If your computer cannot ask right now, the page says so and waits: untick the item to go on without it.
 - Unticking it asks your computer first, while it can ask. SECURITY.md says what the check proves and what it does not.
+- Adding a phone or another browser to a hub (0.21.0) always asks your computer, ticked or not. A computer that cannot
+  ask, as on Linux, adds none.
 - If the check ever refuses everything, delete the file `os-check` in Tabrika's folder (`~/.tabrika/os-check`, or
   `%LOCALAPPDATA%\Tabrika\os-check` on Windows): that turns it off.
 
@@ -609,6 +611,30 @@ What the agent prints, new with 0.12.0:
 Your browsers then take remote links on the addresses saved here only. `tabrika meeting-point` shows them; with one
 saved, `tabrika meeting-point --off` turns remote pairing off. broker/README.md has the terminal way and the details.
 
+**Before you add a phone or another browser (0.21.0)**, the meeting point needs a sign-in by email, which whoever
+deployed it sets once in Cloudflare: [broker/README.md](broker/README.md) has each step. Until then it pairs as before
+and answers no device.
+
+**Adding a phone or another browser (0.21.0).** In this version you can add one to a hub, see it and remove it; it
+cannot allow an agent. Tabrika's page lists them under **Phones and other browsers**, for the hubs that are on in this
+browser:
+
+1. **Add a device.** Your computer asks for Touch ID, your password or Windows Hello, then the page shows a QR code and
+   **Copy the link**. They work for 5 minutes, and for one device.
+2. On the phone, scan the code and sign in by email. In another browser, open the link. The page there makes a passkey
+   with Face ID, Touch ID or Windows Hello, then shows a code like `482 915`.
+3. Type that code on Tabrika's page, look at the device's name and email, and click **Add this device**.
+
+- You may close Tabrika's page meanwhile: opened again, it shows the same invite. **Cancel**, a third wrong code, a fourth
+  device that asks, or Tabrika stopping ends it. **Try again** makes a new one.
+- In your other browser profiles the page asks about that device once: **Yes, here too**, which asks your computer again,
+  or **Not here**.
+- **Remove** takes it out of every browser of this computer at once. The passkey stays on the phone, among its passwords:
+  delete it there.
+- Switching a hub off in a browser makes that browser forget the hub's devices. Your other browsers keep them.
+- **Its hub no longer knows this computer** means the server lost what it kept, or was set up again: remove the device,
+  then add it again.
+
 **Several, kept apart (0.20.0).** Tabrika's own page calls a meeting point a **hub**: they are the same thing. Save one
 for work and one for yourself, each deployed on its own account, up to 20, each with a name of 1 to 40 characters:
 
@@ -635,6 +661,9 @@ tabrika meeting-point --off personal.example.net   # removes that one; with seve
 - No hub learns that you saved another ([SECURITY.md](SECURITY.md)).
 - They are kept in `~/.tabrika/hubs.json`. A list Tabrika cannot read is renamed beside it (`hubs.json.damaged-…`),
   never deleted, and the command says so: save your hubs again.
+- The phones and other browsers you add to them (0.21.0) are kept in `~/.tabrika/devices.json`, which only you can read,
+  up to 10 for each hub. Removing a hub removes its devices; renaming it keeps them. A list Tabrika cannot read is renamed
+  beside it in the same way, and the relay's log says so: add them again.
 
 ### When the connection drops
 

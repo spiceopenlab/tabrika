@@ -1,5 +1,6 @@
 // The Tabrika extension: a thin, privileged transport. It attaches the debugger to tabs, runs Chrome DevTools Protocol
 // commands, opens and closes background tabs, and reports what happens. The relay decides everything else.
+
 import {
   ENDED_STATES,
   type LocalAnswer,
@@ -13,6 +14,8 @@ import {
   writeTabs,
 } from './allow-tabs.js';
 import { BUILD } from './build.js';
+import { fromBase64url } from './bytes.js';
+import { Devices, devicesFailed } from './device-door.js';
 import { claim, claimsOf, DOWNLOAD_CLOCK_SLACK_MS, pickDownload } from './downloads.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
 import { FirstTicks } from './first-ticks.js';
@@ -54,7 +57,6 @@ import {
   type ForgetStep,
   forgetPlan,
   forget as forgetSaved,
-  fromBase64url,
   isSaved,
   type KnownAgent,
   listAgents,
@@ -169,6 +171,7 @@ function connect(): void {
     said = {};
     relayPort = undefined;
     hubs.lost();
+    devices.lost();
     linkKeys.clear();
     lostPairPages();
     // a first-write Allow the relay was asked about and has not answered waits for the next connection (0.13.1)
@@ -267,6 +270,7 @@ async function perform(request: Request): Promise<unknown> {
     case 'pairings':
       relayPort = request.port;
       hubsHeard(request);
+      devices.heard(request).catch(devicesFailed);
       await checkHeard(request.osCheck);
       osAsking = false; // the list comes once the relay took a change of the check, or refused it
       // the Forgets the relay may not have heard go again with this connection's first list, until it lists them no more
@@ -298,6 +302,16 @@ async function perform(request: Request): Promise<unknown> {
       return null;
     case 'hubChanged':
       await hubs.answered(request);
+      return null;
+    case 'deviceHello':
+      return devices.hello(request);
+    case 'deviceKnock':
+      return devices.knock(request);
+    case 'deviceChanged':
+      devices.answered(request);
+      return null;
+    case 'inviteOver':
+      devices.over(request);
       return null;
     case 'signExporter':
       return signFor(request);
@@ -978,6 +992,13 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
 let relayPort: number | undefined;
 /** The hubs the person saved, whose remote links the extension takes while they are on in this profile (hub-door.ts). */
 const hubs = new Hubs({ connected: () => port !== undefined && listedOnce, send, moved: () => home.moved() });
+/** The phones and other browsers of those hubs this profile holds, and the invite that adds one (device-door.ts). */
+const devices = new Devices({
+  connected: () => port !== undefined && listedOnce,
+  send,
+  hubs: () => hubs.onHere(),
+  moved: () => home.moved(),
+});
 
 watchCardTabs({
   relay: () => ({ port: relayPort, hubs: hubs.hosts() }),
@@ -2254,6 +2275,7 @@ async function homeParts(): Promise<HomeParts> {
     return agent === undefined ? [] : [agent];
   });
   const standing = (pairing: string, site: string) => firstWrites.standing(pairing, site);
+  const { devices: added, adding } = await devices.forPage(new Set(list.flatMap(({ id, on }) => (on ? [id] : []))));
   return {
     link: linkNow(),
     pairings: livePairings,
@@ -2263,6 +2285,8 @@ async function homeParts(): Promise<HomeParts> {
     local,
     saved,
     hubs: list,
+    devices: added,
+    adding,
     older,
     unread,
     own,
@@ -2279,7 +2303,10 @@ async function homeStep(step: Exclude<HomeStep, { name: string }>): Promise<bool
   }
   if ('hub' in step) {
     if (!(await hubs.switch(step.hub, step.on))) return false;
-    if (!step.on) await closeHubCards(step.hub);
+    if (!step.on) {
+      await closeHubCards(step.hub);
+      await devices.hubOff(step.hub);
+    }
   } else if ('send' in step) send(step.send);
   else if ('forgetKey' in step) await forgetKnown(step.forgetKey);
   else if ('forgetLocal' in step) await forgetLocal(step.forgetLocal);
@@ -2294,6 +2321,7 @@ const home = new Home({
   openTab: openCard,
   run: homeStep,
   change: (change) => hubs.ask(change),
+  device: (action) => devices.clicked(action),
 });
 home.listen();
 setTimeout(() => home.moved(), LINK_WAIT_MS);

@@ -59,7 +59,10 @@ export interface Operations {
    * switch, sent again once the relay took the person's `osCheck`. An extension of 0.20.0 that hears `meetingPoint` and
    * no `hubs` (an older relay) takes it as one hub, on unless the person switched it off there, and offers no add,
    * rename or remove; one that hears neither, from an older relay with none saved, or `hubsUnread`, from one that cannot
-   * read its list now, knows nothing of them and forgets nothing. */
+   * read its list now, knows nothing of them and forgets nothing. An
+   * extension of 0.21.0 or later also hears `relay`, the relay's version, and `devices`, every device of every saved hub;
+   * `devices` is left out while the relay cannot read its file, and the extension then forgets none. It keeps those of
+   * the hubs on in its profile, drops one it holds that is no longer listed, and never adds one from this list. */
   pairings: {
     request: {
       port: number;
@@ -68,6 +71,8 @@ export interface Operations {
       hubsUnread?: true;
       meetingPoint?: string;
       osCheck?: OsCheck;
+      relay?: string;
+      devices?: Device[];
     };
     result: null;
   };
@@ -75,6 +80,26 @@ export interface Operations {
    * request's own, as in `closeTabs`); `why`, one plain sentence, when nothing was changed. The new list came just
    * before, with `pairings`. Only the extension that sent the ask gets it. */
   hubChanged: { request: { ask: string; hub?: string; why?: string }; result: null };
+  /** Answers a `deviceChange` (0.21.0) by its `ask`, sent only to the extension that asked: `why`, one plain sentence,
+   * when nothing was changed; else `invite`, what an invite's link needs beside the extension's own secret, or `device`,
+   * the device to keep, its key as the relay holds it. A new list, when there is one, came just before. */
+  deviceChanged: {
+    request: { ask: string; why?: string; invite?: { room: string; key: string; until: string }; device?: Device };
+    result: null;
+  };
+  /** A device opened a channel with this profile's invite of hub `hub` (0.21.0) and says it holds it: `h`, the hash of
+   * its channel's handshake, and `proof` (device-knock.ts, `helloHolds`). Sent only to the extension that opened the
+   * invite, as the next two are. `taken` false closes that device's connection. */
+  deviceHello: { request: { hub: string; hello: { h: string; proof: string } }; result: { taken: boolean } };
+  /** That device asks to be added (0.21.0). `taken`: the extension checked it and waits for the person to type its code,
+   * which `salt` and `h` give (device-knock.ts, `deviceCode`). */
+  deviceKnock: {
+    request: { hub: string; knock: DeviceKnock };
+    result: { taken: false } | { taken: true; salt: string };
+  };
+  /** This profile's invite of hub `hub` ended in the relay (0.21.0), its time over or its room gone: `why`, one plain
+   * sentence. The extension forgets the invite's secret. */
+  inviteOver: { request: { hub: string; why: string }; result: null };
   /** A pairing ended (0.11.0): the extension closes every tab of pairing `pairing` and answers once they are closed,
    * and the relay sends the pairings without it only after that answer, or after 5 seconds; the extension drops the
    * pairing's rules once its tabs are closed. The pairing's id is `pairing`, never `id`, which is the request's own.
@@ -183,6 +208,56 @@ export interface Hub {
  * of an added host as `tabrika meeting-point <host>`, and names a hub by its id, never by its place in a list. */
 export type HubChange =
   { add: { name: string; host: string } } | { rename: { id: string; name: string } } | { remove: { id: string } };
+
+/** A phone or another browser the person added to a hub (0.21.0), as the relay keeps it. `hub`: the hub's id; `room` and
+ * `relayKey`: this computer's room on that hub and the key its page knows this computer by; `credential`, `alg` and
+ * `key`: its passkey's id, kind (-7 or -257) and public key (SPKI DER); all base64url but the numbers. `email` signed in
+ * on the hub. `shared`: the passkey may be on the person's other devices too. `added` and `used`: ISO 8601. `addedIn`:
+ * the browser it was added in, as the home page names it. `mine`: this profile's extension told the relay it holds it.
+ * `lost`: its hub no longer knows this computer, so it can reach it no more. */
+export interface Device {
+  hub: string;
+  room: string;
+  relayKey: string;
+  credential: string;
+  alg: number;
+  key: string;
+  shared: boolean;
+  name: string;
+  email: string;
+  added: string;
+  used: string;
+  addedIn: string;
+  mine: boolean;
+  lost: boolean;
+}
+
+/** A device's ask to be added (0.21.0). `knock`: the relay's own id of it; `email`: who signed in on the hub, on the
+ * hub's word; `h`: its channel's handshake hash; `proof`: over all but `email` (device-knock.ts, `knockHolds`). */
+export interface DeviceKnock {
+  knock: string;
+  email: string;
+  h: string;
+  name: string;
+  credential: string;
+  alg: number;
+  key: string;
+  shared: boolean;
+  proof: string;
+}
+
+/** What a page of the extension changes of the devices (0.21.0). `invite`: opens an invite for hub `hub`, after the
+ * computer's own check; `end`: ends it, and `why` is what its devices hear: the person stopped it, too many wrong codes,
+ * or too many devices. `save`: keeps the device of knock `knock`; then `held` says the extension keeps its key, and only
+ * then is it added, or the relay drops it. `trust`: gives this profile a device added in another, after the computer's
+ * check, and `held` says it keeps it. `remove`: removes it for every profile. */
+export type DeviceChange =
+  | { invite: { hub: string } }
+  | { end: { hub: string; why: 'stopped' | 'tries' | 'devices' } }
+  | { save: { hub: string; knock: string } }
+  | { held: { hub: string; credential: string } }
+  | { trust: { hub: string; credential: string } }
+  | { remove: { hub: string; credential: string } };
 
 /** The check at Allow (0.13.1): whether the person turned it on, and whether this computer can ask Touch ID or Windows
  * Hello now. */
@@ -396,6 +471,9 @@ export type Event =
   | { event: 'firstWriteConfirm'; pairing: string; site: string }
   /** The person added, renamed or removed a hub on a page of the extension (0.20.0): the relay answers `hubChanged`
    * with the same `ask`, a value of the extension's own, and takes one change at a time. */
-  | { event: 'hubChange'; ask: string; change: HubChange };
+  | { event: 'hubChange'; ask: string; change: HubChange }
+  /** The person changed the devices of a hub on the home page (0.21.0): the relay answers `deviceChanged` with the same
+   * `ask`. `save`, `held` and `end` count only from the extension that opened the invite. */
+  | { event: 'deviceChange'; ask: string; change: DeviceChange };
 
 export type ExtensionMessage = Reply | Event;

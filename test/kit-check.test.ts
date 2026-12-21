@@ -12,11 +12,24 @@ const root = mkdtempSync(join(tmpdir(), 'tabrika-kit-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 cpSync(join(repo, 'extension', 'kit'), join(root, 'extension', 'kit'), { recursive: true });
 mkdirSync(join(root, 'extension', 'page'));
+mkdirSync(join(root, 'broker', 'page'), { recursive: true });
 const page = join(root, 'extension', 'page', 'a.html');
 const good = '<link rel="stylesheet" href="../kit/classes.css"><button class="sp-btn sp-secondary">Stop</button>';
 
 describe('the pages and the design kit', () => {
   it("holds this repository's own kit files and pages", () => assert.deepEqual(kitProblems(repo), []));
+
+  it('holds the pages a hub serves to the same rules, with the kit where the hub serves it', () => {
+    const served = join(root, 'broker', 'page', 'b.html');
+    writeFileSync(served, good.replace('../kit/', '/kit/'));
+    assert.deepEqual(kitProblems(root), []);
+    writeFileSync(served, good.replace('sp-secondary', 'sp-nothing'));
+    assert.deepEqual(kitProblems(root), [
+      'broker/page/b.html: the kit has no class sp-nothing',
+      'broker/page/b.html: a stylesheet of its own (../kit/classes.css)',
+    ]);
+    rmSync(served);
+  });
 
   it('refuses a kit file changed by one byte, one more file, or one missing', () => {
     writeFileSync(page, good);

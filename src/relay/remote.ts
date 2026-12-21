@@ -190,7 +190,8 @@ export class HttpMeetingPoint implements MeetingPoint {
   }
 }
 
-function wsFrames(ws: WebSocket): FrameSocket {
+/** An open WebSocket as the relay's code reads it. */
+export function wsFrames(ws: WebSocket): FrameSocket {
   const frames: FrameSocket = {
     send: (data, done) => ws.send(data, { binary: typeof data !== 'string' }, done),
     close: (code, reason) => ws.close(code, reason),

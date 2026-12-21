@@ -13,7 +13,7 @@ import type { Env } from '../platform/system.ts';
 import { compare, VERSION } from '../version/version.ts';
 import { Agent } from './agent.ts';
 import { KEY_ASK_MS, keyEvent, pairingEvent } from './allow.ts';
-import { OS_FAILED, osEnd, osLook, osSwitch } from './allow-check.ts';
+import { OS_FAILED, osAsk, osEnd, osLook, osSwitch } from './allow-check.ts';
 import {
   type AllowState,
   allowState,
@@ -39,6 +39,7 @@ import {
   sitesText,
   takeSites,
 } from './grant.ts';
+import { type HomeHub, HttpHomeHub } from './home-hub.ts';
 import { hostsOf } from './hubs.ts';
 import { checkLaterProof, KEYS_ALPN, KEYS_SINCE, KeyCard, relayProof } from './key-proof.ts';
 import { ExtensionLink } from './link.ts';
@@ -60,6 +61,7 @@ import {
   TOO_MANY,
 } from './pairing.ts';
 import { localNetworkRefusal } from './policy.ts';
+import { RelayDevices } from './relay-devices.ts';
 import { RelayHubs } from './relay-hubs.ts';
 import { reloadAsk } from './reload-ask.ts';
 import {
@@ -182,6 +184,8 @@ export interface RelayOptions {
   ownCommandMs?: number;
   /** Where remote pairings meet (tests pass one in memory); else the meeting point at each pairing's own host. */
   meetingPoint?: MeetingPointSource;
+  /** The hub at each host, as its devices reach this computer (0.21.0; tests pass one in memory). */
+  homeHub?: (host: string) => HomeHub;
   /** How long the relay waits for the browser's answer to an ask about a new local agent name (`LOCAL_ANSWER_MS`). */
   localAskMs?: number;
   /** How long a local agent's connection waits for the browser's answer before it is answered 503 (`LOCAL_HOLD_MS`). */
@@ -201,7 +205,11 @@ export interface RelayOptions {
   uploads?: Partial<UploadLimits>;
   /** How long a request but a file's may take to arrive whole (`REQUEST_MS`, Node's own limit). */
   requestMs?: number;
+  /** How often the relay looks for what ran out (`SWEEP_MS`): pairings, links that wait, invites and their devices. */
+  sweepMs?: number;
 }
+
+const SWEEP_MS = 1_000;
 
 /** One command of an agent connects several times in a row: newer code waits until none has been connected this long,
  * so an update never lands between two connections of one command. */
@@ -300,10 +308,12 @@ export class Relay {
   private readonly allow: AllowState;
   /** The connections of each live pairing, closed when it ends. */
   private readonly pairedAgents = new Map<string, Set<Agent>>();
-  /** Ends pairings past their time, every second. */
+  /** Ends pairings and invites past their time, every second. */
   private sweeper: NodeJS.Timeout | undefined;
   /** The hubs the person saved, and their changes (relay-hubs.ts). */
   private readonly hubs: RelayHubs;
+  /** The phones and other browsers the person added to them (relay-devices.ts). */
+  private readonly devices: RelayDevices;
   /** The meeting points of live remote pairings, by host. */
   private readonly meetingPoints = new Map<string, MeetingPoint>();
   /** The relay's end of each remote link whose card waits, and of each live remote pairing (remote.ts). */
@@ -345,7 +355,17 @@ export class Relay {
       open: () => this.pairings.open(),
       meetingPointAt: (host) => this.meetingPointAt(host),
       endPairing: (pairing, why) => this.endPairing(pairing, why),
+      hubsAre: (list) => this.devices.hubsAre(list),
       sendPairings: (browser) => this.sendPairings(browser),
+    });
+    this.devices = new RelayDevices({
+      home: config.home,
+      browsers: this.browsers,
+      saved: () => this.hubs.saved(),
+      hubAt: options.homeHub ?? ((host) => new HttpHomeHub(host)),
+      confirm: (text, stop) => osAsk(this.allow, text, stop),
+      sendPairings: (browser) => this.sendPairings(browser),
+      now: () => (options.clock ?? Date.now)(),
     });
     const hubs = this.hubs.saved();
     this.pairings = new Pairings(
@@ -401,6 +421,8 @@ export class Relay {
     // that fails above removes nothing of the first's.
     const swept = this.uploads.sweep(new Set(this.pairings.allowed().map(({ id }) => id)));
     if (swept > 0) log(`removed the uploads of ${swept} pairing(s) that ended`);
+    // The devices the same: the relay that holds the port is the one that writes them.
+    this.devices.start();
     this.extensions = await listenForExtensions(this.config, (socket) => void this.connectExtension(socket));
     log(`Tabrika relay on 127.0.0.1:${this.config.port}, extensions on ${this.extensions.where}`);
     const idleMs = this.options.idleMs ?? IDLE_MS;
@@ -409,7 +431,8 @@ export class Relay {
     this.sweeper = setInterval(() => {
       this.pairings.sweep();
       this.endSilentRemotes();
-    }, 1000);
+      this.devices.sweep();
+    }, this.options.sweepMs ?? SWEEP_MS);
     this.sweeper.unref();
     // Confirmed remote pairings meet their agents again through the meeting point.
     for (const pairing of this.pairings.allowed()) if (pairing.remote !== undefined) this.startRemote(pairing);
@@ -417,9 +440,9 @@ export class Relay {
 
   /** Newer code for this relay or an extension that can take it, and agents connected but silent for `idleMs` with no
    * command waiting: closes their connections and holds new ones back (503) until the quiet rule has restarted the relay
-   * or asked the extensions to reload, as when the last agent leaves. */
+   * or asked the extensions to reload, as when the last agent leaves. Never while a person is adding a device. */
   private takeNewerCodeUnderIdleAgents(idleMs: number): void {
-    if (this.closing || this.updating || this.wss.clients.size === 0) return;
+    if (this.closing || this.updating || this.wss.clients.size === 0 || this.devices.busy) return;
     const agents = [...this.agents];
     const lastWork = Math.max(this.heard, ...agents.map((agent) => agent.settledAt));
     if (performance.now() - lastWork < idleMs || agents.some((agent) => agent.busy)) return;
@@ -445,9 +468,10 @@ export class Relay {
     clearInterval(this.idle);
     clearInterval(this.sweeper);
     for (const end of this.remotes.values()) end.stop();
+    const told = this.devices.stop();
     for (const client of this.wss.clients) client.terminate();
     for (const browser of this.browsers) browser.link.close();
-    await Promise.all([new Promise((resolve) => this.http.close(resolve)), this.extensions?.close()]);
+    await Promise.all([new Promise((resolve) => this.http.close(resolve)), this.extensions?.close(), told]);
   }
 
   browserNames(): string[] {
@@ -673,6 +697,10 @@ export class Relay {
         this.hubs
           .asked(browser, event)
           .catch((error: unknown) => log(`${browser.name}: a change of the hubs was not answered:`, error));
+      else if (event.event === 'deviceChange')
+        this.devices
+          .asked(browser, event)
+          .catch((error: unknown) => log(`${browser.name}: a change of the devices was not answered:`, error));
       else passOn(event);
     };
     browser.onForgetLocal = (agent) => this.forgotLocal(browser, agent);
@@ -709,6 +737,7 @@ export class Relay {
     }
     link.onClose = () => {
       this.browsers.splice(this.browsers.indexOf(browser), 1);
+      this.devices.gone(browser);
       browser.close();
       log(`${browser.name} disconnected`);
     };
@@ -970,12 +999,14 @@ export class Relay {
   }
 
   /** Once nobody has worked for a while: the moment to take newer code, in this relay first (the new one asks the
-   * extensions as they connect again), else in the extensions. */
+   * extensions as they connect again), else in the extensions. A person who is adding a device then is not cut off: it
+   * looks again a moment later. */
   private armQuiet(): void {
     if (this.wss.clients.size > 0) return;
     clearTimeout(this.quiet);
     this.quiet = setTimeout(() => {
       this.updating = false; // agents may connect again: to this relay, or to the new one it restarts as
+      if (this.devices.busy && !this.closing) return this.armQuiet();
       if (this.wss.clients.size > 0 || this.closing || this.restartIfStale()) return;
       for (const browser of this.browsers) this.askToReload(browser);
     }, this.options.quietMs ?? QUIET_MS);
@@ -1164,9 +1195,9 @@ export class Relay {
     return false;
   }
 
-  /** Sends a browser profile its port, the hubs whose remote links it takes (none unless the person saved one) and its
-   * live pairings, for its icon menu and its page, with the check at Allow (0.13.1): whether it is on, and whether the
-   * computer could ask at the last look; an extension older than 0.7.0 gets none. */
+  /** Sends a browser profile its port, the hubs whose remote links it takes (none unless the person saved one), their
+   * devices (0.21.0) and its live pairings, for its icon menu and its page, with the check at Allow (0.13.1): whether it
+   * is on, and whether the computer could ask at the last look; an extension older than 0.7.0 gets none. */
   private sendPairings(browser: Browser): void {
     if (browser.install === '') return;
     const hubs = this.hubs.saved();
@@ -1188,6 +1219,7 @@ export class Relay {
         port: this.config.port,
         list,
         ...this.hubs.told(browser, hubs),
+        ...this.devices.told(browser),
         osCheck,
       })
       .catch((error: unknown) => log(`${browser.name}: its pairings were not sent:`, error));

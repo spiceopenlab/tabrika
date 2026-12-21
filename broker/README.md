@@ -1,24 +1,38 @@
 # The meeting point
 
-The Cloudflare Worker that remote pairings meet through. Tabrika names none of its own: whoever wants an agent on
-another computer to use their browser deploys this on their own Cloudflare account, then saves its address with
-`tabrika meeting-point <host>`. An agent that runs anywhere and a browser's Tabrika each connect to it, and it passes
-encrypted bytes between them. It never sees a key, a page or a
-token. One Durable Object holds each pairing: it keeps two hashes and nothing else, its sockets sleep when idle, and it
-deletes itself when the pairing ends, at the latest 7 days and 10 minutes after it was made.
+The Cloudflare Worker that remote pairings meet through, and, from 0.21.0, the one a phone is added through. Tabrika's
+own page calls it a **hub**. Tabrika names none of its own: whoever wants an agent on another computer to use their
+browser, or wants to add a phone, deploys this on their own Cloudflare account, then saves its address with
+`tabrika meeting-point <host>`.
 
-- `src/room.ts`: the logic, with no Workers import, tested by `node --test test/broker.test.ts`.
-- `src/worker.ts`: the Worker's routes and the Durable Object (`PairingRoom`).
+- **For a pairing**, an agent that runs anywhere and a browser's Tabrika each connect to it, and it passes encrypted
+  bytes between them. It never sees a key, a page or a token. One Durable Object holds each pairing: it keeps two hashes
+  and nothing else, its sockets sleep when idle, and it deletes itself when the pairing ends, at the latest 7 days and
+  10 minutes after it was made.
+- **For a phone or another browser**, it serves the page that device opens, checks the email it signs in with, and
+  passes sealed bytes between that page and the person's computer. One Durable Object holds each computer that adds
+  devices: it keeps the hash of a secret and the hash of an email, never the email. It deletes itself with the last
+  device, 10 minutes after it was made when none was added, or 90 days after the computer was last there. Until its
+  owner sets the sign-in below, it answers no device, and pairs as before.
+
+The files:
+
+- `src/room.ts` and `src/home.ts`: the logic of the two rooms, with no Workers import, tested by
+  `node --test test/broker.test.ts test/home-room.test.ts`.
+- `src/access.ts`: who signed in, read from the token Cloudflare Access signs (`test/access.test.ts`).
+- `src/worker.ts`: the Worker's addresses and the two Durable Objects (`PairingRoom`, `HomeRoom`).
+- `src/files.ts` and `src/page.generated.ts`: the page a device opens, written from `page/` by
+  `node scripts/broker-page.ts`.
 - `src/types.ts`: the few Workers types it uses, so it needs no dependency.
-- `wrangler.toml`: the Worker `tabrika-pair`, its Durable Object, and its custom domain.
+- `wrangler.toml`: the Worker `tabrika-pair` and its two Durable Objects.
 
 ## What it stops, and what it does not
 
 - Only a seat's secret opens a socket, and only the two sockets of one connection meet. When both seats re-register
   after the first handshake, every socket opened with the link's secrets closes and those secrets work no more.
-- A web page is refused, a body is read only up to 2 KiB, and each address may make 10 rooms and 300 other calls a
-  minute. Cloudflare counts this per location, so it slows a flood without stopping it. A room nobody confirms deletes
-  itself after 10 minutes.
+- Under `/v1/` a web page is refused, a body is read only up to 2 KiB, and each address may make 10 rooms and 300 other
+  calls a minute. Cloudflare counts this per location, so it slows a flood without stopping it. A room nobody confirms
+  deletes itself after 10 minutes.
 - When both seats re-register, it closes the relay's control socket and the first connection too (code 4004). The relay
   reconnects with its new secret, and an agent that gets 503 ("the browser is not connected") retries for a few
   seconds.
@@ -26,15 +40,23 @@ deletes itself when the pairing ends, at the latest 7 days and 10 minutes after 
   browser's seat. The 6-digit check number is the defence: the agent and the person's Tabrika page each show one, and
   they differ when anyone sits in between. The skill tells the agent to work only once the person says the numbers
   match.
+- Every address of a device (`/device`) needs a sign-in by email, and the Worker checks it itself: the token Cloudflare
+  Access signs, its signature, its team, its application and its end. No header that only names an email is read. So the
+  Worker's second address (`workers.dev`) opens nothing either.
+- A device's socket opens for this server's own page alone, for the email the first device came with, at most 12 at once
+  and 10 minutes each. A signed-in device that reaches a room is still a stranger to the computer until its person types
+  its code there.
+- It serves the page a device runs. So whoever can deploy this Worker (the account's members, its API tokens, the Git
+  repository its Deploy button connects) can change what that page shows and sends: see [SECURITY.md](../SECURITY.md).
 
 ## Deploy your own
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/spiceopenlab/tabrika/tree/main/broker)
 
-1. Click the button, sign in to Cloudflare and click Deploy. It makes the Worker `tabrika-pair` and its Durable Object
-   `PairingRoom` on your account, at `tabrika-pair.<your account>.workers.dev`. The Workers Free plan covers it.
-2. Optional, a name of your own: in Cloudflare, open the Worker, then Settings, Domains & Routes, Add, Custom domain, and
-   type a name in a domain of that account, e.g. `tabrika.example.com`.
+1. Click the button, sign in to Cloudflare and click Deploy. It makes the Worker `tabrika-pair` and its two Durable
+   Objects on your account, at `tabrika-pair.<your account>.workers.dev`. The Workers Free plan covers it.
+2. Optional, a name of your own: in Cloudflare, open the Worker, then Settings, Domains & Routes, Add, Custom domain,
+   and type a name in a domain of that account, e.g. `tabrika.example.com`.
 3. On the computer whose browser agents will use: `tabrika meeting-point <its address>`. Tabrika checks that it answers,
    then your browsers take remote links on that address. From 0.20.0 you may save several, each with a name
    (`--name Work`); Tabrika's page calls each a hub, and none of them learns of another.
@@ -44,3 +66,50 @@ From a terminal instead of the button, in this folder: `pnpm dlx wrangler@4.175.
 `pnpm dlx wrangler@4.175.0 deploy`. To take it down: delete the Worker in Cloudflare, or
 `pnpm dlx wrangler@4.175.0 delete --name tabrika-pair`; every pairing made through it then ends, and
 `tabrika meeting-point --off <its address>` stops your browsers waiting for its links.
+
+**Deployed before 0.21.0?** Run the same two commands in this folder of a newer clone. The deploy adds the second
+Durable Object by itself, asks nothing else, and pairings go on.
+
+## Let people add a phone (0.21.0)
+
+A phone signs in by email before it sees anything. Cloudflare Access sends the code and keeps the list of who may, and
+it is set once, in Cloudflare's dashboard:
+
+1. Give the hub a name in a domain of your Cloudflare account (step 2 above), and save it in Tabrika under that name:
+   `tabrika meeting-point tabrika.example.com`. Access covers names of a domain that is active on your account; none of
+   Cloudflare's pages says whether it can cover one path of a `workers.dev` address, which this needs.
+2. Open **Zero Trust**. The first time, choose a team name: your team's domain is `<team>.cloudflareaccess.com`. The
+   name shows later under Zero Trust, Settings.
+3. Turn on the code by email: Zero Trust, **Integrations**, **Identity providers**, **Add new identity provider**,
+   **One-time PIN**. A new team does not have it by itself.
+4. Zero Trust, **Access controls**, **Applications**, **Create new application**, **Self-hosted and private**. Make one
+   for this hub alone.
+5. **Add public hostname**: the hub's name, with the path `device`.
+6. **Add public hostname** again: the same name, with the path `device/*`. Both are needed: a wildcard does not cover
+   the path above it. Never add the whole name: computers and agents call `/v1/` with no sign-in, and it would shut them
+   out.
+7. **Access policies**: one policy, action **Allow**, that includes **Emails** (each address) or **Emails ending in**
+   (`@example.com`). Everyone else is refused by default.
+8. Sign-in: select **One-time PIN** alone.
+9. **Session Duration**: 24 hours or less. Leave the policy's own duration the same as the application's: where it has
+   one, that one counts.
+10. **Cookie settings** (under Additional settings; another of Cloudflare's pages calls it Advanced settings): turn
+    **HttpOnly** on. It is off by default. Leave the others as they are.
+11. **Create**. Then edit the application and copy its **Application Audience (AUD) Tag**, under Additional settings.
+12. Tell the Worker: **Workers & Pages**, this Worker, **Settings**, **Variables and Secrets**, **Add**, type Text,
+    twice: `ACCESS_TEAM`, your team's domain (`<team>.cloudflareaccess.com`, with no `https://`), and `ACCESS_AUD`, the
+    tag. Then **Deploy**. Neither is a secret, and a later `wrangler deploy` keeps both.
+13. Check it. `https://<hub>/v1/hub` says `{"v":1,"devices":"ready"}`: `no-email` means one of the two settings is
+    missing, `no-keys` that the team's domain is not one or could not be read. In a private window,
+    `https://<hub>/device` asks for an email. A pairing link still opens with none.
+
+What to know once it is on:
+
+- **An address you take off the list keeps what it had until its session ends**, 24 hours at most: Access reads the list
+  again only then. **Remove**, on Tabrika's own page, counts at once.
+- **The email opens the page, and adds nothing.** A device is added by the person at their computer: they pass its own
+  check, and type the code the device shows.
+- **Do not use the Worker's own Access tab** (Protect this Worker behind Access). It covers every address, `/v1/`
+  included, and Cloudflare refuses a WebSocket there. If your account protects all its Workers that way, this hub needs
+  to be left out of it.
+- **To stop devices**, delete the two settings: the hub answers none from then on, and pairings go on.

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
+import { type HomeRole, homeTags, ownerHash } from '../broker/src/home.ts';
+import { PAGE_FILES } from '../broker/src/page.generated.ts';
 import {
   type Answer,
   type Kept,
@@ -13,8 +15,9 @@ import {
   tagsOf,
   UNCONFIRMED_MS,
 } from '../broker/src/room.ts';
-import type { DurableObjectState, Env, WorkerWebSocket } from '../broker/src/types.ts';
-import worker, { addressKey, PairingRoom } from '../broker/src/worker.ts';
+import type { DurableObjectNamespace, DurableObjectState, Env, WorkerWebSocket } from '../broker/src/types.ts';
+import worker, { addressKey, HomeRoom, PairingRoom } from '../broker/src/worker.ts';
+import { AUDIENCE, FakeTeam, newKey } from './access-team.ts';
 
 const AGENT = 'a'.repeat(43);
 const BROWSER = 'b'.repeat(43);
@@ -269,65 +272,148 @@ describe('the meeting point room', () => {
   });
 });
 
-describe('the meeting point worker', () => {
-  class FakeWebSocket implements WorkerWebSocket {
-    readonly sent: (string | ArrayBuffer)[] = [];
-    closed: number | undefined;
-    attachment: unknown;
-    readyState = 1;
-    send(data: string | ArrayBuffer): void {
-      if (this.readyState !== 1) throw new Error('not open');
-      this.sent.push(data);
-    }
-    close(code?: number): void {
-      if (this.readyState !== 1) throw new Error('not open');
-      this.closed = code ?? 1005;
-      this.readyState = 2;
-    }
-    serializeAttachment(value: unknown): void {
-      this.attachment = structuredClone(value);
-    }
-    deserializeAttachment(): unknown {
-      return this.attachment;
-    }
+/** A socket of the platform. `other` is its other side, in a pair the Worker made: what the room sent it is in the
+ * room's own side. */
+class FakeWebSocket implements WorkerWebSocket {
+  readonly sent: (string | ArrayBuffer)[] = [];
+  closed: number | undefined;
+  attachment: unknown;
+  readyState = 1;
+  other: FakeWebSocket | undefined;
+  send(data: string | ArrayBuffer): void {
+    if (this.readyState !== 1) throw new Error('not open');
+    this.sent.push(data);
   }
+  close(code?: number): void {
+    if (this.readyState !== 1) throw new Error('not open');
+    this.closed = code ?? 1005;
+    this.readyState = 2;
+  }
+  serializeAttachment(value: unknown): void {
+    this.attachment = structuredClone(value);
+  }
+  deserializeAttachment(): unknown {
+    return this.attachment;
+  }
+}
 
-  function env(limits: Partial<Pick<Env, 'CREATE_LIMIT' | 'CALL_LIMIT'>> = {}) {
-    const rooms = new Map<string, { room: PairingRoom; ctx: DurableObjectState }>();
-    const kept: Env = {
-      ...limits,
-      ROOMS: {
-        idFromName: (name: string) => name,
-        get: (id: unknown) => {
-          const name = String(id);
-          let found = rooms.get(name);
-          if (found === undefined) {
-            const data = new Map<string, unknown>();
-            const sockets: { ws: WorkerWebSocket; tags: string[] }[] = [];
-            const ctx: DurableObjectState = {
-              storage: {
-                get: async <T>(key: string) => data.get(key) as T | undefined,
-                put: async <T>(key: string, value: T) => void data.set(key, structuredClone(value)),
-                deleteAll: async () => data.clear(),
-                setAlarm: async () => {},
-                deleteAlarm: async () => {},
-              },
-              acceptWebSocket: (ws, tags = []) => void sockets.push({ ws, tags }),
-              // Like the platform, it lists closing and closed sockets too.
-              getWebSockets: (tag) => sockets.filter((s) => tag === undefined || s.tags.includes(tag)).map((s) => s.ws),
-            };
-            found = { room: new PairingRoom(ctx), ctx };
-            rooms.set(name, found);
-          }
-          const { room } = found;
-          return { fetch: (request: Request) => room.fetch(request) };
-        },
-      },
-    };
-    return { env: kept, rooms };
+/** What Cloudflare's runtime has and Node lacks: a pair of sockets, the platform's own answer to a text, and an answer
+ * that hands a socket over. */
+class FakePair {
+  readonly 0 = new FakeWebSocket();
+  readonly 1 = new FakeWebSocket();
+  constructor() {
+    this[0].other = this[1];
   }
-  const at = (path: string, init: RequestInit = {}) => new Request(`https://tabrika.example.com${path}`, init); // any host: the Worker names none
-  const seat = (secret: string) => ({ authorization: `Seat ${secret}` });
+}
+class FakeAutoResponse {
+  readonly request: string;
+  readonly response: string;
+  constructor(request: string, response: string) {
+    this.request = request;
+    this.response = response;
+  }
+}
+const NodeResponse = globalThis.Response;
+class WorkerResponse extends NodeResponse {
+  readonly webSocket: FakeWebSocket | undefined;
+  constructor(
+    body?: ConstructorParameters<typeof Response>[0],
+    init: ResponseInit & { webSocket?: FakeWebSocket } = {},
+  ) {
+    const { webSocket, ...plain } = init;
+    super(body, plain.status === 101 ? { ...plain, status: 200 } : plain);
+    if (plain.status === 101) Object.defineProperty(this, 'status', { value: 101 });
+    this.webSocket = webSocket;
+  }
+}
+
+/** The platform under one Durable Object. */
+function platform() {
+  const data = new Map<string, unknown>();
+  const sockets: { ws: WorkerWebSocket; tags: string[] }[] = [];
+  const state: { alarm: number | undefined; auto: unknown; answered: Map<WorkerWebSocket, Date> } = {
+    alarm: undefined,
+    auto: undefined,
+    answered: new Map(),
+  };
+  const ctx: DurableObjectState = {
+    storage: {
+      get: async <T>(key: string) => data.get(key) as T | undefined,
+      put: async <T>(key: string, value: T) => void data.set(key, structuredClone(value)),
+      deleteAll: async () => data.clear(),
+      setAlarm: async (at) => {
+        state.alarm = at;
+      },
+      deleteAlarm: async () => {
+        state.alarm = undefined;
+      },
+    },
+    acceptWebSocket: (ws, tags = []) => void sockets.push({ ws, tags }),
+    // Like the platform, it lists closing and closed sockets too.
+    getWebSockets: (tag) => sockets.filter((s) => tag === undefined || s.tags.includes(tag)).map((s) => s.ws),
+    setWebSocketAutoResponse: (pair) => {
+      state.auto = { ...pair };
+    },
+    getWebSocketAutoResponseTimestamp: (ws) => state.answered.get(ws) ?? null,
+  };
+  return { ctx, data, state };
+}
+
+/** The Durable Objects of one class, by name. */
+function objects<T extends { fetch(request: Request): Promise<Response> }>(make: (ctx: DurableObjectState) => T) {
+  const rooms = new Map<string, { room: T } & ReturnType<typeof platform>>();
+  const names: DurableObjectNamespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      const name = String(id);
+      let found = rooms.get(name);
+      if (found === undefined) {
+        const under = platform();
+        found = { room: make(under.ctx), ...under };
+        rooms.set(name, found);
+      }
+      const { room } = found;
+      return { fetch: (request: Request) => room.fetch(request) };
+    },
+  };
+  return { rooms, names };
+}
+
+function env(settings: Omit<Env, 'ROOMS' | 'HOMES'> = {}) {
+  const pairings = objects((ctx) => new PairingRoom(ctx));
+  const homes = objects((ctx) => new HomeRoom(ctx));
+  const kept: Env = { ...settings, ROOMS: pairings.names, HOMES: homes.names };
+  return { env: kept, rooms: pairings.rooms, homes: homes.rooms };
+}
+
+before(() => {
+  Object.assign(globalThis, {
+    WebSocketPair: FakePair,
+    WebSocketRequestResponsePair: FakeAutoResponse,
+    Response: WorkerResponse,
+  });
+});
+after(() => {
+  globalThis.Response = NodeResponse;
+});
+
+/** A binding that lets each address make so many calls. */
+function limit(max: number) {
+  const counts = new Map<string, number>();
+  return {
+    limit: async ({ key }: { key: string }) => {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return { success: (counts.get(key) ?? 0) <= max };
+    },
+  };
+}
+
+const HOST = 'tabrika.example.com'; // any host: the Worker names none
+const at = (path: string, init: RequestInit = {}, host = HOST) => new Request(`https://${host}${path}`, init);
+const seat = (secret: string) => ({ authorization: `Seat ${secret}` });
+
+describe('the meeting point worker', () => {
   const ID = 'R'.repeat(22);
 
   async function created() {
@@ -400,13 +486,6 @@ describe('the meeting point worker', () => {
   });
 
   it('slows down an address past its limits', async () => {
-    const counts = new Map<string, number>();
-    const limit = (max: number) => ({
-      limit: async ({ key }: { key: string }) => {
-        counts.set(`${max}:${key}`, (counts.get(`${max}:${key}`) ?? 0) + 1);
-        return { success: (counts.get(`${max}:${key}`) ?? 0) <= max };
-      },
-    });
     const { env: rooms } = env({ CREATE_LIMIT: limit(1), CALL_LIMIT: limit(2) });
     const from = (ip: string, init: RequestInit = {}) => ({
       ...init,
@@ -427,8 +506,8 @@ describe('the meeting point worker', () => {
   });
 
   it('keeps each socket role on the socket, so a woken room passes bytes and closes the other end', async () => {
-    const { env: rooms, rooms: objects } = await created();
-    const found = objects.get(ID);
+    const { env: rooms, rooms: made } = await created();
+    const found = made.get(ID);
     assert.ok(found);
     const { room, ctx } = found;
     const accept = (role: Role) => {
@@ -458,5 +537,312 @@ describe('the meeting point worker', () => {
     assert.equal(control.closed, 4001);
     const end = await worker.fetch(at(`/v1/pairings/${ID}/end`, { method: 'POST', headers: seat(BROWSER) }), rooms);
     assert.equal(end.status, 404, 'the room is gone');
+  });
+});
+
+describe('the hub’s addresses for devices', () => {
+  const ROOM = 'H'.repeat(22);
+  const SECRET = 's'.repeat(43);
+  const SOCKET = `/device/socket/${ROOM}`;
+  const EMAIL = 'ana@example.com';
+  const [KEY, OTHER_KEY] = [newKey('key-1'), newKey('key-2')];
+  let teams = 0;
+
+  /** A hub whose owner set the sign-in, each time with a team of its own: the Worker keeps a team's keys. */
+  function hub(settings: Omit<Env, 'ROOMS' | 'HOMES'> = {}, host = HOST) {
+    teams += 1;
+    const team = new FakeTeam(`team-${teams}`, [KEY]);
+    mock.method(globalThis, 'fetch', team.fetch);
+    const made = env({ ACCESS_TEAM: team.domain, ACCESS_AUD: AUDIENCE, ...settings });
+    const ask = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
+      worker.fetch(at(path, { ...init, headers }, host), made.env);
+    const signed = (more: Record<string, unknown> = {}) => ({
+      'cf-access-jwt-assertion': team.token(team.claims(Date.now(), more)),
+    });
+    /** What a page of the hub opens a socket with. */
+    const upgrade = { upgrade: 'websocket', origin: `https://${host}` };
+    const create = async (seatOf = SECRET) =>
+      ask('/v1/homes', {}, { method: 'POST', body: JSON.stringify({ id: ROOM, seat: await seatHash(seatOf) }) });
+    /** The room's own side of a socket it opened. */
+    const socket = async (answer: Promise<Response>): Promise<FakeWebSocket> => {
+      const given = await answer;
+      const kept = given instanceof WorkerResponse ? given.webSocket?.other : undefined;
+      assert.ok(kept, `${given.status} ${given.status === 101 ? '' : await given.text()}`);
+      return kept;
+    };
+    const control = () => socket(ask(`/v1/homes/${ROOM}/control`, { upgrade: 'websocket', ...seat(SECRET) }));
+    const join = (more: Record<string, unknown> = {}) => socket(ask(SOCKET, { ...upgrade, ...signed(more) }));
+    return { ...made, team, ask, signed, upgrade, create, socket, control, join };
+  }
+  const texts = (ws: FakeWebSocket) => ws.sent.map((data) => JSON.parse(String(data)) as Record<string, unknown>);
+
+  it('says whether devices can sign in, and no more', async () => {
+    const says = async (made: ReturnType<typeof hub>) => {
+      const answer = await made.ask('/v1/hub');
+      assert.equal(answer.status, 200);
+      return answer.json();
+    };
+    assert.deepEqual(await says(hub()), { v: 1, devices: 'ready' });
+    assert.deepEqual(await says(hub({ ACCESS_AUD: '' })), { v: 1, devices: 'no-email' });
+    assert.deepEqual(await says(hub({ ACCESS_TEAM: '' })), { v: 1, devices: 'no-email' });
+    const wrong = hub({ ACCESS_TEAM: 'https://team.cloudflareaccess.com' });
+    assert.deepEqual(await says(wrong), { v: 1, devices: 'no-keys' });
+    assert.equal(wrong.team.asked.length, 0, 'nothing is asked of an address that is not a team’s');
+    const silent = hub();
+    silent.team.answers = () => Promise.reject(new Error('silent'));
+    assert.deepEqual(await says(silent), { v: 1, devices: 'no-keys' });
+    assert.equal((await hub().ask('/v1/hub', { origin: `https://${HOST}` })).status, 403);
+    assert.equal((await hub().ask('/v1/hub', {}, { method: 'POST' })).status, 404);
+    const slow = hub({ CALL_LIMIT: limit(1) });
+    assert.equal((await slow.ask('/v1/hub')).status, 200);
+    assert.equal((await slow.ask('/v1/hub')).status, 429);
+  });
+
+  it('serves the public files to anyone, and each of the others to a signed-in request alone', async () => {
+    const { ask, signed } = hub();
+    const own = (path: string) => path === '/device' || path.startsWith('/device/');
+    assert.ok(Object.keys(PAGE_FILES).some(own));
+    assert.ok(['/add', '/add.js'].every((path) => Object.hasOwn(PAGE_FILES, path)));
+    for (const [path, { type, body, base64 }] of Object.entries(PAGE_FILES)) {
+      const plain = await ask(path);
+      assert.equal(plain.status, own(path) ? 401 : 200, path);
+      const given = own(path) ? await ask(path, signed()) : plain;
+      assert.equal(given.status, 200, path);
+      assert.equal(given.headers.get('content-type'), type);
+      const bytesOf = Buffer.from(body, base64 === true ? 'base64' : 'utf8');
+      assert.ok(Buffer.from(await given.arrayBuffer()).equals(bytesOf), path);
+      assert.equal(
+        given.headers.get('content-security-policy'),
+        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; " +
+          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      );
+      for (const [name, value] of Object.entries({
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'cross-origin-opener-policy': 'same-origin',
+        'permissions-policy': 'publickey-credentials-create=(self), publickey-credentials-get=(self)',
+        'cache-control': path.startsWith('/kit/') ? 'public, max-age=3600' : 'no-store',
+      })) {
+        assert.equal(given.headers.get(name), value, `${path} ${name}`);
+      }
+      assert.equal(given.headers.get('access-control-allow-origin'), null, path);
+    }
+  });
+
+  it('refuses every other sign-in, at the page, its email and its socket, and says only to sign in', async () => {
+    const made = hub();
+    const { team, homes, ask, upgrade } = made;
+    await made.create();
+    const claims = (more: Record<string, unknown> = {}) => team.claims(Date.now(), more);
+    const good = team.token(claims());
+    const jwt = (token: string) => ({ 'cf-access-jwt-assertion': token });
+    const over = jwt(team.token(claims({ exp: Math.floor(Date.now() / 1000) - 1 })));
+    const refused: Record<string, Record<string, string>> = {
+      'no token': {},
+      'another application': jwt(team.token(claims({ aud: ['f'.repeat(64)] }))),
+      'past its end': over,
+      'another key': jwt(team.token(claims(), { key: OTHER_KEY })),
+      'another key under a known name': jwt(team.token(claims(), { key: { ...OTHER_KEY, kid: KEY.kid } })),
+      'not RS256': jwt(team.confused(claims())),
+      'no signature': jwt(team.unsigned(claims())),
+      'only a header with an email': { 'cf-access-authenticated-user-email': EMAIL },
+      'a header that does not hold beside a good cookie': { ...over, cookie: `CF_Authorization=${good}` },
+    };
+    for (const [what, headers] of Object.entries(refused)) {
+      for (const path of ['/device', '/device/me', '/device/device.js', '/device/nothing.js', SOCKET]) {
+        const answer = await ask(path, { ...(path === SOCKET ? upgrade : {}), ...headers });
+        assert.equal(answer.status, 401, `${what} at ${path}`);
+        assert.match(await answer.text(), /^Sign in to this hub first/);
+      }
+    }
+    assert.deepEqual(homes.get(ROOM)?.ctx.getWebSockets(), [], 'no socket was opened');
+    assert.equal((await ask('/device', { cookie: `CF_Authorization=${good}` })).status, 200);
+  });
+
+  it('gives a signed-in device its email from its token alone', async () => {
+    const { ask, signed, upgrade, create, control, socket } = hub();
+    const forged = {
+      'cf-access-authenticated-user-email': 'mallory@example.com',
+      'x-tabrika-device': encodeURIComponent(JSON.stringify({ room: ROOM, email: 'mallory@example.com', until: 9e15 })),
+    };
+    const me = await ask('/device/me', { ...signed({ email: ' Ana@Example.com' }), ...forged });
+    assert.deepEqual(await me.json(), { email: EMAIL });
+    assert.equal(me.headers.get('cache-control'), 'no-store');
+    await create();
+    const relay = await control();
+    await socket(ask(SOCKET, { ...upgrade, ...signed(), ...forged }));
+    assert.equal(texts(relay)[0]?.email, EMAIL);
+    for (const path of ['device', `socket/${ROOM}`]) {
+      const answer = await ask(`/v1/homes/${ROOM}/${path}`, { upgrade: 'websocket', ...seat(SECRET), ...forged });
+      assert.equal(answer.status, 404, 'no address of the relay leads to a device’s end');
+    }
+    assert.equal(texts(relay).length, 1);
+  });
+
+  it('opens a device’s socket for the hub’s own page alone', async () => {
+    const made = hub();
+    const { ask, signed } = made;
+    await made.create();
+    await made.control();
+    for (const origin of [
+      `https://${HOST}.evil.example`,
+      `http://${HOST}`,
+      `https://${HOST}:8443`,
+      `https://evil.${HOST}`,
+      'https://tabrika-pair.someone.workers.dev',
+      'null',
+      '',
+    ]) {
+      const headers = { upgrade: 'websocket', origin, ...signed() };
+      assert.equal((await ask(SOCKET, headers)).status, 403, JSON.stringify(origin));
+      assert.equal((await ask('/device/me', { origin, ...signed() })).status, 403, JSON.stringify(origin));
+    }
+    assert.equal((await ask(SOCKET, { upgrade: 'websocket', ...signed() })).status, 403, 'no page at all');
+    assert.equal((await ask(SOCKET, { origin: `https://${HOST}`, ...signed() })).status, 426);
+    assert.equal((await made.join()).closed, undefined);
+    const slow = hub({ CALL_LIMIT: limit(0) });
+    assert.equal((await slow.ask(SOCKET, { ...slow.upgrade, ...slow.signed() })).status, 429);
+  });
+
+  it('opens a room for the email its first device came with, however it is written, and for no other', async () => {
+    const { create, control, join, homes } = hub();
+    await create();
+    const relay = await control();
+    const room = homes.get(ROOM)?.room;
+    await room?.webSocketMessage(relay, JSON.stringify({ own: await ownerHash(ROOM, EMAIL) }));
+    assert.equal((await join({ email: 'Ana@Example.com' })).closed, undefined);
+    assert.equal((await join({ email: 'ben@example.com' })).closed, 4403);
+    assert.deepEqual(
+      texts(relay).map(({ email }) => email),
+      [EMAIL],
+    );
+  });
+
+  it('opens nothing on the Worker’s second address without a sign-in', async () => {
+    const host = 'tabrika-pair.someone.workers.dev';
+    const { ask, signed, create, control, join, homes, upgrade } = hub({}, host);
+    await create();
+    await control();
+    assert.equal((await ask('/device')).status, 401);
+    assert.equal((await ask('/device/me')).status, 401);
+    assert.equal((await ask(SOCKET, upgrade)).status, 401);
+    const elsewhere = await ask(SOCKET, { ...upgrade, origin: `https://${HOST}`, ...signed() });
+    assert.equal(elsewhere.status, 403, 'nor for the page of the first one');
+    assert.equal(homes.get(ROOM)?.ctx.getWebSockets('device').length, 0);
+    assert.equal((await join()).closed, undefined);
+  });
+
+  it('serves no device page on a hub with no sign-in set, and works as before', async () => {
+    const { ask, signed, team, upgrade } = hub({ ACCESS_TEAM: '', ACCESS_AUD: '' });
+    for (const path of ['/device', '/device/me', '/device/device.js', SOCKET]) {
+      const answer = await ask(path, { ...upgrade, ...signed() });
+      assert.equal(answer.status, 503, path);
+      assert.match(await answer.text(), /not ready for devices/);
+    }
+    assert.equal(team.asked.length, 0);
+    assert.equal((await ask('/add')).status, 200);
+    for (const made of [hub({ ACCESS_TEAM: '', ACCESS_AUD: '' }), hub()]) {
+      assert.equal((await made.ask(`/pair/${'I'.repeat(22)}`)).status, 200);
+      const body = JSON.stringify({ id: ROOM, agentSeat: await seatHash(AGENT), browserSeat: await seatHash(BROWSER) });
+      assert.equal((await made.ask('/v1/pairings', {}, { method: 'POST', body })).status, 201);
+    }
+  });
+
+  it('answers 404 at any other address', async () => {
+    const { ask, signed } = hub();
+    for (const path of [
+      '/',
+      '/add/',
+      '/add.html',
+      '/kit/',
+      '/kit/missing.css',
+      '/devices',
+      '/Device',
+      '//device',
+      '/page.generated.ts',
+      '/constructor',
+      '/v1',
+      '/v1/homes/short/control',
+      `/v1/homes/${ROOM}`,
+      `/v1/homes/${ROOM}/create`,
+      `/v1/homes/${ROOM}/seat`,
+    ]) {
+      assert.equal((await ask(path)).status, 404, path);
+      assert.equal((await ask(path, signed())).status, 404, path);
+      const fromPage = await ask(path, { origin: `https://${HOST}` });
+      assert.equal(fromPage.status, path.startsWith('/v1/') ? 403 : 404, path);
+    }
+    for (const path of ['/device/', '/device/device.html', '/device/socket/short', '/device/socket/', '/device/add']) {
+      assert.equal((await ask(path)).status, 401, path);
+      assert.equal((await ask(path, signed())).status, 404, path);
+    }
+    assert.equal((await ask('/add', {}, { method: 'POST', body: '' })).status, 404);
+    assert.equal((await ask('/device', signed(), { method: 'POST', body: '' })).status, 404);
+  });
+
+  it('gives a room to its relay’s seat alone, and none to a web page', async () => {
+    const { ask, create, homes } = hub({ CREATE_LIMIT: limit(3), CALL_LIMIT: limit(6) });
+    const body = JSON.stringify({ id: ROOM, seat: await seatHash(SECRET) });
+    const fromPage = await ask('/v1/homes', { origin: `https://${HOST}` }, { method: 'POST', body });
+    assert.equal(fromPage.status, 403);
+    assert.equal((await ask('/v1/homes', {}, { method: 'POST', body: '{"id":"short"}' })).status, 400);
+    assert.equal(homes.size, 0);
+    assert.equal((await create()).status, 201);
+    assert.equal((await create('t'.repeat(43))).status, 409, 'an id that has a room');
+    assert.equal((await create()).status, 429, 'it counts what it refused too');
+    const call = (path: string, headers: Record<string, string>, init: RequestInit = {}) =>
+      ask(`/v1/homes/${ROOM}/${path}`, headers, init);
+    const upgrade = { upgrade: 'websocket' };
+    assert.equal((await call('control', { ...upgrade, ...seat('x'.repeat(43)) })).status, 403);
+    assert.equal((await call('control', seat(SECRET))).status, 426);
+    assert.equal((await call('control', { ...upgrade, ...seat(SECRET), origin: `https://${HOST}` })).status, 403);
+    assert.equal((await call(`c/${CONNECTION}`, { ...upgrade, ...seat(SECRET) })).status, 409);
+    assert.equal((await call('end', seat('x'.repeat(43)), { method: 'POST' })).status, 403);
+    assert.equal((await call('end', seat(SECRET), { method: 'POST' })).status, 200);
+    assert.equal((await call('control', { ...upgrade, ...seat(SECRET) })).status, 404);
+    assert.equal((await call('control', { ...upgrade, ...seat(SECRET) })).status, 429);
+  });
+
+  it('passes a device’s frames through a room the platform put to sleep between them', async () => {
+    const { ask, create, control, join, socket, homes } = hub();
+    await create();
+    const relay = await control();
+    const device = await join();
+    const id = String(texts(relay)[0]?.open);
+    const end = await socket(ask(`/v1/homes/${ROOM}/c/${id}`, { upgrade: 'websocket', ...seat(SECRET) }));
+    const found = homes.get(ROOM);
+    assert.ok(found);
+    const { ctx, state, data } = found;
+    assert.deepEqual(state.auto, { request: 'ping', response: 'pong' }, 'the platform answers a ping by itself');
+    assert.ok(!JSON.stringify([...data.values(), device.attachment]).includes('@'), 'no email is kept');
+    const woken = new HomeRoom(ctx);
+    await woken.webSocketMessage(device, bytes('message one'));
+    await woken.webSocketMessage(end, bytes('message two'));
+    assert.deepEqual([end.sent.length, device.sent.length], [1, 2]);
+    device.readyState = 3;
+    await woken.webSocketClose(device);
+    assert.equal(end.closed, 1000);
+    const second = await join();
+    await woken.webSocketError(relay);
+    assert.equal(second.closed, 4503, 'its computer is gone');
+    assert.equal((await join()).closed, 4503);
+    state.alarm = undefined;
+    await woken.webSocketMessage(relay, JSON.stringify({ end: true }));
+    assert.deepEqual([data.size, state.alarm], [0, undefined]);
+  });
+
+  it('reads when a computer last pinged from the platform', async () => {
+    const { create, control, join, homes } = hub();
+    await create();
+    const relay = await control();
+    const found = homes.get(ROOM);
+    assert.ok(found);
+    relay.serializeAttachment({ kind: 'control', opened: Date.now() - 3_600_000 } satisfies HomeRole);
+    found.state.answered.set(relay, new Date());
+    assert.equal((await join()).closed, undefined);
+    found.state.answered.set(relay, new Date(Date.now() - 120_000));
+    assert.equal((await join()).closed, 4503);
+    assert.equal(relay.closed, 4408);
+    assert.deepEqual(homeTags(relay.attachment as HomeRole), ['control']);
   });
 });

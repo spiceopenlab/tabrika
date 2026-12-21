@@ -56,7 +56,7 @@ export interface Known {
 export interface View {
   said: string;
   notice?: { title?: string; text: string };
-  turn?: { text: string; href: string };
+  turn?: { text: string; href: string; waits?: string };
   asks: Ask[];
   working?: { rows: Agent[]; none?: string; stopAll?: Button };
   known: Known[];
