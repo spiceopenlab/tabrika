@@ -1,8 +1,8 @@
-// What the home page says of the hubs (0.20.0): a hub's own card with its switch, the list of them in the settings, and
-// the dialogs that add, rename and remove one. No browser call here, so the tests run it in Node, and the page loads the
+// What the home page says of the hubs (0.20.0): who may ask to use this browser, with each hub's switch, the list of the
+// hubs in the settings, and the dialogs that add, rename and remove one. No browser call here, so the tests run it in Node, and the page loads the
 // built file as it is (page/hub-dialog.ts and page/home-page.ts).
 import type { HomeHub, HomeState, HubAction, HubResult } from './home.ts';
-import { cleanName, type HomeModel, hubKey, hubLabel, plain, tabAt, waiting } from './home-view.js';
+import { cleanName, type HomeModel, hubKey, hubLabel, plain, SETTINGS, waiting } from './home-view.js';
 import { hubHost } from './hubs.js';
 
 const HOST_MAX = 253;
@@ -27,77 +27,75 @@ const atWorkThrough = (state: HomeState, hub: string): string[] => [
 /** The page's state, once it has one. */
 const stateOf = ({ state }: HomeModel): HomeState | undefined => (typeof state === 'string' ? undefined : state);
 
-// ---- a hub's own card ----------------------------------------------------------------------------------------------
+// ---- who may ask to use this browser -------------------------------------------------------------------------------
 
-/** The card on a hub's tab: its switch, and what a click on it does, said before the click. */
-export interface HubCardView {
-  hub: string;
-  title: string;
+/** One who may ask: this computer's own agents, or a saved hub's, with its switch; `text`: how many work now, and what
+ * switching it off does to them. An older relay's one hub has no switch, and neither has this computer. */
+export interface WhoView {
+  key: string;
+  name: string;
+  text: string;
+  /** The hub's id, with its switch. */
+  hub?: string;
   on: boolean;
   busy: boolean;
-  text: string;
 }
 
-/** The card of the hub whose tab `address` names; none on another tab, nor for an older relay's one hub, which has no
- * switch. */
-export function hubCard(model: HomeModel, address: string, now: number): HubCardView | undefined {
+/** Who may ask to use this browser, on the page's first view. */
+export function whoView(model: HomeModel, address: string, now: number): WhoView[] {
   const state = stateOf(model);
-  const tab = state === undefined ? undefined : tabAt(state, address);
-  if (state === undefined || typeof tab !== 'object') return undefined;
-  const hub = state.hubs.find(({ id }) => id !== '' && id === tab.hub);
-  if (hub === undefined) return undefined;
-  const { id, on } = hub;
-  const host = plain(hub.host, HOST_MAX);
-  const working = atWorkThrough(state, id);
-  const stops = working.length === 0 ? '' : `stops ${namesText(working)}, at work through it now, and `;
-  return {
-    hub: id,
-    title: `In this browser, ${plain(state.browser.typed ?? state.browser.own, 120)}`,
-    on,
-    busy: waiting(model, hubKey(id), now),
-    text: on
-      ? `Links of ${host} open here, and you answer each one. Switching this off ${stops}refuses its links here. Your ` +
-        'other hubs and the agents on this computer go on.'
-      : `Links of ${host} are refused in this browser. Switching this on lets its agents ask to use it: you still ` +
-        'answer each link, and choose its sites.',
+  if (state === undefined || address === SETTINGS) return [];
+  const count = (working: number, switched: boolean): string => {
+    if (state.link !== 'up') return state.link === 'down' ? 'Not connected' : 'Looking for agents…';
+    if (working === 0) return 'None working';
+    return `${working} working${switched ? `. Switching off stops ${working === 1 ? 'it' : 'them'}` : ''}`;
   };
+  const here = state.working.filter((each) => each.kind === 'local' || each.hub === undefined).length;
+  return [
+    { key: 'here', name: 'Agents on this computer', text: count(here, false), on: true, busy: false },
+    ...state.hubs.map(({ id, on }): WhoView => {
+      const working = state.working.filter((each) => each.kind === 'paired' && each.hub === id).length;
+      return {
+        key: hubKey(id),
+        name: hubLabel(state.hubs, id),
+        text: on ? count(working, id !== '') : 'Off: its links are refused here',
+        ...(id === '' ? {} : { hub: id }),
+        on,
+        busy: waiting(model, hubKey(id), now),
+      };
+    }),
+  ];
 }
 
 // ---- the list of them ----------------------------------------------------------------------------------------------
 
-/** The card "Your hubs". `changes`: the relay takes a change of them now. */
+/** The hubs in the settings. `text`: what a hub is while none is saved, and how to update for a relay that cannot change
+ * them; `changes`: the relay takes a change of them now. A list it cannot read is the page's notice (home-view.ts). */
 export interface HubsView {
-  text: string;
-  rows: { key: string; hub: string; name: string; host: string; about: string; note: string }[];
+  text?: string;
+  rows: { key: string; hub: string; name: string; text: string; about: string }[];
   changes: boolean;
 }
 
+const NONE =
+  'A hub is a Tabrika server of your own: agents on other computers send you their links through it. Without one, only ' +
+  'agents on this computer can use your browser.';
 const OLDER = 'To add, rename or remove a hub here, update Tabrika on this computer: run in a terminal: tabrika update';
 
-const UNREAD =
-  'Tabrika could not read your list of hubs, so their links are refused here. To see why, run in a terminal: ' +
-  'tabrika meeting-point';
-
-/** The hubs in the settings, or on the page with no hub, where it says what one is for; none on another tab. */
+/** The hubs in the settings; none on the page's first view. */
 export function hubsCard(model: HomeModel, address: string): HubsView | undefined {
   const state = stateOf(model);
-  const tab = state === undefined ? undefined : tabAt(state, address);
-  if (state === undefined || (tab !== 'settings' && tab !== 'all')) return undefined;
-  const none =
-    'A hub is a Tabrika server of your own: agents on other computers send you their links through it. Without one, ' +
-    'only agents on this computer can use your browser.';
-  const some = 'Agents on other computers send you their links through these. No hub learns of another.';
-  const text = state.hubs.length === 0 ? none : some;
+  if (state === undefined || address !== SETTINGS) return undefined;
+  const none = state.hubs.length === 0 && state.unread !== true;
+  const text = [...(none ? [NONE] : []), ...(state.older === true ? [OLDER] : [])].join(' ');
   return {
-    text: state.unread === true ? UNREAD : state.older === true ? `${text} ${OLDER}` : text,
-    rows: state.hubs.map((hub) => ({
-      key: hubKey(hub.id),
-      hub: hub.id,
-      name: plain(hub.name, 40) || plain(hub.host, HOST_MAX),
-      host: plain(hub.host, HOST_MAX),
-      about: hubLabel(state.hubs, hub.id),
-      note: hub.on ? 'On in this browser' : 'Off in this browser',
-    })),
+    ...(text === '' ? {} : { text }),
+    rows: state.hubs.map((hub) => {
+      const host = plain(hub.host, HOST_MAX);
+      const name = plain(hub.name, 40) || host;
+      const text = name === host ? `${hub.on ? 'On' : 'Off'} in this browser` : host;
+      return { key: hubKey(hub.id), hub: hub.id, name, text, about: hubLabel(state.hubs, hub.id) };
+    }),
     changes: state.link === 'up' && state.older !== true && state.unread !== true,
   };
 }

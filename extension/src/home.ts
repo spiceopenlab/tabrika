@@ -34,7 +34,7 @@ export interface HomeAsk {
 }
 
 /** An agent at work: a live pairing, with its sites, its end and those whose first change was allowed; or a local agent
- * with a tab it drives now, which has no pairing to stop (`kept`: its name is one the person allowed, with Forget);
+ * with a tab it drives now, which has no pairing (`kept`: the person allowed its name, so Stop is to forget it);
  * `hub`, as in `HomeAsk`. */
 export type HomeAgent =
   | { kind: 'paired'; pairing: string; agent: string; until: string; sites: Site[]; allowed: string[]; hub?: string }
@@ -45,9 +45,6 @@ export type HomeAgent =
 export type HomeKnown =
   | { kind: 'key'; fingerprint: string; name: string; since: string; hub?: string }
   | { kind: 'local'; name: string; all: boolean };
-
-/** Whose agents a part of the page is about: a hub's, this computer's own, or all of them while no hub is saved. */
-export type HomePlace = { hub: string } | 'here' | 'all';
 
 /** What the home page shows. While the relay is not connected (`link`), no ask and no agent at work is in it: the last
  * list is not how things stand; `hubs`, the hubs saved, oldest first, are then the last it named. `older`: the relay is
@@ -211,8 +208,8 @@ export type HomeAction =
   /** `until`: the end of the ask the person saw, which tells it from a later one of the same agent and site. */
   | { kind: 'homeAnswer'; pairing: string; site: string; until: string; allow: boolean }
   | { kind: 'homeStop'; pairing: string }
-  /** `of`: whose agents the button said it stops. */
-  | { kind: 'homeStopAll'; of: HomePlace }
+  /** Every agent at work in this profile, those of this computer too. */
+  | { kind: 'homeStopAll' }
   /** Switches a hub on or off in this profile (0.20.0). */
   | { kind: 'homeHub'; hub: string; on: boolean }
   | { kind: 'homeForget'; what: 'key' | 'local'; which: string }
@@ -229,26 +226,14 @@ export type HubAction =
 /** A message of the home page: it asks for its state (`home`), or for what the person clicked. */
 export type HomeMessage = { kind: 'home' } | HomeAction | HubAction;
 
-function placeIn(of: unknown): HomePlace | undefined {
-  if (of === 'here' || of === 'all') return of;
-  const { hub } = (typeof of === 'object' && of !== null ? of : {}) as { hub?: unknown };
-  return typeof hub === 'string' ? { hub } : undefined;
-}
-
 /** A message as the page sends it, each part checked; undefined for any other. */
 export function homeMessage(message: unknown): HomeMessage | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
-  const { kind, pairing, site, until, allow, what, which, on, name, of, hub, host } = message as Record<
-    string,
-    unknown
-  >;
+  const { kind, pairing, site, until, allow, what, which, on, name, hub, host } = message as Record<string, unknown>;
   switch (kind) {
     case 'home':
+    case 'homeStopAll':
       return { kind };
-    case 'homeStopAll': {
-      const place = placeIn(of);
-      return place === undefined ? undefined : { kind, of: place };
-    }
     case 'homeHub':
       return typeof hub === 'string' && typeof on === 'boolean' ? { kind, hub, on } : undefined;
     case 'hubAdd':
@@ -309,7 +294,7 @@ export function homePlan(action: HomeAction, state: HomeState): HomeStep[] | Exc
     const { hub, on } = action;
     if (!state.hubs.some((each) => each.id === hub && hub !== '' && each.on !== on)) return 'gone';
     // off here first, so that no link of it is taken any more; then each of its pairings ends, as at its Stop
-    return [{ hub, on }, ...(on ? [] : stopSteps(pairingsOf(state, { hub })))];
+    return [{ hub, on }, ...(on ? [] : stopSteps(pairingsOf(state).filter((each) => each.hub === hub)))];
   }
   if (state.link !== 'up') return 'down';
   if (action.kind === 'homeCheck') {
@@ -323,21 +308,22 @@ export function homePlan(action: HomeAction, state: HomeState): HomeStep[] | Exc
     );
     return open ? [{ answer: { pairing, site, until, allow } }] : 'gone';
   }
-  const ids =
-    action.kind === 'homeStopAll'
-      ? pairingsOf(state, action.of)
-      : pairingsOf(state, 'all').filter((id) => id === action.pairing);
-  return ids.length === 0 ? 'gone' : stopSteps(ids);
+  if (action.kind === 'homeStop') {
+    const steps = stopSteps(pairingsOf(state).filter(({ pairing }) => pairing === action.pairing));
+    return steps.length === 0 ? 'gone' : steps;
+  }
+  // an agent of this computer has no pairing to end: it stops once its name is forgotten, and must ask again
+  const local = state.working.flatMap((each): HomeStep[] =>
+    each.kind === 'local' && each.kept ? [{ forgetLocal: each.agent }] : [],
+  );
+  const steps = [...stopSteps(pairingsOf(state)), ...local];
+  return steps.length === 0 ? 'gone' : steps;
 }
 
-const stopSteps = (ids: readonly string[]): HomeStep[] => ids.map((id) => ({ send: { event: 'pairEnd', id } }));
-
-const pairingsOf = (state: HomeState, place: HomePlace): string[] =>
-  state.working.flatMap((each) => {
-    if (each.kind !== 'paired') return [];
-    const there = place === 'all' || each.hub === (place === 'here' ? undefined : place.hub);
-    return there ? [each.pairing] : [];
-  });
+type Paired = Extract<HomeAgent, { kind: 'paired' }>;
+const pairingsOf = ({ working }: HomeState): Paired[] => working.filter((each) => each.kind === 'paired');
+const stopSteps = (pairings: readonly Paired[]): HomeStep[] =>
+  pairings.map(({ pairing }) => ({ send: { event: 'pairEnd', id: pairing } }));
 
 /** What the relay is asked for a change of the hubs, read against how things stand now: a hub gone meanwhile gives
  * nothing to ask, and neither does an older relay, which has no answer for it, or one that cannot read its list. */

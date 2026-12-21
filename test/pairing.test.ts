@@ -1444,10 +1444,10 @@ describe('the card before the first change on a site (AT11)', () => {
     assert.deepEqual(early.notice, {
       tone: 'warning',
       head: 'It could then act as you there until 10:45',
-      text: 'It could save, edit and delete. Without an answer in 5 minutes, it stays at Read and asks again later.',
+      text: 'It could save, edit and delete. Without an answer in 5 minutes, it stays read-only and asks again later.',
     });
     assert.equal(early.allow, 'Allow changes');
-    assert.equal(early.refuse, 'Keep it at Read');
+    assert.equal(early.refuse, 'Keep it read-only');
     assert.equal(early.allowOff, true);
     assert.equal(early.wakeAt, t0 + ARM_MS);
     const later = pageView(model, new Date(t0 + ARM_MS));

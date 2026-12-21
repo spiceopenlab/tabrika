@@ -171,14 +171,15 @@ describe('what a click on the home page does', () => {
   const saved = [{ fingerprint: 'print', name: 'research-bot', since: inMinutes(-9000) }];
   const now = state({ pairings: PAIRINGS, grants, saved, local: { 'my-agent': { all: false } } });
 
-  it('Stop ends that pairing alone, Stop all each one, by the message End sends', () => {
+  it('Stop ends that pairing alone, Stop all each one and each agent of this computer, which must ask again', () => {
     assert.deepEqual(homePlan({ kind: 'homeStop', pairing: INVOICE }, now), [
       { send: { event: 'pairEnd', id: INVOICE } },
     ]);
-    assert.deepEqual(homePlan({ kind: 'homeStopAll', of: 'all' }, now), [
-      { send: { event: 'pairEnd', id: RESEARCH } },
-      { send: { event: 'pairEnd', id: INVOICE } },
-    ]);
+    const ended = [{ send: { event: 'pairEnd', id: RESEARCH } }, { send: { event: 'pairEnd', id: INVOICE } }];
+    assert.deepEqual(homePlan({ kind: 'homeStopAll' }, now), ended, 'a name allowed that is not at work is kept');
+    const local = { 'my-agent': { all: false }, 'idle-bot': { all: false } };
+    const both = state({ pairings: PAIRINGS, atWork: ['my-agent', 'not-kept'], local });
+    assert.deepEqual(homePlan({ kind: 'homeStopAll' }, both), [...ended, { forgetLocal: 'my-agent' }]);
   });
 
   it('an ask answered elsewhere, a pairing that ended, an agent forgotten already: nothing to do', () => {
@@ -193,7 +194,7 @@ describe('what a click on the home page does', () => {
     assert.equal(homePlan({ ...answer, site: 'bank.example.com' }, now), 'gone', 'a site nobody asked about');
     assert.equal(homePlan({ ...answer, pairing: INVOICE }, now), 'gone', "another agent's pairing");
     assert.equal(homePlan({ kind: 'homeStop', pairing: 'ended' }, now), 'gone');
-    assert.equal(homePlan({ kind: 'homeStopAll', of: 'all' }, state()), 'gone');
+    assert.equal(homePlan({ kind: 'homeStopAll' }, state()), 'gone');
     assert.equal(homePlan({ kind: 'homeForget', what: 'key', which: 'my-agent' }, now), 'gone', 'a name is no key');
     assert.equal(homePlan({ kind: 'homeForget', what: 'local', which: 'other' }, now), 'gone');
     assert.deepEqual(homePlan({ kind: 'homeForget', what: 'local', which: 'my-agent' }, now), [
@@ -204,7 +205,7 @@ describe('what a click on the home page does', () => {
   it('while the relay is away, only Forget and the name, which the browser keeps itself', () => {
     const away = state({ link: 'down', saved });
     for (const action of [
-      { kind: 'homeStopAll', of: 'all' },
+      { kind: 'homeStopAll' },
       { kind: 'homeStop', pairing: INVOICE },
       { kind: 'homeCheck', on: true },
       { kind: 'homeAnswer', pairing: RESEARCH, site: 'crm.example.com', until: inMinutes(5), allow: false },
@@ -306,12 +307,7 @@ describe('the background with its home page', () => {
       'another page of ours': { id: ID, url: HOME.replace('home', 'pair'), frameId: 0, tab: OWN_TAB },
       'another extension': { id: 'another', url: HOME, frameId: 0, tab: OWN_TAB },
     }))
-      for (const message of [
-        { kind: 'home' },
-        allow,
-        { kind: 'homeStop', pairing: INVOICE },
-        { kind: 'homeStopAll', of: 'all' },
-      ])
+      for (const message of [{ kind: 'home' }, allow, { kind: 'homeStop', pairing: INVOICE }, { kind: 'homeStopAll' }])
         assert.ok(['dropped', null].includes((await worker.ask(message, sender)) as string | null), who);
     worker.debugged.add(OWN_TAB.id);
     assert.equal(await worker.ask(allow, { id: ID, url: HOME, frameId: 0, tab: OWN_TAB }), null, 'a debugged tab');
@@ -366,7 +362,7 @@ describe('the background with its home page', () => {
     assert.deepEqual(await check(), { on: true, available: true, asking: false });
   });
 
-  it('Keep it at Read refuses as the card does, and Forget drops a local name and an agent with a key', async () => {
+  it('Keep it read-only refuses as the card does, and Forget drops a local name and an agent with a key', async () => {
     const times = { since: inMinutes(-9), lastSeen: inMinutes(-9) };
     const known = { fingerprint: 'P'.repeat(43), key: 'AAAA', name: 'saved-bot', ...times };
     const worker = await startWorker({ local: { knownAgents: [known], localAgents: { 'my-agent': { all: false } } } });
@@ -388,7 +384,7 @@ describe('the background with its home page', () => {
     assert.deepEqual(((await worker.ask({ kind: 'home' })) as HomeState).known, []);
   });
 
-  it('a local agent is at work while it drives a tab, with no pairing to stop', async () => {
+  it('an agent of this computer is at work while it drives a tab, and Stop all forgets it, as its Stop does', async () => {
     const worker = await startWorker({ local: { localAgents: { 'my-agent': { all: false } } } });
     worker.tabs.push({ id: 8, groupId: 5, windowId: 1, url: 'https://example.com/' });
     worker.stored.local.owners = { 8: { agent: 'my-agent', groupId: 5 } };
@@ -398,7 +394,10 @@ describe('the background with its home page', () => {
     const working = async () => ((await worker.ask({ kind: 'home' })) as HomeState).working;
     assert.deepEqual(await working(), [{ kind: 'local', agent: 'my-agent', all: false, kept: true }]);
     assert.equal(worker.badge(), BADGE_DOT);
-    assert.equal(await worker.ask({ kind: 'homeStopAll', of: 'all' }), 'gone');
+    assert.equal(await worker.ask({ kind: 'homeStopAll' }), 'done');
+    assert.deepEqual(events(worker, 'forgetLocal'), [{ event: 'forgetLocal', agent: 'my-agent' }]);
+    assert.deepEqual(events(worker, 'pairEnd'), []);
+    assert.equal(await worker.ask({ kind: 'homeStopAll' }), 'gone');
     await worker.relay({ op: 'detach', tabId: 8 });
     assert.deepEqual(await working(), []);
     assert.equal(worker.badge(), '');

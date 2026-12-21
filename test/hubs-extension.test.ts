@@ -220,14 +220,12 @@ describe('the background with hubs', () => {
     assert.equal(await worker.ask(turn(B, false)), 'done');
     assert.deepEqual(events(worker, 'pairEnd'), [{ event: 'pairEnd', id: INVOICE }]);
     assert.equal(await worker.ask(turn(B, false)), 'gone', 'it is off already');
-    // Stop all on a hub's part of the page stops that hub's alone
+    // Stop all stops the others, whatever each came through
     await worker.list(
       AT_WORK.filter(({ id }) => id !== INVOICE),
       [A, B],
     );
-    assert.equal(await worker.ask({ kind: 'homeStopAll', of: { hub: B.id } }), 'gone');
-    assert.equal(await worker.ask({ kind: 'homeStopAll', of: 'here' }), 'done');
-    assert.equal(await worker.ask({ kind: 'homeStopAll', of: { hub: A.id } }), 'done');
+    assert.equal(await worker.ask({ kind: 'homeStopAll' }), 'done');
     assert.deepEqual(
       events(worker, 'pairEnd').map(({ id }) => id),
       [INVOICE, LOCAL, RESEARCH],

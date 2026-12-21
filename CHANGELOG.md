@@ -5,6 +5,16 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.20.1 (2026-12-21)
+
+- **The Tabrika page is one page again, and easier to read.** What waits for you, then the agents at work, then who may
+  ask to use this browser, then the agents allowed before. A hub is a row with its switch instead of a tab of its own,
+  and **Settings** is a view of its own behind the link at the top. The text and the buttons have a computer's size in
+  the narrow side panel; they were a phone's.
+- **Stop works on an agent of this computer too.** It forgets the agent's name, so the agent must ask you again. **Stop
+  all** now stops every agent at work, whichever hub each came through, and those of this computer with them.
+- **Keep it at Read** is now **Keep it read-only**, and an ask says how many minutes it still waits.
+
 ## 0.20.0 (2026-12-21)
 
 - **Use several hubs, kept apart.** A hub is a meeting point you deployed, the server a link from another computer goes

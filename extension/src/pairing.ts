@@ -1629,10 +1629,10 @@ function firstWriteView(
         notice: {
           tone: 'warning',
           head: `It could then act as you there until ${until}`,
-          text: 'It could save, edit and delete. Without an answer in 5 minutes, it stays at Read and asks again later.',
+          text: 'It could save, edit and delete. Without an answer in 5 minutes, it stays read-only and asks again later.',
         },
         allow: 'Allow changes',
-        refuse: 'Keep it at Read',
+        refuse: 'Keep it read-only',
         allowOff: armsAt !== undefined,
         ...(armsAt === undefined ? {} : { wakeAt: armsAt }),
       };

@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.20.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.20.1 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.20.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.20.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -181,7 +181,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.20.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.20.1 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -290,19 +290,20 @@ the browser to the front for a second or two (see the known limits below).
 
 Click the Tabrika icon: the browser's side panel opens with the agents of this profile, what each may do, and what waits for you (0.19.0). For
 the same page in a tab, right-click the icon and choose **Open Tabrika**; a browser with no side panel opens the tab by
-itself. With a hub saved (0.20.0; [a meeting point of your own](#a-meeting-point-of-your-own)), it has a tab for each hub,
-then **This computer** and **Settings**; with none, all of it is on one page. It shows:
+itself. All of it is on one page (0.20.1), with **Settings** behind the link at the top:
 
-- **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it at Read**, until
-  when it waits, and the hub it came through. It stays above the tabs, whichever is open.
-- **Working now:** each paired agent, the sites it reads or changes, until when, and **Stop**, which ends it at once and
-  closes its tabs; **Stop all** from two agents on, for the agents of the tab you are on. An agent on this computer shows
-  while it drives a tab; to stop it, forget it.
-- **Agents of this hub may use this browser:** the switch of each hub, for this browser profile alone (below).
-- **Agents you allowed before:** the agents whose key you saved and the names you allowed on this computer, each with
-  **Forget**.
+- **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it read-only**, how long
+  it still waits, and the hub it came through when you have several. It stays at the top, over the settings too.
+- **Working now:** each paired agent, the sites it changes or reads, until when, and **Stop**, which ends it at once and
+  closes its tabs. An agent on this computer shows while it drives a tab; its **Stop** forgets its name, so it must ask
+  you again. **Stop all**, from two agents on, stops every one of them.
+- **Who may ask to use this browser:** the agents on this computer, always, and each hub you saved, with its switch for
+  this browser profile alone ([a meeting point of your own](#a-meeting-point-of-your-own)).
+- **Allowed before:** the agents whose key you saved and the names you allowed on this computer that are not at work,
+  each with **Forget**.
 - **Settings:** a name for this browser (40 characters at most; only this page shows it, and it stays on this
-  computer), the check at every Allow, **Your hubs** with **Add a hub**, **Rename** and **Remove**, and Tabrika's version.
+  computer), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, and Tabrika's
+  version.
 
 The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
 and what to run, and shows no agent as if it were at work.
@@ -465,8 +466,8 @@ there until you have seen its first try:
   your own tabs.
 - **Allow changes** lets that site write for the rest of the pairing, and the agent is told, so it can do the change
   again (the blocked try is not repeated for it).
-- **Keep it at Read**, or **no answer in 5 minutes**, keeps the site at Read, and the agent is told which. After no
-  answer, a later try may ask you again, but never sooner than 10 minutes after the ask; after **Keep it at Read**, the
+- **Keep it read-only**, or **no answer in 5 minutes**, keeps the site at Read, and the agent is told which. After no
+  answer, a later try may ask you again, but never sooner than 10 minutes after the ask; after **Keep it read-only**, the
   site stays at Read for the rest of the pairing.
 - **To answer it in advance (0.19.0)**, tick **Skip the second question at its first change on (the site)**, under that
   site on the Allow page. It is off at first, one per site set to Change, and Allow then counts for that site's first
@@ -627,7 +628,7 @@ tabrika meeting-point --off personal.example.net   # removes that one; with seve
   answer is not saved, and what you typed stays. A second or later hub added there is on in that browser at once, and
   off in your others.
 - **On or off, in each browser.** So the work profile can take the work hub's links and the personal one its own. A link
-  of a hub that is off opens a page that says so, with a button to that hub's tab, and Tabrika sends the hub nothing.
+  of a hub that is off opens a page that says so, with a button to that hub's switch, and Tabrika sends the hub nothing.
   Switching a hub off stops its agents in that browser, as Stop does; your other hubs and the agents on this computer
   go on.
 - **Forget** is about the agent, not one hub: its access through every hub ends, and it shows its code the next time.

@@ -5,16 +5,13 @@
 
 /** The background's answer to `home`, and the page's state: the page reads nothing in either, and passes them on. */
 export type State = { readonly link: string };
-export type Model = { readonly said: string };
-
-/** Whose agents a button is about (home.ts, `HomePlace`). */
-export type Whose = { hub: string } | 'here' | 'all';
+export type Model = { readonly said: string; readonly trouble?: string };
 
 /** What the person asked with a click (home.ts, `HomeAction`). */
 export type Action =
   | { kind: 'homeAnswer'; pairing: string; site: string; until: string; allow: boolean }
   | { kind: 'homeStop'; pairing: string }
-  | { kind: 'homeStopAll'; of: Whose }
+  | { kind: 'homeStopAll' }
   | { kind: 'homeHub'; hub: string; on: boolean }
   | { kind: 'homeForget'; what: 'key' | 'local'; which: string }
   | { kind: 'homeCheck'; on: boolean }
@@ -35,6 +32,7 @@ export interface Ask {
   about: string;
   title: string;
   text: string;
+  left?: string;
   answers?: { allow: Button; keep: Button };
 }
 
@@ -42,8 +40,8 @@ export interface Agent {
   key: string;
   name: string;
   until?: string;
-  text: string;
-  stop?: Button & { pairing: string };
+  lines: string[];
+  stop?: Button & { action: Extract<Action, { kind: 'homeStop' | 'homeForget' }> };
 }
 
 export interface Known {
@@ -55,31 +53,16 @@ export interface Known {
   forget: Button;
 }
 
-export interface Tab {
-  key: string;
-  href: string;
-  name: string;
-  note?: string;
-  about?: string;
-  current: boolean;
-}
-
 export interface View {
-  lead: string;
   said: string;
-  notice?: { title: string; text: string };
-  tabs: Tab[];
-  asks?: { title?: string; rows: Ask[] };
-  working?: {
-    rows: Agent[];
-    none?: { title: string; text?: string };
-    stopAll?: Button & { text: string; of: Whose };
-  };
+  notice?: { title?: string; text: string };
+  turn?: { text: string; href: string };
+  asks: Ask[];
+  working?: { rows: Agent[]; none?: string; stopAll?: Button };
   known: Known[];
   settings?: {
-    title: string;
     typed: string;
-    hint: string;
+    own: string;
     check?: { on: boolean; busy: boolean; text: string };
     version: string;
   };
@@ -90,32 +73,33 @@ export interface View {
 export interface Logic {
   HOME_START: Model;
   HOME_AT: string;
+  hubAddress(id: string): string;
   homeRead(model: Model, given: State | null | undefined, now: number): Model;
   homePress(model: Model, action: Action, now: number): { model: Model; send?: Action };
   homePressed(model: Model, action: Action, result: unknown): Model;
   homeView(model: Model, now: number, when: (iso: string, now: Date) => string, address: string): View;
 }
 
-/** The parts of what the page draws of the hubs (hub-view.ts, `HubCardView`, `HubsView`, `HubDialogView`). */
-export interface HubCard {
-  hub: string;
-  title: string;
+/** The parts of what the page draws of the hubs (hub-view.ts, `WhoView`, `HubsView`, `HubDialogView`). */
+export interface Who {
+  key: string;
+  name: string;
+  text: string;
+  hub?: string;
   on: boolean;
   busy: boolean;
-  text: string;
 }
 
 export interface Hub {
   key: string;
   hub: string;
   name: string;
-  host: string;
+  text: string;
   about: string;
-  note: string;
 }
 
 export interface Hubs {
-  text: string;
+  text?: string;
   rows: Hub[];
   changes: boolean;
 }
@@ -138,7 +122,7 @@ export type HubResult = 'done' | 'gone' | 'down' | { why: string } | null | unde
 
 /** The parts of hub-view.ts the page runs. */
 export interface HubLogic {
-  hubCard(model: Model, address: string, now: number): HubCard | undefined;
+  whoView(model: Model, address: string, now: number): Who[];
   hubsCard(model: Model, address: string): Hubs | undefined;
   hubDialog(model: Model, what: HubDialog['what'], id?: string): HubDialog | undefined;
   hubPress(

@@ -345,7 +345,7 @@ extension can use its key, never read it (it is not extractable).
 **The first change on a Write site (0.13.0).** A Write site starts with the Read rules and is lifted only after you
 allow the agent's first change there: a blocked save, edit or delete raises a notification, whose click opens the ask in
 a new tab (never by itself, never in one of your own tabs). Allow changes lifts the Read rules on that site for the rest
-of the pairing; Keep it at Read, or no answer in 5 minutes, keeps them, and the agent is told which. What it guards: a Write grant is not
+of the pairing; Keep it read-only, or no answer in 5 minutes, keeps them, and the agent is told which. What it guards: a Write grant is not
 used until you have seen the first change the agent tries on that site, so a pairing you allowed for another reason does
 not write on a site you did not look at. What it cannot do:
 
