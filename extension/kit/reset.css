@@ -1,0 +1,84 @@
+/* The opt-in reset of the kit (styles.css resets nothing of the host's; the kit's own controls carry their look without this file):
+   import it first on a page that has no reset of its own. It sits in the base layer, so every component and utility beats it. */
+@layer theme, base, sp, components, utilities;
+@layer sp.tokens, sp.theme, sp.base, sp.components, sp.utilities, sp.compat;
+
+@layer sp.base {
+  *,
+  ::before,
+  ::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0 solid;
+  }
+  @supports (-webkit-text-size-adjust: 100%) {
+    html {
+      -webkit-text-size-adjust: 100%;
+    }
+  }
+  html {
+    tab-size: 4;
+    line-height: 1.5;
+  }
+  body {
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-base-size);
+    line-height: var(--sp-type-ui-base-line-height);
+    color: var(--sp-text);
+    background: var(--sp-bg);
+  }
+  @supports (-webkit-font-smoothing: antialiased) {
+    body {
+      -webkit-font-smoothing: antialiased;
+    }
+  }
+  @supports (-moz-osx-font-smoothing: grayscale) {
+    body {
+      -moz-osx-font-smoothing: grayscale;
+    }
+  }
+  img,
+  svg,
+  video,
+  canvas {
+    display: block;
+    max-width: 100%;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+  }
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+  table {
+    border-collapse: collapse;
+  }
+  :focus-visible {
+    outline: 2px solid var(--sp-focus);
+    outline-offset: 2px;
+  }
+  /* Reduced motion (record §9.4, T24): the system's setting, or data-sp-motion="reduce" on an ancestor or the element with no media
+     query, as the sp:motion-reduce: variant reads them. Every animation (a loop, a flash) ends at once on its last frame. Transitions
+     are left to the components' own sp:motion-reduce: rules: colour changes, determinate progress and the toast cross-fade stay. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: var(--sp-motion-duration-reduced) !important;
+      animation-iteration-count: 1 !important;
+    }
+  }
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *),
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *)::before,
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *)::after {
+    animation-duration: var(--sp-motion-duration-reduced) !important;
+    animation-iteration-count: 1 !important;
+  }
+}

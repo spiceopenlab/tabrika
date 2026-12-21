@@ -1,349 +1,96 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-sp-theme="tabrika-indigo" data-sp-mode="system" data-density="comfortable">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Tabrika: pairing link</title>
-    <style>
-      :root {
-        color-scheme: light dark;
-        --text: #1d1b20;
-        --muted: #5b5763;
-        --back: #f7f5fa;
-        --card: #ffffff;
-        --line: #d9d4e2;
-        --accent: #6b3fa0;
-        --ring: #8b5cc8;
-        --warn: #8a5300;
-        --warn-back: #fff3d6;
-        --danger: #b3261e;
-        --danger-back: #fde8e6;
-        --good: #1e6b3a;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --text: #ece8f2;
-          --muted: #b3acbf;
-          --back: #141218;
-          --card: #1e1b24;
-          --line: #3a3543;
-          --accent: #c9a6f2;
-          --ring: #b48be6;
-          --warn: #f4c46a;
-          --warn-back: #362a10;
-          --danger: #ffb4ab;
-          --danger-back: #3d1411;
-          --good: #8fd6a5;
-        }
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
-        padding: 24px 16px;
-        background: var(--back);
-        color: var(--text);
-        font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
-      }
-      main {
-        width: 100%;
-        max-width: 34rem;
-        background: var(--card);
-        border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 28px;
-      }
-      @media (max-width: 420px) {
-        body {
-          padding: 16px 12px;
-        }
-        main {
-          padding: 20px;
-        }
-      }
-      .brand {
-        margin: 0 0 16px;
-        color: var(--muted);
-        font-size: 14px;
-      }
-      h1 {
-        margin: 0 0 12px;
-        font-size: 22px;
-        line-height: 1.3;
-        outline: none;
-        overflow-wrap: anywhere;
-      }
-      p {
-        margin: 0 0 12px;
-      }
-      .muted {
-        color: var(--muted);
-        font-size: 14px;
-      }
-      .buttons {
-        display: flex;
-        gap: 12px;
-        justify-content: flex-end;
-        flex-wrap: wrap;
-        margin-top: 20px;
-      }
-      button {
-        font: inherit;
-        padding: 10px 20px;
-        border-radius: 8px;
-        border: 1px solid var(--line);
-        background: transparent;
-        color: var(--text);
-        cursor: pointer;
-      }
-      button.allow {
-        border-color: var(--accent);
-        color: var(--accent);
-        font-weight: 600;
-      }
-      button:focus-visible,
-      input:focus-visible,
-      select:focus-visible {
-        outline: 3px solid var(--ring);
-        outline-offset: 2px;
-      }
-      button:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      .who {
-        border-left: 4px solid var(--line);
-        padding: 2px 0 2px 12px;
-        margin: 0 0 12px;
-      }
-      .who h1 {
-        margin: 0 0 4px;
-      }
-      .who.warning,
-      .who.danger {
-        border-radius: 0 8px 8px 0;
-        padding: 8px 12px;
-      }
-      .who.warning {
-        border-color: var(--warn);
-        background: var(--warn-back);
-      }
-      .who.warning h1 {
-        color: var(--warn);
-      }
-      .who.danger {
-        border-color: var(--danger);
-        background: var(--danger-back);
-      }
-      .who.danger h1 {
-        color: var(--danger);
-      }
-      .calls {
-        margin: 0;
-        font-size: 13px;
-        color: var(--muted);
-        overflow-wrap: anywhere;
-      }
-      .field {
-        display: grid;
-        gap: 4px;
-        margin: 0 0 12px;
-      }
-      .field > label {
-        font-size: 14px;
-        font-weight: 600;
-      }
-      .input {
-        font: inherit;
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 8px 10px;
-        background: var(--card);
-        color: var(--text);
-        min-width: 0;
-      }
-      .input.code {
-        font: 600 24px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-variant-numeric: tabular-nums;
-        letter-spacing: 0.18em;
-        width: 11ch;
-      }
-      .input:read-only {
-        opacity: 0.8;
-      }
-      .note {
-        font-size: 14px;
-        margin: 0;
-      }
-      .note.bad {
-        color: var(--danger);
-      }
-      .note.good {
-        color: var(--good);
-      }
-      .grant {
-        font-weight: 600;
-        margin: 4px 0 8px;
-      }
-      .why {
-        overflow-wrap: anywhere;
-      }
-      .choice {
-        border: 0;
-        margin: 0;
-        padding: 0;
-        min-width: 0;
-      }
-      .choice:disabled {
-        opacity: 0.55;
-      }
-      .sites {
-        list-style: none;
-        margin: 0 0 12px;
-        padding: 0;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-      }
-      .sites > li {
-        display: grid;
-        grid-template-columns: auto 1fr auto;
-        column-gap: 10px;
-        row-gap: 2px;
-        align-items: center;
-        padding: 10px 12px;
-        border-top: 1px solid var(--line);
-      }
-      .sites > li:first-child {
-        border-top: 0;
-      }
-      .sites input {
-        width: 18px;
-        height: 18px;
-        margin: 0;
-        accent-color: var(--accent);
-      }
-      .host {
-        font-weight: 600;
-        overflow-wrap: anywhere;
-      }
-      .sites > li.off .host {
-        color: var(--muted);
-        font-weight: 400;
-        text-decoration: line-through;
-      }
-      .sites > li.off .words {
-        opacity: 0.6;
-      }
-      .words {
-        grid-column: 2 / 4;
-        color: var(--muted);
-        font-size: 14px;
-      }
-      .fixed {
-        color: var(--muted);
-        font-size: 14px;
-        padding: 0 4px;
-      }
-      select {
-        font: inherit;
-        font-size: 14px;
-        padding: 4px 8px;
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        background: var(--card);
-        color: var(--text);
-      }
-      .key {
-        color: var(--muted);
-        font-size: 14px;
-      }
-      .row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        flex-wrap: wrap;
-        margin: 0 0 12px;
-      }
-      .summary {
-        font-size: 14px;
-        border-left: 3px solid var(--accent);
-        padding: 4px 10px;
-      }
-      .hint,
-      .status {
-        font-size: 14px;
-        text-align: right;
-        margin: 12px 0 0;
-      }
-      .hint {
-        color: var(--muted);
-      }
-      .visually-hidden {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
-      }
-      [hidden],
-      .buttons[hidden] {
-        display: none;
-      }
-    </style>
+    <link rel="icon" href="../icons/32.png" />
+    <link rel="stylesheet" href="../kit/font.css" />
+    <link rel="stylesheet" href="../kit/reset.css" />
+    <link rel="stylesheet" href="../kit/tokens.css" />
+    <link rel="stylesheet" href="../kit/theme.css" />
+    <link rel="stylesheet" href="../kit/base.css" />
+    <link rel="stylesheet" href="../kit/classes.css" />
   </head>
   <body>
-    <main aria-live="polite">
-      <p class="brand">Tabrika</p>
-      <div id="who">
-        <h1 id="title" tabindex="-1">Checking this link…</h1>
-        <p id="calls" class="calls" hidden></p>
-      </div>
-      <p id="lead" hidden></p>
-      <p id="why" class="why" hidden></p>
-      <div id="code-field" class="field" hidden>
-        <label id="code-label" for="code">The code the agent shows</label>
-        <input
-          id="code"
-          class="input code"
-          type="text"
-          inputmode="numeric"
-          autocomplete="off"
-          spellcheck="false"
-          maxlength="9"
-          aria-describedby="code-note"
-        />
-        <p id="code-note" class="note" hidden></p>
-      </div>
-      <div id="name-field" class="field" hidden>
-        <label for="name">Save it as</label>
-        <input id="name" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="name-why" />
-        <p id="name-why" class="note bad" hidden></p>
-      </div>
-      <fieldset id="choice" class="choice" hidden>
-        <legend class="visually-hidden">The sites and the length</legend>
-        <p id="grant" class="grant" hidden></p>
-        <ul id="sites" class="sites"></ul>
-        <p class="key">Each site includes its subdomains. On these sites the agent can also use your clipboard, and turn on location, notifications, camera and microphone.</p>
-        <p class="row">
-          <label for="length">For</label>
-          <select id="length"></select>
-          <span class="muted">then it ends by itself</span>
-        </p>
-        <p id="summary" class="summary" hidden></p>
-      </fieldset>
-      <p id="detail" class="muted"></p>
-      <p id="hint" class="hint" hidden></p>
-      <p id="status" class="status" hidden></p>
-      <div id="buttons" class="buttons" hidden>
-        <button id="cancel" type="button" hidden>Cancel</button>
-        <button id="different" type="button" hidden>This is a different agent</button>
-        <button id="refuse" type="button">Refuse</button>
-        <button id="allow" type="button" class="allow">Allow</button>
+    <main class="sp-page" aria-live="polite">
+      <div class="sp-stack" data-gap="5">
+        <header class="sp-page-header">
+          <h1 id="title" tabindex="-1">Checking this link…</h1>
+          <p id="calls" hidden></p>
+          <p id="lead" hidden></p>
+        </header>
+        <div id="notice" class="sp-alert" hidden>
+          <div class="sp-stack" data-gap="2">
+            <b id="notice-head" hidden></b>
+            <span id="notice-text"></span>
+          </div>
+        </div>
+        <p id="why" class="sp-mono" hidden></p>
+        <div id="code-field" class="sp-field" hidden>
+          <label id="code-label" for="code">The code the agent shows</label>
+          <input
+            id="code"
+            class="sp-input"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="9"
+            aria-describedby="code-note"
+          />
+          <p id="code-note" class="sp-hint" hidden></p>
+        </div>
+        <div id="name-field" class="sp-field" hidden>
+          <label for="name">Save it as</label>
+          <input
+            id="name"
+            class="sp-input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="200"
+            aria-describedby="name-why"
+          />
+          <p id="name-why" class="sp-error" hidden></p>
+        </div>
+        <div id="choice" class="sp-stack" data-gap="5" hidden>
+          <section class="sp-card sp-section" aria-labelledby="sites-title">
+            <header><h2 id="sites-title">What it may do on your signed-in sites</h2></header>
+            <div class="sp-stack" data-gap="5">
+              <div id="sites" class="sp-stack" data-gap="5"></div>
+              <p id="words" class="sp-muted"></p>
+              <p class="sp-muted">
+                Each site includes its subdomains. On these sites the agent can also use your clipboard, and turn on
+                location, notifications, camera and microphone.
+              </p>
+            </div>
+          </section>
+          <div class="sp-stack" data-gap="2">
+            <details class="sp-disclosure">
+              <summary>For: <b id="length"></b></summary>
+              <fieldset>
+                <legend class="sp-sr">For how long</legend>
+                <div id="lengths" class="sp-row" data-gap="5"></div>
+              </fieldset>
+            </details>
+            <p id="changed" class="sp-muted" hidden></p>
+          </div>
+        </div>
+        <p id="detail" class="sp-muted"></p>
+        <div id="bar" class="sp-sticky-bar" data-side="bottom" data-stuck hidden>
+          <div class="sp-stack" data-gap="2">
+            <p id="summary" hidden><b id="summary-does"></b> <span id="summary-text"></span></p>
+            <p id="hint" class="sp-hint" hidden></p>
+            <p id="status" class="sp-hint" hidden></p>
+            <div id="buttons" class="sp-row" data-gap="2" hidden>
+              <button id="allow" type="button" class="sp-btn" hidden>Allow</button>
+              <button id="refuse" type="button" class="sp-btn sp-ghost" hidden>Refuse</button>
+              <button id="different" type="button" class="sp-btn sp-ghost" hidden>This is a different agent</button>
+              <button id="cancel" type="button" class="sp-btn sp-secondary" hidden>Cancel</button>
+            </div>
+          </div>
+        </div>
       </div>
     </main>
     <script type="module" src="../dist/pair-page.js"></script>

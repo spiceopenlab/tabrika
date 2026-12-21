@@ -3,9 +3,10 @@
 // the link's code, and what it sends back is only the person's click, with the sites and length the person kept, and on
 // a remote link's card the code and name the person typed. Its states, words and choices are the extension's own pure
 // functions (src/pairing.ts, built beside this file as pairing.js and tested in Node, and the name rule of
-// src/known-agents.ts, built as known-agents.js); this file draws them and passes the person's clicks on.
+// src/known-agents.ts, built as known-agents.js); this file draws them with the design kit's parts (../kit) and passes
+// the person's clicks on.
 
-import type { Change, Keys, Logic, Model, Prompt, Step, View } from './logic.d.ts';
+import type { Access, Change, Keys, Logic, Model, Prompt, SiteRow, Step, View } from './logic.d.ts';
 
 const logic = (await import(new URL('./pairing.js', import.meta.url).href)) as Logic;
 const keys = (await import(new URL('./known-agents.js', import.meta.url).href)) as Keys;
@@ -14,10 +15,19 @@ const keys = (await import(new URL('./known-agents.js', import.meta.url).href)) 
 const RELAY_WAIT_MS = 5000;
 const READ_EVERY_MS = 1000;
 
-const who = byId('who');
+/** The kit's classes for each tone of the box under the title. */
+const TONES = {
+  success: 'sp-alert sp-success',
+  warning: 'sp-alert sp-warning',
+  danger: 'sp-alert sp-danger',
+} as const;
+
 const title = byId('title');
 const calls = byId('calls');
 const lead = byId('lead');
+const notice = byId('notice');
+const noticeHead = byId('notice-head');
+const noticeText = byId('notice-text');
 const why = byId('why');
 const codeField = byId('code-field');
 const codeLabel = byId('code-label');
@@ -26,12 +36,17 @@ const codeNote = byId('code-note');
 const nameField = byId('name-field');
 const nameInput = byId('name') as HTMLInputElement;
 const nameWhy = byId('name-why');
-const grant = byId('grant');
-const choice = byId('choice') as HTMLFieldSetElement;
+const choice = byId('choice');
 const sites = byId('sites');
-const length = byId('length') as HTMLSelectElement;
-const summary = byId('summary');
+const words = byId('words');
+const length = byId('length');
+const lengths = byId('lengths');
+const changed = byId('changed');
 const detail = byId('detail');
+const bar = byId('bar');
+const summary = byId('summary');
+const summaryDoes = byId('summary-does');
+const summaryText = byId('summary-text');
 const hint = byId('hint');
 const status = byId('status');
 const buttons = byId('buttons');
@@ -46,17 +61,16 @@ let waitingSince = Date.now();
 let wakeAt = 0;
 /** The state, and the line under the code field, the focus last moved to the code field for. */
 let focusedFor = '';
-/** A site's row: its item, its box, its access menu (a site asked Write) and its words. */
+/** A site's row: its picks, and the tick under it that skips the second question, on a site that offers Change. */
 interface Row {
-  item: HTMLLIElement;
-  box: HTMLInputElement;
-  access?: HTMLSelectElement;
-  words: HTMLElement;
+  picks: Map<Access, HTMLInputElement>;
+  skip?: { line: HTMLElement; box: HTMLInputElement; text: HTMLElement };
 }
 
-/** The ask whose rows are drawn, and each row's parts by host. */
+/** The ask whose rows are drawn, each row's parts by host, and the picks of a length by length. */
 let drawnAsk = '';
 const rows = new Map<string, Row>();
+const lengthPicks = new Map<number, HTMLInputElement>();
 let reading = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -79,14 +93,13 @@ function put(element: HTMLElement, text: string | undefined): void {
 
 function render(): void {
   const view = logic.pageView(model);
-  who.className = view.tone === undefined ? '' : view.tone === 'card' ? 'who' : `who ${view.tone}`;
   say(title, view.title);
   put(calls, view.calls);
   put(lead, view.lead);
+  drawNotice(view);
   put(why, view.why);
   drawCode(view);
   drawName(view);
-  put(grant, view.grant);
   drawChoice(view);
   put(detail, view.detail);
   put(hint, view.hint);
@@ -98,7 +111,10 @@ function render(): void {
   refuse.hidden = view.refuse === undefined;
   different.hidden = view.different === undefined;
   cancel.hidden = view.cancel !== true;
+  // beside Allow, Refuse is the quiet one; where it is the only answer, or keeps a site at Read, it shows as a button
+  refuse.className = view.choice !== undefined ? 'sp-btn sp-ghost' : 'sp-btn sp-secondary';
   buttons.hidden = allow.hidden && refuse.hidden && different.hidden && cancel.hidden;
+  bar.hidden = buttons.hidden && hint.hidden && status.hidden;
   // Allow turns on only `ARM_MS` after the state offered it (pairing.ts): the page draws again then.
   allow.disabled = view.locked || view.allowOff;
   refuse.disabled = different.disabled = cancel.disabled = view.locked || view.refuseOff === true;
@@ -112,6 +128,16 @@ function render(): void {
   document.title = `Tabrika: ${view.title}`;
 }
 
+/** The coloured box under the title. */
+function drawNotice(view: View): void {
+  const shown = view.notice;
+  notice.hidden = shown === undefined;
+  if (shown === undefined) return;
+  notice.className = TONES[shown.tone];
+  put(noticeHead, shown.head);
+  say(noticeText, shown.text);
+}
+
 /** A remote link's code field: its label, what is typed (emptied after a wrong code), the line under it; read only
  * once the code matched and while it is checked. */
 function drawCode(view: View): void {
@@ -122,8 +148,9 @@ function drawCode(view: View): void {
   if (codeInput.value !== code.value) codeInput.value = code.value;
   codeInput.readOnly = code.locked || view.locked;
   put(codeNote, code.note);
-  codeNote.className = code.matched ? 'note good' : code.note !== undefined && !code.locked ? 'note bad' : 'note';
-  codeInput.setAttribute('aria-invalid', String(codeNote.className === 'note bad'));
+  const wrong = code.note !== undefined && !code.locked;
+  codeNote.className = wrong ? 'sp-error' : 'sp-hint';
+  codeInput.setAttribute('aria-invalid', String(wrong));
 }
 
 /** A new agent's name field, and why its name is refused. */
@@ -151,75 +178,136 @@ function named(value: string, taken: readonly string[]): Change {
 function drawChoice(view: View): void {
   const shown = view.choice;
   choice.hidden = shown === undefined;
-  choice.disabled = view.locked;
+  const said = shown?.summary;
+  summary.hidden = said === undefined;
+  say(summaryDoes, said?.does ?? '');
+  say(summaryText, said?.text ?? '');
   if (shown === undefined) return;
-  const ask = JSON.stringify([shown.sites.map(({ host, askedWrite }) => [host, askedWrite]), shown.lengths]);
+  const ask = JSON.stringify([shown.sites.map(({ host, askedChange }) => [host, askedChange]), shown.lengths]);
   if (ask !== drawnAsk) {
     drawnAsk = ask;
     rows.clear();
-    sites.replaceChildren(...shown.sites.map((row, at) => siteRow(row.host, row.askedWrite, at)));
-    length.replaceChildren(
-      ...shown.lengths.map(({ ms, text }) => {
-        const option = document.createElement('option');
-        option.value = String(ms);
-        option.textContent = text;
-        return option;
-      }),
-    );
+    lengthPicks.clear();
+    sites.replaceChildren(...shown.sites.map((row, at) => siteRow(row, at)));
+    lengths.replaceChildren(...shown.lengths.map(({ ms, text }) => lengthPick(ms, text)));
   }
   for (const row of shown.sites) {
     const parts = rows.get(row.host);
     if (parts === undefined) continue;
-    parts.box.checked = row.kept;
-    parts.item.classList.toggle('off', !row.kept);
-    if (parts.access !== undefined) parts.access.value = row.write ? 'write' : 'read';
-    put(parts.words, row.words);
+    for (const [access, radio] of parts.picks) radio.checked = access === row.access;
+    if (parts.skip === undefined) continue;
+    parts.skip.line.hidden = row.skip === undefined;
+    parts.skip.box.checked = row.skip?.ticked === true;
+    say(parts.skip.text, `${row.skip?.text ?? ''} `);
   }
-  length.value = String(shown.forMs);
-  put(summary, shown.summary);
+  say(words, shown.words);
+  say(length, shown.length);
+  for (const [ms, radio] of lengthPicks) radio.checked = ms === shown.forMs;
+  put(changed, shown.changed);
+  // locked while the answer is on its way
+  for (const input of choice.querySelectorAll('input')) input.disabled = view.locked;
 }
 
-/** One site's row: its box, its host, its access (a menu on a site asked Write, else Read), and what that gives. */
-function siteRow(host: string, askedWrite: boolean, at: number): HTMLLIElement {
-  const item = document.createElement('li');
+/** A radio with its label. The person's pick changes the page; a script's leaves it as it was. */
+function pick(name: string, text: string, made: Change): { line: HTMLLabelElement; input: HTMLInputElement } {
+  const line = document.createElement('label');
+  line.className = 'sp-row';
+  const input = document.createElement('input');
+  input.type = 'radio';
+  input.name = name;
+  input.className = 'sp-radio';
+  input.addEventListener('change', (event) => (event.isTrusted ? change(made) : render()));
+  line.append(input, text);
+  return { line, input };
+}
+
+const ACCESS: readonly (readonly [Access, string])[] = [
+  ['off', 'Off'],
+  ['read', 'Read'],
+  ['change', 'Change'],
+];
+
+/** One site's row: its name, one pick of Off, Read or Change (Change only where the agent asked it), and under them,
+ * on a site that offers Change, the tick that skips the second question. */
+function siteRow({ host, askedChange, note }: SiteRow, at: number): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'sp-stack';
+  row.dataset.gap = '3';
+  const group = document.createElement('fieldset');
+  const name = document.createElement('legend');
+  const strong = document.createElement('b');
+  putHost(strong, host);
+  name.append(strong);
+  const line = document.createElement('div');
+  line.className = 'sp-row';
+  line.dataset.gap = '5';
+  const picks: Row['picks'] = new Map();
+  for (const [access, text] of ACCESS) {
+    if (access === 'change' && !askedChange) continue;
+    const made = pick(`site-${at}`, text, { kind: 'access', host, access });
+    picks.set(access, made.input);
+    line.append(made.line);
+  }
+  picks.get('change')?.setAttribute('aria-describedby', 'words');
+  group.append(name, line);
+  row.append(group);
+  if (note !== undefined) {
+    const where = document.createElement('p');
+    where.className = 'sp-hint';
+    where.id = `site-${at}-note`;
+    where.textContent = note;
+    group.setAttribute('aria-describedby', where.id);
+    row.append(where);
+  }
+  const parts: Row = { picks };
+  if (askedChange) {
+    parts.skip = skipTick(host);
+    row.append(parts.skip.line);
+  }
+  rows.set(host, parts);
+  return row;
+}
+
+/** The tick under a site set to Change. Only the person's own click ticks it: a script's leaves it as it was. */
+function skipTick(host: string): NonNullable<Row['skip']> {
+  const line = document.createElement('label');
+  line.className = 'sp-row';
+  line.dataset.wrap = 'none';
   const box = document.createElement('input');
   box.type = 'checkbox';
-  box.id = `site-${at}`;
-  box.addEventListener('change', () => change({ kind: 'kept', host, kept: box.checked }));
-  const name = document.createElement('label');
-  name.htmlFor = box.id;
-  name.className = 'host';
-  // a long host breaks after a dot, never inside a label
+  box.className = 'sp-checkbox';
+  box.addEventListener('change', (event) =>
+    event.isTrusted ? change({ kind: 'skip', host, skip: box.checked }) : render(),
+  );
+  const said = document.createElement('span');
+  const text = document.createElement('span');
+  const name = document.createElement('span');
+  putHost(name, host);
+  said.append(text, name);
+  line.append(box, said);
+  return { line, box, text };
+}
+
+/** One length of the menu. */
+function lengthPick(ms: number, text: string): HTMLElement {
+  const { line, input } = pick('length', text, { kind: 'length', forMs: ms });
+  lengthPicks.set(ms, input);
+  return line;
+}
+
+/** The longest host shown on one line, whatever the page's width. */
+const HOST_LINE = 24;
+
+/** A host as text: a long one breaks after a dot, never inside a label. */
+function putHost(element: HTMLElement, host: string): void {
+  if (host.length <= HOST_LINE) {
+    element.append(host);
+    return;
+  }
   for (const [index, label] of host.split('.').entries()) {
-    if (index > 0) name.append('.', document.createElement('wbr'));
-    name.append(label);
+    if (index > 0) element.append('.', document.createElement('wbr'));
+    element.append(label);
   }
-  const words = document.createElement('span');
-  words.className = 'words';
-  words.id = `site-${at}-words`;
-  box.setAttribute('aria-describedby', words.id);
-  let access: HTMLSelectElement | undefined;
-  if (askedWrite) {
-    const menu = document.createElement('select');
-    menu.setAttribute('aria-label', `Access on ${host}`);
-    for (const [value, text] of [
-      ['write', 'Write'],
-      ['read', 'Read'],
-    ] as const) {
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = text;
-      menu.append(option);
-    }
-    menu.addEventListener('change', () => change({ kind: 'write', host, write: menu.value === 'write' }));
-    access = menu;
-  }
-  const fixed = document.createElement('span');
-  fixed.className = 'fixed';
-  fixed.textContent = 'Read';
-  item.append(box, name, access ?? fixed, words);
-  rows.set(host, { item, box, words, ...(access === undefined ? {} : { access }) });
-  return item;
 }
 
 function change(made: Change): void {
@@ -297,10 +385,15 @@ refuse.addEventListener('click', (event) => void press(event, logic.onRefuse));
 different.addEventListener('click', (event) => void press(event, logic.onDifferent));
 cancel.addEventListener('click', (event) => void press(event, logic.onCancel));
 codeInput.addEventListener('input', typed);
+// the bar at the bottom never hides what the keyboard reaches
+document.addEventListener('focusin', ({ target }) => {
+  if (!(target instanceof HTMLElement) || bar.hidden || bar.contains(target)) return;
+  if (target.getBoundingClientRect().bottom > bar.getBoundingClientRect().top)
+    target.scrollIntoView({ block: 'center' });
+});
 nameInput.addEventListener('input', (event) => {
   if (event.isTrusted) change(named(nameInput.value, logic.pageView(model).name?.taken ?? []));
 });
-length.addEventListener('change', () => change({ kind: 'length', forMs: Number(length.value) }));
 chrome.runtime.onMessage.addListener((message: unknown) => {
   const { kind, prompt: next } = (typeof message === 'object' && message !== null ? message : {}) as {
     kind?: unknown;
@@ -313,5 +406,5 @@ chrome.runtime.onMessage.addListener((message: unknown) => {
 // page's address, which the background has read: it leaves the address bar and this history entry, read by nothing here.
 if (location.search !== '') history.replaceState(null, '', location.pathname);
 render();
-title.focus();
+title.focus({ focusVisible: false });
 void read();

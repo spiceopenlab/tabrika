@@ -44,28 +44,42 @@ export type Prompt = { readonly state: string };
  * typed code, and changes it only to `relay-down`. */
 export type Model = { readonly shown: Shown; readonly checking?: string | undefined };
 
+/** One asked site's pick (pairing.ts, `SiteAccess`). */
+export type Access = 'off' | 'read' | 'change';
+
 /** A change the person makes (pairing.ts, `PageChange`). */
 export type Change =
-  | { kind: 'kept'; host: string; kept: boolean }
-  | { kind: 'write'; host: string; write: boolean }
+  | { kind: 'access'; host: string; access: Access }
+  | { kind: 'skip'; host: string; skip: boolean }
   | { kind: 'length'; forMs: number }
   | { kind: 'name'; name: string; why?: string | undefined };
+
+/** One asked site (pairing.ts, `SiteRow`). */
+export interface SiteRow {
+  host: string;
+  access: Access;
+  askedChange: boolean;
+  note?: string;
+  skip?: { text: string; ticked: boolean };
+}
 
 /** What the page draws (pairing.ts, `PageView`). */
 export interface View {
   title: string;
   lead?: string;
   why?: string;
-  tone?: 'card' | 'warning' | 'danger';
+  notice?: { tone: 'success' | 'warning' | 'danger'; head?: string; text: string };
   calls?: string;
   code?: { label: string; value: string; note?: string; matched: boolean; locked: boolean };
   name?: { value: string; why?: string; taken: string[]; unchecked: boolean };
-  grant?: string;
   choice?: {
-    sites: { host: string; kept: boolean; write: boolean; askedWrite: boolean; words: string }[];
+    sites: SiteRow[];
+    words: string;
     lengths: { ms: number; text: string }[];
     forMs: number;
-    summary?: string;
+    length: string;
+    changed?: string;
+    summary?: { does: string; text: string };
   };
   detail: string;
   hint?: string;

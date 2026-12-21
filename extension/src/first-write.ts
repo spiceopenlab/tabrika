@@ -40,6 +40,8 @@ export interface FirstWriteHost {
   /** The relay link: whether it is up and has sent this connection's first list, and the check at Allow as last said. */
   relay(): { up: boolean; listed: boolean; osCheck: OsCheck | undefined };
   send(message: ExtensionMessage): void;
+  /** How an ask stands changed (`standing`): the home page shows it (0.19.0). */
+  changed(): void;
 }
 
 /** A first-write ask or answer (0.13.0). An Allow's ask to the relay (`firstWriteConfirm`, 0.13.1) goes its own way:
@@ -49,6 +51,10 @@ type WriteEvent = Extract<ExtensionMessage, { event: 'firstWriteAsk' | 'firstWri
 /** The states of a first-write card while its ask is open: the card, the check at Allow over it, and its Allow waiting
  * for the relay (0.13.1). */
 const WRITE_OPEN: readonly PairPrompt['state'][] = ['first-write', 'confirming', 'unavailable', 'holding'];
+
+/** How an ask still open stands once its Allow was clicked: where the Allow waits, or that it was not confirmed. */
+const STANDINGS = ['confirming', 'holding', 'unavailable', 'failed'] as const;
+export type WriteStanding = (typeof STANDINGS)[number];
 
 /** A first change's ask, by pairing and site. */
 type WriteAskOf = { id: string; site: string };
@@ -66,6 +72,9 @@ export class FirstWrites {
   /** Those the relay has not heard on this connection: held while the link was down or before its first list, or sent
    * on a link that closed before the relay answered. They go with the next connection's first list. */
   private readonly unheard = new Map<string, WriteAskOf>();
+  /** How each open ask stands once its Allow was clicked, as its cards say it, for the home page, which shows it with
+   * no card open (0.19.0). A restart forgets them, as it does the cards: the ask then waits for the person again. */
+  private readonly standings = new Map<string, WriteStanding>();
 
   constructor(host: FirstWriteHost) {
     this.host = host;
@@ -135,16 +144,39 @@ export class FirstWrites {
     const card = writeTabs.get(tabId);
     if (card === undefined || card.prompt.state !== 'first-write' || !(await this.host.mayAnswerIn(tabId)))
       return false;
-    await this.host.inTurn(async () => {
-      // an Allow always asks the relay first, which answers at once while its check at Allow is off (0.13.1)
-      if (allow) {
-        await this.askRelay(card.id, card.site);
-        return;
-      }
-      if (await this.answer(card.id, card.site, 'refuse')) return;
-      await this.showCards(card.id, card.site, writeCardState(this.held(card.id), card.site, Date.now()));
-    });
+    await this.host.inTurn(() => this.take(card.id, card.site, allow));
     return true;
+  }
+
+  /** The person's answer from the home page (0.19.0), which background.ts takes only from that page: the card's own, once,
+   * and only while the ask they saw (the one that ends at `until`) waits for them; whether it was taken. Its
+   * notification goes, as at its click. */
+  homeAnswer(id: string, site: string, until: string, allow: boolean): Promise<boolean> {
+    return this.host.inTurn(async () => {
+      const ask = this.held(id)?.writeAsks.find((each) => each.site === site && each.answer === undefined);
+      if (ask === undefined || Date.parse(until) !== ask.at + ASK_MS) return false;
+      if (this.standings.has(writeKey(id, site))) return false;
+      await chrome.notifications.clear(writeNoticeId(id, site)).catch(() => false);
+      await this.take(id, site, allow);
+      return true;
+    });
+  }
+
+  /** How the ask about `site` in pairing `id` stands since its Allow was clicked; undefined while it waits for the
+   * person. */
+  standing(id: string, site: string): WriteStanding | undefined {
+    return this.standings.get(writeKey(id, site));
+  }
+
+  /** Allow or Refuse, in the rules' turn. */
+  private async take(id: string, site: string, allow: boolean): Promise<void> {
+    // an Allow always asks the relay first, which answers at once while its check at Allow is off (0.13.1)
+    if (allow) {
+      await this.askRelay(id, site);
+      return;
+    }
+    if (await this.answer(id, site, 'refuse')) return;
+    await this.showCards(id, site, writeCardState(this.held(id), site, Date.now()));
   }
 
   /** A first-write card whose tab the worker no longer knows (the worker restarted, or the extension or the browser
@@ -237,12 +269,22 @@ export class FirstWrites {
   /** The first-write cards of the ask about `site` in pairing `id` (all of a pairing's with no site) say how it ended;
    * also while the computer is asked, or cannot ask, about its Allow (0.13.1). */
   private async showCards(id: string, site: string | undefined, state: PairPrompt['state']): Promise<void> {
+    this.stand(id, site, state);
     for (const card of writeTabs.values()) {
       if (card.id !== id || (site !== undefined && card.site !== site) || !WRITE_OPEN.includes(card.prompt.state))
         continue;
       card.prompt = { ...card.prompt, state };
       await tellPage(card.prompt);
     }
+  }
+
+  /** Keeps how an ask stands, for the home page: nothing once it ended, or waits for the person again. */
+  private stand(id: string, site: string | undefined, state: PairPrompt['state']): void {
+    const standing = STANDINGS.find((each) => each === state);
+    if (site !== undefined && standing !== undefined) this.standings.set(writeKey(id, site), standing);
+    else if (site !== undefined) this.standings.delete(writeKey(id, site));
+    else for (const key of this.standings.keys()) if (key.startsWith(`${id} `)) this.standings.delete(key);
+    this.host.changed();
   }
 
   /** Allow on a first-write card (0.13.1), in the rules' turn: the card holds the Allow, and nothing is lifted until the
@@ -310,6 +352,8 @@ export class FirstWrites {
   /** The first-write cards that said the computer cannot ask show their ask again once the check is off (0.13.1), in the
    * rules' turn; one whose ask ended says how. */
   async cardsAgain(): Promise<void> {
+    for (const [key, standing] of this.standings) if (standing === 'unavailable') this.standings.delete(key);
+    this.host.changed();
     for (const card of writeTabs.values()) {
       if (card.prompt.state !== 'unavailable') continue;
       card.prompt = { ...card.prompt, state: writeCardState(this.held(card.id), card.site, Date.now()) };

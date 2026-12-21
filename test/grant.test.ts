@@ -412,7 +412,7 @@ describe('the answer the person gives', () => {
       );
       await refusedWith(
         { sites: [CRM, { host: 'mail.example.com', write: true }], forMs: HOUR },
-        'Write on a site asked Read: mail.example.com',
+        'Change on a site asked Read: mail.example.com',
       );
       await refusedWith({ sites: [], forMs: HOUR }, 'no site kept');
       await refusedWith({ sites: [CRM], forMs: 1_234_567 }, 'a length not on the menu');

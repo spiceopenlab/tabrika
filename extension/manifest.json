@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tabrika",
-  "version": "0.18.1",
+  "version": "0.19.0",
   "description": "Lets AI agents on this computer use this browser in background tabs, through the local Tabrika relay.",
   "minimum_chrome_version": "128",
   "icons": {
@@ -36,9 +36,13 @@
     "webNavigation",
     "webRequest",
     "notifications",
-    "contentSettings"
+    "contentSettings",
+    "sidePanel"
   ],
   "host_permissions": ["<all_urls>"],
+  "side_panel": {
+    "default_path": "page/home.html"
+  },
   "background": {
     "service_worker": "dist/background.js",
     "type": "module"

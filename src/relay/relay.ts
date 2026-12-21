@@ -28,7 +28,7 @@ import { Browser } from './browser.ts';
 import { type Config, proofOf, savedMeetingPoint, savedOsCheck } from './config.ts';
 import { type ExtensionListener, listenForExtensions, listenOn } from './extension-link.ts';
 import { DOWNLOADS_AT_ONCE, Downloads, UPLOAD_LIMITS, type UploadLimits, Uploads, uploadFolder } from './files.ts';
-import { firstWriteEvent, writeConfirm, writesEnded } from './first-write.ts';
+import { firstWriteEvent, pairedCommand, writeConfirm, writesEnded } from './first-write.ts';
 import {
   ASK_FOR_MS,
   checkCommand,
@@ -349,6 +349,7 @@ export class Relay {
       sendPairings: (browser) => this.sendPairings(browser),
       endPairing: (pairing, why) => this.endPairing(pairing, why),
       rulesHeld: (browser, id, holds) => this.rulesHeld(browser, id, holds),
+      notHeld: (pairing) => this.notHeld(pairing),
       remoteOpened: (browser, link) => this.remoteOpened(browser, link),
       meetingPointAt: (host) => this.meetingPointAt(host),
       confirmRemote: (pairing) => this.confirmRemote(pairing),
@@ -934,6 +935,8 @@ export class Relay {
         live.add(connected);
         this.pairedAgents.set(pairing.id, live);
         ws.on('close', () => live.delete(connected));
+        // at a command: a client may listen only once its connection opened, and an event sent with it is lost
+        ws.on('message', () => pairedCommand(this.allow, pairing.id));
       }
       log(
         `${route.agent} connected to ${browser.name}${route.allTabs ? ', all tabs' : ''}${route.webOnly ? ', web only' : ''}${pairing === undefined ? '' : ', paired'}`,

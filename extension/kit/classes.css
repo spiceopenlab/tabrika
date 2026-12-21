@@ -1,0 +1,3794 @@
+/* Opt-in native document forms. Load after styles.css and the theme, before host overrides.
+   Native controls keep their own behaviour; an aria-disabled link must also have its destination removed by its author. */
+@layer theme, base, sp, components, utilities;
+@layer sp.tokens, sp.theme, sp.base, sp.components, sp.utilities, sp.compat;
+
+/* An element marked hidden stays hidden whatever kit class sets its display (an important rule in an early layer beats later
+   layers and unlayered rules); hidden="until-found" is left to the browser, so find in page still reaches it. */
+@layer sp.base {
+  [hidden]:where(:not([hidden="until-found" i])) {
+    display: none !important;
+  }
+}
+
+@layer sp.components {
+  .sp-btn {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-space-2);
+    min-width: var(--sp-button-min-size);
+    max-width: var(--sp-button-max-width);
+    height: var(--sp-button-md-height, var(--sp-control-md));
+    min-height: var(--sp-button-min-height, var(--sp-control-md));
+    padding-block: var(--sp-button-md-padding-block);
+    padding-inline: var(--sp-button-md-padding-inline);
+    border-radius: var(--sp-button-radius);
+    background-color: var(--sp-action);
+    color: var(--sp-on-action);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-type-ui-sm-line-height);
+    white-space: var(--sp-button-white-space);
+    text-wrap-style: balance;
+    text-decoration-line: none;
+    cursor: var(--sp-button-cursor);
+    outline-style: none;
+    touch-action: manipulation;
+    transition-property: color, background-color, border-color;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-transition-easing);
+  }
+  .sp-btn::after {
+    content: "";
+    position: absolute;
+    inset: min(0rem, calc(50% - var(--sp-size-target) / 2));
+  }
+  .sp-btn:hover {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-action) calc(var(--sp-button-hover-mix, 90) * 1%),
+      var(--sp-tint-under, transparent)
+    );
+  }
+  .sp-btn:active {
+    scale: var(--sp-motion-press-scale);
+  }
+  .sp-btn:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+    box-shadow: var(--sp-focus-ring-shadow);
+  }
+  .sp-btn:is(.sp-secondary, .secondary) {
+    background-color: var(--sp-surface-alt);
+    color: var(--sp-text);
+  }
+  .sp-btn:is(.sp-secondary, .secondary):hover {
+    background-color: var(--sp-button-secondary-hover-bg);
+  }
+  .sp-btn.sp-ghost {
+    background-color: transparent;
+    color: var(--sp-text);
+  }
+  .sp-btn.sp-ghost:hover {
+    background-color: var(--sp-state-hover);
+  }
+  .sp-btn.sp-danger {
+    background-color: var(--sp-danger-solid);
+    color: var(--sp-on-danger-solid);
+  }
+  .sp-btn.sp-danger:hover {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-danger-solid) calc(var(--sp-button-hover-mix, 90) * 1%),
+      var(--sp-tint-under, transparent)
+    );
+  }
+  .sp-btn.sp-sm {
+    height: var(--sp-button-sm-height, var(--sp-control-sm));
+    min-height: var(--sp-button-min-height, var(--sp-control-sm));
+    padding-block: 0;
+    padding-inline: var(--sp-button-sm-padding-inline);
+    gap: var(--sp-button-sm-gap);
+    font-size: var(--sp-button-sm-font-size, var(--sp-type-ui-sm-size));
+    line-height: var(
+      --sp-button-sm-line-height,
+      var(--sp-type-ui-sm-line-height)
+    );
+  }
+  .sp-btn:is(:disabled, [aria-disabled="true"]) {
+    opacity: 0.5;
+    cursor: var(--sp-button-disabled-cursor);
+  }
+  .sp-btn[aria-disabled="true"]:active {
+    scale: none;
+  }
+  .sp-btn:is(.sp-secondary, .secondary):is(:disabled, [aria-disabled="true"]) {
+    color: var(--sp-on-disabled);
+  }
+  .sp-btn:is(.sp-secondary, .secondary):is(
+      :disabled,
+      [aria-disabled="true"]
+    ):not(:hover) {
+    background-color: var(--sp-disabled);
+  }
+  /* The primary and the secondary, disabled and not busy (D2): the button's disabled tokens, solid, under the pointer too. A busy
+     button keeps its look; the ghost, the danger and a toggle keep the 50 %. */
+  .sp-btn:not(.sp-ghost, .sp-danger, [aria-pressed]):is(
+      :disabled,
+      [aria-disabled="true"]
+    ):not([aria-busy="true"]) {
+    opacity: 1;
+    background-color: var(--sp-button-disabled-bg);
+    color: var(--sp-button-disabled-fg);
+  }
+  .sp-btn[aria-busy="true"] {
+    opacity: 1;
+  }
+  .sp-btn[aria-busy="true"]::before {
+    content: "";
+    display: block;
+    flex-shrink: 0;
+    width: var(--sp-icon-size-sm);
+    height: var(--sp-icon-size-sm);
+    border: var(--sp-icon-stroke) solid currentColor;
+    border-inline-end-color: transparent;
+    border-radius: calc(infinity * 1px);
+    animation: sp-spin var(--sp-motion-duration-spin)
+      var(--sp-motion-easing-linear) infinite;
+  }
+  .sp-btn.sp-sm[aria-busy="true"]::before {
+    width: var(--sp-button-sm-icon-size);
+    height: var(--sp-button-sm-icon-size);
+  }
+  .sp-btn[data-icon]:empty {
+    width: var(--sp-control-md);
+    height: var(--sp-control-md);
+    min-height: var(--sp-button-min-size);
+    max-width: none;
+    padding-block: 0;
+    padding-inline: var(--sp-icon-button-md-padding-inline);
+    white-space: nowrap;
+  }
+  .sp-btn.sp-sm[data-icon]:empty {
+    width: var(--sp-control-sm);
+    height: var(--sp-control-sm);
+    padding-inline: var(--sp-icon-button-sm-padding-inline);
+  }
+  /* aria-pressed identifies the Toggle form, including its off state. */
+  .sp-btn[aria-pressed] {
+    height: var(--sp-control-md);
+    min-height: var(--sp-toggle-min-size);
+    min-width: var(--sp-toggle-min-size);
+    padding-block: 0;
+    padding-inline: var(--sp-space-3);
+    border: 1px solid var(--sp-toggle-border-color);
+    border-radius: var(--sp-toggle-radius);
+    background-color: var(--sp-toggle-bg);
+    color: var(--sp-toggle-fg);
+    white-space: nowrap;
+    cursor: var(--sp-toggle-cursor);
+  }
+  .sp-btn[aria-pressed]:hover {
+    background-color: var(--sp-toggle-hover-bg);
+  }
+  .sp-btn[aria-pressed="true"] {
+    border-color: var(--sp-toggle-on-border-color);
+    background-color: var(--sp-toggle-on-bg);
+    color: var(--sp-toggle-on-fg);
+    font-weight: var(--sp-toggle-on-font-weight);
+  }
+  .sp-btn.sp-sm[aria-pressed] {
+    height: var(--sp-control-sm);
+    padding-inline: var(--sp-toggle-sm-padding-inline);
+    gap: var(--sp-toggle-sm-gap);
+    font-size: var(--sp-toggle-sm-font-size, var(--sp-type-ui-sm-size));
+    line-height: var(
+      --sp-toggle-sm-line-height,
+      var(--sp-type-ui-sm-line-height)
+    );
+  }
+  .sp-btn[aria-pressed]:disabled {
+    cursor: var(--sp-toggle-disabled-cursor);
+  }
+  :where([data-density="touch"])
+    .sp-btn:not([data-icon]:empty):not([aria-pressed]) {
+    height: auto;
+    min-height: var(--sp-control-md);
+    white-space: normal;
+  }
+  :where([data-density="touch"])
+    .sp-btn.sp-sm:not([data-icon]:empty):not([aria-pressed]) {
+    min-height: var(--sp-control-sm);
+    font-size: max(
+      var(--sp-button-sm-font-size, var(--sp-type-ui-sm-size)),
+      var(--sp-type-ui-sm-size)
+    );
+    line-height: max(
+      var(--sp-button-sm-line-height, var(--sp-type-ui-sm-line-height)),
+      var(--sp-type-ui-sm-line-height)
+    );
+  }
+  :where([data-density="touch"]) .sp-btn.sp-sm[aria-pressed] {
+    font-size: max(
+      var(--sp-toggle-sm-font-size, var(--sp-type-ui-sm-size)),
+      var(--sp-type-ui-sm-size)
+    );
+    line-height: max(
+      var(--sp-toggle-sm-line-height, var(--sp-type-ui-sm-line-height)),
+      var(--sp-type-ui-sm-line-height)
+    );
+  }
+  :where([data-density="touch"]) .sp-btn.sp-sm[data-icon]:empty {
+    font-size: max(
+      var(--sp-button-sm-font-size, var(--sp-type-ui-sm-size)),
+      var(--sp-type-ui-sm-size)
+    );
+    line-height: max(
+      var(--sp-button-sm-line-height, var(--sp-type-ui-sm-line-height)),
+      var(--sp-type-ui-sm-line-height)
+    );
+  }
+  @container (width < 40rem) {
+    .sp-btn:not([data-icon]:empty):not([aria-pressed]) {
+      max-width: 100%;
+    }
+  }
+  @supports (user-select: none) or (-webkit-user-select: none) {
+    .sp-btn {
+      user-select: none;
+    }
+  }
+
+  .sp-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-card-gap);
+    min-width: var(--sp-card-min-width);
+    padding: var(--sp-card-padding, var(--sp-inset));
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-card-radius);
+    background-color: var(--sp-elevation-default-surface);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-card-font-size, var(--sp-type-ui-sm-size));
+    line-height: var(--sp-card-line-height, var(--sp-type-ui-sm-line-height));
+    transition-property: color, background-color, border-color;
+    transition-duration: var(--sp-card-transition-duration);
+    transition-timing-function: var(--sp-card-transition-easing);
+  }
+  .sp-card[data-tone="brand"] {
+    border-color: var(--sp-tone-brand-border);
+  }
+  .sp-card[data-tone="series-1"],
+  .sp-card[data-tone="series"] {
+    border-color: var(--sp-chart-1);
+  }
+  .sp-card[data-tone="series-2"],
+  .sp-card[data-tone="series"][data-series="2"] {
+    border-color: var(--sp-chart-2);
+  }
+  .sp-card[data-tone="series-3"],
+  .sp-card[data-tone="series"][data-series="3"] {
+    border-color: var(--sp-chart-3);
+  }
+  .sp-card[data-tone="series-4"],
+  .sp-card[data-tone="series"][data-series="4"] {
+    border-color: var(--sp-chart-4);
+  }
+  .sp-card[data-tone="series-5"],
+  .sp-card[data-tone="series"][data-series="5"] {
+    border-color: var(--sp-chart-5);
+  }
+  .sp-card[data-tone="series-6"],
+  .sp-card[data-tone="series"][data-series="6"] {
+    border-color: var(--sp-chart-6);
+  }
+  a.sp-card,
+  button.sp-card {
+    text-decoration-line: none;
+    touch-action: manipulation;
+  }
+  a.sp-card:hover,
+  button.sp-card:enabled:hover {
+    border-color: var(--sp-border-strong);
+  }
+  a.sp-card:focus-visible,
+  button.sp-card:focus-visible {
+    outline: 2px solid var(--sp-focus);
+    outline-offset: 2px;
+  }
+  /* Card's widths: data-width="sm" a panel's track (20rem), "md" a dialog's (30rem), never wider than its line. */
+  .sp-card[data-width="sm"] {
+    inline-size: var(--sp-size-track-panel);
+    max-inline-size: 100%;
+  }
+  .sp-card[data-width="md"] {
+    inline-size: var(--sp-size-dialog);
+    max-inline-size: 100%;
+  }
+  /* Pressed: a colour step alone, in every density; a wide card that shrinks reads as the page moving. */
+  a.sp-card:active,
+  button.sp-card:enabled:active {
+    background-color: var(--sp-state-pressed);
+  }
+  /* A card that is a button (a result opened in place): the card's own face, size and line height, the other text settings of
+     its context, its words from the start edge, the whole row wide, no chrome of the browser's. */
+  button.sp-card {
+    appearance: none;
+    margin: 0;
+    inline-size: 100%;
+    align-items: stretch;
+    font-style: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
+    word-spacing: inherit;
+    text-align: start;
+    text-transform: inherit;
+    text-indent: inherit;
+    cursor: pointer;
+  }
+  button.sp-card:disabled {
+    cursor: not-allowed;
+  }
+  /* Chosen (Card selected): the edge and a 2px ring inside it in the selected ring, so nothing moves, over any tone's edge; a
+     toggled or expanded button card is chosen too. */
+  .sp-card[data-selected],
+  .sp-card[data-tone="series"][data-series][data-selected],
+  button.sp-card[aria-pressed="true"],
+  button.sp-card[aria-expanded="true"] {
+    border-color: var(--sp-card-selected-ring);
+    box-shadow: inset 0 0 0 var(--sp-card-selected-ring-width) var(--sp-card-selected-ring);
+  }
+
+  .sp-badge {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-space-1);
+    height: var(
+      --sp-chip-height,
+      min(
+        calc(var(--sp-control-sm) - var(--sp-space-1)),
+        calc(var(--sp-type-ui-sm-line-height) + var(--sp-space-1))
+      )
+    );
+    max-width: var(--sp-badge-max-width);
+    padding-block: var(--sp-badge-md-padding-block);
+    padding-inline: var(--sp-space-2);
+    border-width: var(--sp-badge-border-width);
+    border-color: var(--sp-badge-border-color);
+    border-radius: calc(infinity * 1px);
+    background-color: var(--sp-surface-alt);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-xs-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-type-ui-xs-line-height);
+    white-space: nowrap;
+    vertical-align: middle;
+    transition-property: var(--sp-badge-transition-property);
+    transition-duration: var(--sp-badge-transition-duration);
+    transition-timing-function: var(--sp-badge-transition-easing);
+  }
+  .sp-badge.sp-info {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-info) calc(var(--sp-badge-soft-alpha) * 1%),
+      var(--sp-tint-under, transparent)
+    );
+    color: var(--sp-info-strong);
+  }
+  .sp-badge.sp-success {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-success) calc(var(--sp-badge-soft-alpha) * 1%),
+      var(--sp-tint-under, transparent)
+    );
+    color: var(--sp-success-strong);
+  }
+  .sp-badge.sp-warning {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-badge-soft-warning-bg)
+        calc(var(--sp-badge-soft-warning-alpha) * 1%),
+      var(--sp-tint-under, transparent)
+    );
+    color: var(--sp-warning-strong);
+  }
+  .sp-badge.sp-danger {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-danger) calc(var(--sp-badge-soft-alpha) * 1%),
+      var(--sp-tint-under, transparent)
+    );
+    color: var(--sp-danger-strong);
+  }
+  .sp-badge.sp-accent {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-tone-brand-soft-bg) calc(var(--sp-tone-brand-soft-alpha) * 1%),
+      var(--sp-tint-under, transparent)
+    );
+    color: var(--sp-tone-brand-soft-fg);
+  }
+  .sp-badge.sp-outline {
+    border: 1px solid var(--sp-badge-neutral-outline-border-color);
+    background-color: transparent;
+    color: var(--sp-text);
+  }
+  .sp-badge.sp-info.sp-outline {
+    border-color: var(--sp-info);
+    color: var(--sp-info-strong);
+  }
+  .sp-badge.sp-success.sp-outline {
+    border-color: var(--sp-success);
+    color: var(--sp-success-strong);
+  }
+  .sp-badge.sp-warning.sp-outline {
+    border-color: var(--sp-warning);
+    color: var(--sp-warning-strong);
+  }
+  .sp-badge.sp-danger.sp-outline {
+    border-color: var(--sp-danger);
+    color: var(--sp-danger-strong);
+  }
+  .sp-badge.sp-accent.sp-outline {
+    border-color: var(--sp-tone-brand-border);
+    color: var(--sp-tone-brand-fg);
+  }
+  /* Alert's tints (ALERT_TONES): each tone at 10 % in light; in dark info 15 %, success 20 %, warning and danger 27 %, where the
+     tint mixed into a dark surface reaches an OKLCH chroma of 0.025; its edge at 40 %. Each strength reads its number token
+     (--sp-feedback-tint-light-mix, each tone's dark mix token, --sp-feedback-border-mix), its value as the fallback.
+     .sp-callout below takes the same. */
+  .sp-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-space-3);
+    padding: var(--sp-inset);
+    border: 1px solid color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    border-radius: var(--sp-radius-control);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-info-tint-dark-mix, 15) * 1%), var(--sp-tint-under, transparent))
+    );
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-alert.sp-info {
+    border-color: color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-info-tint-dark-mix, 15) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-alert.sp-success {
+    border-color: color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-success-tint-dark-mix, 20) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-alert.sp-warning {
+    border-color: color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-warning-tint-dark-mix, 27) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-alert.sp-danger {
+    border-color: color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-danger-tint-dark-mix, 27) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+
+  .sp-input,
+  select.sp-select {
+    width: 100%;
+    min-width: var(--sp-field-min-width);
+    height: var(--sp-control-md);
+    padding-block: var(--sp-field-md-padding-block);
+    padding-inline: var(--sp-field-md-padding-inline);
+    border: 1px solid var(--sp-border-strong);
+    border-radius: var(--sp-field-radius);
+    /* its fill, which an autofilled field paints again (styles.css) */
+    --sp-control-fill: var(--sp-field-bg);
+    background-color: var(--sp-control-fill);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+    cursor: var(--sp-input-cursor);
+    outline-style: none;
+    touch-action: manipulation;
+    transition-property:
+      color, background-color, border-color, text-decoration-color, fill, stroke;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-transition-easing);
+  }
+  .sp-input::placeholder {
+    color: var(--sp-text-muted);
+  }
+  .sp-input:hover,
+  select.sp-select:hover {
+    border-color: var(--sp-field-hover-border);
+  }
+  .sp-input:focus-visible,
+  select.sp-select:focus-visible {
+    border-color: var(--sp-field-focus-border);
+    outline: var(--sp-field-focus-outline-width)
+      var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: var(--sp-field-focus-outline-offset);
+    box-shadow:
+      var(--sp-autofill-shadow, 0 0 transparent),
+      0 0 0 var(--sp-field-focus-ring-width)
+        color-mix(
+          in oklab,
+          var(--sp-focus) var(--sp-field-focus-ring-alpha),
+          transparent
+        );
+  }
+  .sp-input:hover:focus-visible,
+  select.sp-select:hover:focus-visible {
+    border-color: var(--sp-field-focus-hover-border);
+  }
+  .sp-input[aria-invalid="true"],
+  select.sp-select[aria-invalid="true"] {
+    border-color: var(--sp-danger);
+  }
+  .sp-input[aria-invalid="true"]:focus-visible,
+  select.sp-select[aria-invalid="true"]:focus-visible {
+    box-shadow:
+      var(--sp-autofill-shadow, 0 0 transparent),
+      0 0 0 var(--sp-field-focus-ring-width)
+        color-mix(
+          in oklab,
+          var(--sp-danger) var(--sp-field-focus-ring-alpha),
+          transparent
+        );
+  }
+  .sp-input[aria-invalid="true"]:hover:focus-visible,
+  select.sp-select[aria-invalid="true"]:hover:focus-visible {
+    border-color: var(--sp-danger);
+  }
+  .sp-input:disabled,
+  select.sp-select:disabled {
+    --sp-control-fill: var(--sp-field-disabled-bg);
+    background-color: var(--sp-control-fill);
+    color: var(--sp-field-disabled-fg);
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .sp-input[readonly] {
+    --sp-control-fill: var(--sp-field-read-only-bg);
+    background-color: var(--sp-control-fill);
+  }
+  /* Select: the field's frame, its words clear of a chevron at the inline end. The chevron is Select's, drawn by two stroke bands
+     (its two arms, each a quarter of the icon square) where the icon sits inside the inline padding; a list box draws none. */
+  select.sp-select {
+    appearance: none;
+    padding-inline-end: calc(
+      var(--sp-field-md-padding-inline) + var(--sp-space-1) * 5
+    );
+    background-image:
+      linear-gradient(
+        to bottom left,
+        transparent 38%,
+        var(--sp-text-muted) 38%,
+        var(--sp-text-muted) 62%,
+        transparent 62%
+      ),
+      linear-gradient(
+        to bottom right,
+        transparent 38%,
+        var(--sp-text-muted) 38%,
+        var(--sp-text-muted) 62%,
+        transparent 62%
+      );
+    background-repeat: no-repeat;
+    background-size: calc(var(--sp-icon-size-sm) / 4)
+      calc(var(--sp-icon-size-sm) / 4);
+    background-position:
+      right calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 2)
+        center,
+      right calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 4)
+        center;
+    cursor: pointer;
+  }
+  select.sp-select:dir(rtl) {
+    background-position:
+      left calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 4)
+        center,
+      left calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 2)
+        center;
+  }
+  select.sp-select[multiple],
+  select.sp-select[size]:not([size="1"]) {
+    block-size: auto;
+    padding-inline-end: var(--sp-field-md-padding-inline);
+    background-image: none;
+  }
+  /* Checkbox: Checkbox's box on the native input. The tick and the dash are drawn on ::before in the ink; ::after grows the hit
+     area to the density's target round the box, as .sp-hit-slop does (so the two classes never meet on one input). */
+  input[type="checkbox"].sp-checkbox {
+    appearance: none;
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: var(
+      --sp-checkbox-size,
+      calc(var(--sp-type-ui-sm-line-height) - var(--sp-space-1))
+    );
+    height: var(
+      --sp-checkbox-size,
+      calc(var(--sp-type-ui-sm-line-height) - var(--sp-space-1))
+    );
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--sp-checkbox-border);
+    border-radius: var(--sp-checkbox-radius);
+    background-color: var(--sp-checkbox-bg);
+    color: var(--sp-checkbox-fg);
+    box-shadow: var(--sp-checkbox-shadow);
+    vertical-align: middle;
+    cursor: var(--sp-checkbox-cursor);
+    outline-style: none;
+    touch-action: manipulation;
+    transition-property: color, background-color, border-color;
+    transition-duration: var(--sp-checkbox-transition-duration);
+    transition-timing-function: var(--sp-checkbox-transition-easing);
+  }
+  input[type="checkbox"].sp-checkbox::after {
+    content: "";
+    position: absolute;
+    inset: min(0rem, calc(50% - var(--sp-size-target) / 2));
+  }
+  input[type="checkbox"].sp-checkbox:hover {
+    border-color: var(--sp-text-muted);
+  }
+  input[type="checkbox"].sp-checkbox[aria-invalid="true"] {
+    border-color: var(--sp-danger);
+  }
+  input[type="checkbox"].sp-checkbox:is(:checked, :indeterminate) {
+    border-color: var(--sp-choice-mark, var(--sp-checkbox-checked-bg));
+    background-color: var(--sp-choice-mark, var(--sp-checkbox-checked-bg));
+    color: var(--sp-choice-on-mark, var(--sp-checkbox-checked-fg));
+  }
+  input[type="checkbox"].sp-checkbox:is(:checked, :indeterminate)::before {
+    content: "";
+    flex-shrink: 0;
+    width: var(--sp-checkbox-icon-size);
+    height: var(--sp-checkbox-icon-size);
+    background-color: currentColor;
+    clip-path: polygon(
+      13% 54%,
+      37.5% 78%,
+      87% 28.5%,
+      80% 21.5%,
+      37.5% 64%,
+      20% 46.5%
+    );
+  }
+  input[type="checkbox"].sp-checkbox:indeterminate::before {
+    clip-path: polygon(21% 45%, 79% 45%, 79% 55%, 21% 55%);
+  }
+  /* pressed: a colour step on an empty box (a ticked one keeps its fill) */
+  input[type="checkbox"].sp-checkbox:active:not(:checked):not(:indeterminate) {
+    border-color: var(--sp-text-muted);
+    background-color: var(--sp-checkbox-pressed-bg);
+  }
+  input[type="checkbox"].sp-checkbox:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+    box-shadow:
+      var(--sp-focus-ring-shadow),
+      var(--sp-checkbox-shadow);
+  }
+  input[type="checkbox"].sp-checkbox:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  /* Range: the density's target tall, with Slider's track and thumb. Each engine's part has a rule of its own, under @supports of
+     that engine's part, as a browser drops a whole rule whose selector names a part it does not know. The fill runs from the start
+     to --sp-slider-fill, a percentage the page writes from the value (no fill while it is unset), so every engine draws the same;
+     Firefox's own progress stays clear. */
+  input[type="range"].sp-slider {
+    appearance: none;
+    box-sizing: border-box;
+    inline-size: 100%;
+    block-size: var(--sp-size-target);
+    margin: 0;
+    padding: 0;
+    border-width: 0;
+    background: transparent;
+    cursor: pointer;
+    outline-style: none;
+  }
+  @supports selector(::-webkit-slider-thumb) {
+    input[type="range"].sp-slider::-webkit-slider-runnable-track {
+      box-sizing: border-box;
+      block-size: calc(var(--sp-space-1) * 1.5);
+      border-radius: calc(infinity * 1px);
+      background-image: linear-gradient(
+        to right,
+        var(--sp-action) var(--sp-slider-fill, 0%),
+        var(--sp-progress-track) var(--sp-slider-fill, 0%)
+      );
+      box-shadow: inset 0 0 0 1px var(--sp-progress-track-edge);
+    }
+    input[type="range"].sp-slider:dir(rtl)::-webkit-slider-runnable-track {
+      background-image: linear-gradient(
+        to left,
+        var(--sp-action) var(--sp-slider-fill, 0%),
+        var(--sp-progress-track) var(--sp-slider-fill, 0%)
+      );
+    }
+    /* the thumb: WebKit puts it at the track's top, so it moves up by half their difference to sit on the track's middle */
+    input[type="range"].sp-slider::-webkit-slider-thumb {
+      appearance: none;
+      box-sizing: border-box;
+      inline-size: calc(var(--sp-space-1) * 5);
+      block-size: calc(var(--sp-space-1) * 5);
+      margin-top: calc((var(--sp-space-1) * 1.5 - var(--sp-space-1) * 5) / 2);
+      border: 2px solid var(--sp-action);
+      border-radius: calc(infinity * 1px);
+      background-color: var(--sp-surface);
+    }
+    input[type="range"].sp-slider:enabled:active::-webkit-slider-thumb {
+      background-color: var(--sp-surface-alt);
+    }
+    input[type="range"].sp-slider:focus-visible::-webkit-slider-thumb {
+      outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+      outline-offset: 2px;
+      box-shadow: var(--sp-focus-ring-shadow);
+    }
+  }
+  @supports selector(::-moz-range-thumb) {
+    input[type="range"].sp-slider::-moz-range-track {
+      box-sizing: border-box;
+      block-size: calc(var(--sp-space-1) * 1.5);
+      border-radius: calc(infinity * 1px);
+      background-image: linear-gradient(
+        to right,
+        var(--sp-action) var(--sp-slider-fill, 0%),
+        var(--sp-progress-track) var(--sp-slider-fill, 0%)
+      );
+      box-shadow: inset 0 0 0 1px var(--sp-progress-track-edge);
+    }
+    input[type="range"].sp-slider:dir(rtl)::-moz-range-track {
+      background-image: linear-gradient(
+        to left,
+        var(--sp-action) var(--sp-slider-fill, 0%),
+        var(--sp-progress-track) var(--sp-slider-fill, 0%)
+      );
+    }
+    input[type="range"].sp-slider::-moz-range-progress {
+      background-color: transparent;
+    }
+    input[type="range"].sp-slider::-moz-range-thumb {
+      appearance: none;
+      box-sizing: border-box;
+      inline-size: calc(var(--sp-space-1) * 5);
+      block-size: calc(var(--sp-space-1) * 5);
+      border: 2px solid var(--sp-action);
+      border-radius: calc(infinity * 1px);
+      background-color: var(--sp-surface);
+    }
+    input[type="range"].sp-slider:enabled:active::-moz-range-thumb {
+      background-color: var(--sp-surface-alt);
+    }
+    input[type="range"].sp-slider:focus-visible::-moz-range-thumb {
+      outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+      outline-offset: 2px;
+      box-shadow: var(--sp-focus-ring-shadow);
+    }
+  }
+  input[type="range"].sp-slider:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .sp-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-space-1);
+    font-family: var(--sp-font-sans);
+  }
+  .sp-field > label {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-label-gap);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-label-line-height, var(--sp-type-ui-sm-line-height));
+  }
+  .sp-field:has(:disabled) > label {
+    opacity: var(--sp-label-disabled-opacity);
+    cursor: not-allowed;
+  }
+  .sp-hint,
+  .sp-error {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-field-message-gap);
+    margin: 0;
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-field-message-font-size, var(--sp-type-ui-xs-size));
+    line-height: var(
+      --sp-field-message-line-height,
+      var(--sp-type-ui-xs-line-height)
+    );
+  }
+  .sp-error {
+    color: var(--sp-field-message-error-color);
+    font-weight: var(--sp-field-message-error-font-weight);
+    transition-property: opacity;
+    transition-duration: var(
+      --sp-field-message-transition-duration,
+      var(--sp-motion-duration-fast)
+    );
+    transition-timing-function: var(
+      --sp-field-message-transition-easing,
+      var(--sp-motion-easing-settle)
+    );
+  }
+  :where([data-density="touch"]) :is(.sp-hint, .sp-error) {
+    font-size: max(
+      var(--sp-field-message-font-size, var(--sp-type-ui-xs-size)),
+      var(--sp-type-ui-sm-size)
+    );
+    line-height: max(
+      var(--sp-field-message-line-height, var(--sp-type-ui-xs-line-height)),
+      var(--sp-type-ui-sm-line-height)
+    );
+  }
+
+  .sp-tablebox {
+    position: relative;
+    container-type: inline-size;
+    width: 100%;
+    overflow: auto;
+    border-radius: var(--sp-table-scroller-radius);
+    background-color: var(--sp-table-body-bg);
+    background-repeat: no-repeat;
+    background-image: var(
+      --sp-table-scroller-shades,
+      linear-gradient(to right, var(--sp-table-body-bg) 30%, transparent),
+      linear-gradient(to left, var(--sp-table-body-bg) 30%, transparent),
+      linear-gradient(to right, var(--sp-border-strong), transparent),
+      linear-gradient(to left, var(--sp-border-strong), transparent)
+    );
+    background-position-x: 0%, 100%, 0%, 100%;
+    background-size:
+      var(--sp-space-10) 100%,
+      var(--sp-space-10) 100%,
+      var(--sp-space-2) 100%,
+      var(--sp-space-2) 100%;
+    background-attachment: local, local, scroll, scroll;
+    outline-style: none;
+  }
+  .sp-tablebox:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    box-shadow: var(--sp-table-scroller-focus-shadow);
+  }
+  .sp-dialog {
+    position: fixed;
+    z-index: var(--sp-z-dialog);
+    flex-direction: column;
+    gap: var(--sp-space-4);
+    inset-block-start: var(--sp-dialog-inset-start);
+    inset-inline-start: var(--sp-dialog-inset-start);
+    inset-block-end: var(--sp-dialog-inset-end);
+    inset-inline-end: var(--sp-dialog-inset-end);
+    margin: var(--sp-dialog-margin);
+    translate: var(--sp-dialog-translate) var(--sp-dialog-translate);
+    width: var(--sp-dialog-sheet-width);
+    max-width: var(--sp-dialog-md-max-width);
+    height: var(--sp-dialog-height);
+    max-height: var(--sp-dialog-max-height);
+    overflow: auto;
+    padding: var(--sp-space-6);
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-dialog-radius);
+    background-color: var(--sp-dialog-bg);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    box-shadow: var(--sp-dialog-shadow);
+    outline-style: none;
+  }
+  .sp-dialog[open] {
+    display: flex;
+  }
+  .sp-dialog:dir(rtl) {
+    translate: calc(var(--sp-dialog-translate) * -1) var(--sp-dialog-translate);
+  }
+  .sp-dialog::backdrop {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-dialog-overlay-bg) var(--sp-dialog-overlay-opacity),
+      transparent
+    );
+  }
+  @container (width < 40rem) {
+    .sp-dialog {
+      max-width: calc(100% - var(--sp-space-8));
+    }
+  }
+
+  /* Skeleton's block: the sunken ground, pulsing. Its height is its own: an empty one with no size from the page is Skeleton's
+     default block (6rem, at no weight, so any rule or style of the page that sizes it wins), and one that holds words is as tall
+     as they are. */
+  .sp-skeleton {
+    display: block;
+    flex-shrink: 0;
+    width: 100%;
+    border-radius: var(--sp-skeleton-block-radius);
+    background-color: var(--sp-surface-alt);
+    animation: sp-pulse var(--sp-motion-duration-pulse)
+      var(--sp-skeleton-easing) infinite;
+  }
+  :where(.sp-skeleton:empty) {
+    height: calc(var(--sp-space-12) * 2);
+  }
+  /* The drawing frame: an svg, a canvas or a .sp-skeleton the page draws, at the frame's full size (its own ratio never sizes the
+     frame), never under its floor; it fills its container's height, or with data-fill="screen" the screen's under the page's bar
+     (--sp-diagram-offset). Its overlays are the direct children marked data-corner: in a frame under 40rem wide they leave the
+     drawing for capped strips above and below it, from 40rem each keeps to its corner, at most 40% of the frame, scrolling inside
+     itself. They stay in source order: the page writes the toolbar, the drawing, then the legend. */
+  .sp-diagram {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(calc(var(--sp-space-12) * 5), 1fr) auto auto;
+    inline-size: 100%;
+    min-inline-size: 0;
+    block-size: 100%;
+    min-block-size: calc(var(--sp-space-12) * 5);
+    container-type: inline-size;
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-card-radius);
+    background-color: var(--sp-elevation-default-surface);
+    overflow: hidden;
+  }
+  .sp-diagram[data-fill="screen"] {
+    min-block-size: max(calc(var(--sp-space-12) * 5), calc(100dvh - var(--sp-diagram-offset, calc(var(--sp-space-1) * 0))));
+  }
+  .sp-diagram > * {
+    grid-column: 1;
+  }
+  .sp-diagram > :not([data-corner]) {
+    grid-row: 3;
+    inline-size: 100%;
+    block-size: 100%;
+    min-block-size: 0;
+    contain: size;
+  }
+  .sp-diagram > [data-corner] {
+    z-index: 1;
+    min-inline-size: 0;
+    max-block-size: calc(var(--sp-space-12) * 2);
+    padding: var(--sp-space-2);
+    overflow: auto;
+  }
+  @supports (overscroll-behavior: contain) {
+    .sp-diagram > [data-corner] {
+      overscroll-behavior: contain;
+    }
+  }
+  /* a scrolling overlay the page made focusable rings inside its edge, which the frame would cut */
+  .sp-diagram > [data-corner]:focus-visible {
+    outline: 2px solid var(--sp-focus);
+    outline-offset: -2px;
+  }
+  .sp-diagram > [data-corner="top-start"] {
+    grid-row: 1;
+    border-block-end: 1px solid var(--sp-border);
+  }
+  .sp-diagram > [data-corner="top-end"] {
+    grid-row: 2;
+    border-block-end: 1px solid var(--sp-border);
+  }
+  .sp-diagram > [data-corner="bottom-start"] {
+    grid-row: 4;
+    border-block-start: 1px solid var(--sp-border);
+  }
+  .sp-diagram > [data-corner="bottom-end"] {
+    grid-row: 5;
+    border-block-start: 1px solid var(--sp-border);
+  }
+  @container (width >= 40rem) {
+    .sp-diagram > [data-corner],
+    .sp-diagram > :not([data-corner]) {
+      grid-row: 1 / -1;
+    }
+    .sp-diagram > [data-corner] {
+      max-inline-size: calc(40% - var(--sp-space-2));
+      max-block-size: calc(40% - var(--sp-space-2));
+      margin: var(--sp-space-2);
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-card-radius);
+      background-color: var(--sp-elevation-raised-surface);
+      box-shadow: var(--sp-elevation-raised-shadow);
+    }
+    .sp-diagram > [data-corner="top-start"] {
+      align-self: start;
+      justify-self: start;
+    }
+    .sp-diagram > [data-corner="top-end"] {
+      align-self: start;
+      justify-self: end;
+    }
+    .sp-diagram > [data-corner="bottom-start"] {
+      align-self: end;
+      justify-self: start;
+    }
+    .sp-diagram > [data-corner="bottom-end"] {
+      align-self: end;
+      justify-self: end;
+    }
+  }
+  .sp-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: flex-end;
+    gap: var(--sp-space-1);
+    margin: 0;
+    padding: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-color: var(--sp-border);
+    border-bottom-width: 1px;
+    font-family: var(--sp-font-sans);
+  }
+  .sp-tabs a {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-space-2);
+    min-width: var(--sp-space-6);
+    height: var(--sp-control-md);
+    margin-block-end: -1px;
+    padding-inline: var(--sp-space-3);
+    border-color: transparent;
+    border-bottom-width: 2px;
+    border-start-start-radius: var(--sp-radius-sm);
+    border-start-end-radius: var(--sp-radius-sm);
+    color: var(--sp-text-muted);
+    font-size: var(--sp-type-ui-sm-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-type-ui-sm-line-height);
+    white-space: nowrap;
+    text-decoration-line: none;
+    cursor: pointer;
+    outline-style: none;
+    touch-action: manipulation;
+  }
+  .sp-tabs a:hover {
+    border-color: var(--sp-border-strong);
+    color: var(--sp-text);
+  }
+  .sp-tabs a[aria-current="page"] {
+    border-color: var(--sp-action);
+    color: var(--sp-text);
+  }
+  .sp-tabs a:not([aria-disabled="true"]):not([aria-current="page"]):active {
+    color: var(--sp-action-strong);
+  }
+  .sp-tabs a[aria-disabled="true"] {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .sp-tabs a:focus-visible {
+    outline: 2px solid var(--sp-focus);
+    outline-offset: -2px;
+  }
+  .sp-stat {
+    container-type: inline-size;
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: baseline;
+    gap: var(--sp-space-1);
+    margin: 0;
+    color: var(--sp-text);
+    font-family: var(--sp-font-numeric);
+    font-size: var(--sp-type-display-figure-size);
+    font-weight: var(--sp-font-weight-h3);
+    line-height: var(--sp-type-display-figure-line-height);
+    font-variant-numeric: tabular-nums;
+  }
+  .sp-stat > :first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  @container (width < 20rem) {
+    .sp-stat > :first-child {
+      font-size: var(--sp-type-ui-display-size);
+      line-height: var(--sp-type-ui-display-line-height);
+    }
+  }
+  @container (width < 14rem) {
+    .sp-stat > :first-child {
+      font-size: var(--sp-type-ui-title-size);
+      line-height: var(--sp-type-ui-title-line-height);
+    }
+  }
+  @container (width < 10rem) {
+    .sp-stat > :first-child {
+      font-size: var(--sp-type-ui-base-size);
+      line-height: var(--sp-type-ui-base-line-height);
+    }
+  }
+
+  .sp-prose {
+    max-width: var(--sp-size-doc);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-read-size);
+    line-height: var(--sp-type-ui-read-line-height);
+  }
+  .sp-prose > * {
+    margin-block: 0;
+  }
+  .sp-prose > * + * {
+    margin-block-start: var(--sp-space-4);
+  }
+  .sp-prose > [data-prose-heading] {
+    margin-block-start: var(--sp-space-8);
+  }
+  .sp-prose > [data-prose-heading]:first-child {
+    margin-block-start: 0;
+  }
+  .sp-prose :where(p) {
+    margin-block: 0;
+  }
+  .sp-prose li > p + p {
+    margin-block-start: var(--sp-space-2);
+  }
+  .sp-prose :is(h1, h2, h3, h4) {
+    color: var(--sp-text);
+    text-wrap: balance;
+  }
+  .sp-prose h1 {
+    font-family: var(--sp-heading-h1-font-family);
+    font-size: var(--sp-type-ui-display-size);
+    line-height: var(--sp-type-ui-display-line-height);
+    font-weight: var(--sp-heading-h1-font-weight);
+  }
+  .sp-prose h2 {
+    font-family: var(--sp-heading-h2-font-family);
+    font-size: var(--sp-type-ui-title-size);
+    line-height: var(--sp-type-ui-title-line-height);
+    font-weight: var(--sp-heading-h2-font-weight);
+  }
+  .sp-prose h3 {
+    font-family: var(--sp-heading-h3-font-family);
+    font-size: var(--sp-type-ui-base-size);
+    line-height: var(--sp-type-ui-base-line-height);
+    font-weight: var(--sp-heading-h3-font-weight);
+  }
+  .sp-prose h4 {
+    font-family: var(--sp-heading-h4-font-family);
+    font-size: var(--sp-type-ui-base-size);
+    line-height: var(--sp-type-ui-base-line-height);
+    font-weight: var(--sp-heading-h4-font-weight);
+  }
+  .sp-prose :is(h5, h6) {
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+    font-weight: var(--sp-font-weight-h3);
+  }
+  .sp-prose a {
+    border-radius: var(--sp-radius-sm);
+    overflow-wrap: anywhere;
+    touch-action: manipulation;
+  }
+  /* A mail or phone address, as the kit's Link draws one: one box no wider than its line, so it moves to the next line whole, never
+     broken at a hyphen, and breaks inside only when it is wider than the line. */
+  .sp-prose a[href^="mailto:" i],
+  .sp-prose a[href^="tel:" i] {
+    display: inline-block;
+    max-width: 100%;
+  }
+  .sp-prose a:not([data-prose-anchor]) {
+    color: var(--sp-action-strong);
+    text-decoration-line: underline;
+    text-underline-offset: var(--sp-space-1);
+  }
+  .sp-prose a:not([data-prose-anchor]):hover {
+    text-decoration-thickness: var(--sp-space-0-5);
+  }
+  .sp-prose a:focus-visible {
+    outline: 2px solid var(--sp-focus);
+    outline-offset: 2px;
+  }
+  :where([data-density="touch"]) .sp-prose a {
+    position: relative;
+  }
+  :where([data-density="touch"]) .sp-prose a::after {
+    content: "";
+    position: absolute;
+    inset: min(0rem, calc(50% - var(--sp-size-target) / 2));
+  }
+  .sp-prose :is(p, li, td, dd) {
+    overflow-wrap: anywhere;
+  }
+  .sp-prose strong {
+    font-weight: var(--sp-font-weight-h3);
+  }
+  .sp-prose ul {
+    list-style-type: disc;
+    padding-inline-start: var(--sp-space-6);
+  }
+  .sp-prose ol {
+    list-style-type: decimal;
+    padding-inline-start: var(--sp-space-6);
+  }
+  .sp-prose li + li {
+    margin-block-start: var(--sp-space-1);
+  }
+  .sp-prose li[data-task] {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-space-2);
+    margin-inline-start: calc(var(--sp-space-6) * -1);
+    list-style-type: none;
+  }
+  .sp-prose li[data-task] > input {
+    flex-shrink: 0;
+    width: var(--sp-space-4);
+    height: var(--sp-space-4);
+    touch-action: manipulation;
+  }
+  @supports (accent-color: auto) {
+    .sp-prose li[data-task] > input {
+      accent-color: var(--sp-action);
+    }
+  }
+  @supports selector(::marker) {
+    .sp-prose li::marker {
+      color: var(--sp-text-muted);
+    }
+  }
+  .sp-prose blockquote {
+    border-color: var(--sp-border-strong);
+    border-inline-start-width: var(--sp-space-1);
+    padding-inline-start: var(--sp-space-4);
+    color: var(--sp-text-muted);
+  }
+  .sp-prose code {
+    font-family: var(--sp-font-mono);
+    font-size: var(--sp-type-ui-code-size);
+    line-height: var(--sp-type-ui-code-line-height);
+  }
+  .sp-prose :not(pre) > code {
+    border-radius: var(--sp-radius-sm);
+    background-color: var(--sp-surface-alt);
+    padding-inline: var(--sp-space-1);
+  }
+  .sp-prose pre {
+    overflow-x: auto;
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius-control);
+    background-color: var(--sp-surface-alt);
+    padding: var(--sp-space-4);
+  }
+  .sp-prose hr {
+    border: 0 solid var(--sp-border);
+    border-top-width: 1px;
+  }
+  .sp-prose img {
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--sp-radius-control);
+  }
+  .sp-prose [data-prose-table] {
+    overflow-x: auto;
+  }
+  .sp-prose table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-prose th {
+    border-color: var(--sp-border-strong);
+    border-bottom-width: 1px;
+    padding: var(--sp-space-2);
+    text-align: start;
+    font-weight: var(--sp-font-weight-h3);
+  }
+  .sp-prose td {
+    border-color: var(--sp-border);
+    border-bottom-width: 1px;
+    padding: var(--sp-space-2);
+  }
+  .sp-prose [data-prose-raw] {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+  /* The hover reveal (RevealGroup and Reveal): a .sp-reveal inside a .sp-reveal-group is hidden at rest by its opacity alone, so it
+     keeps its place and its tab stop, and shows while the group is hovered or holds the focus, while it is selected (data-selected,
+     or a row's aria-selected) and in touch density; where the device cannot hover it always shows (hover: none, below). */
+  .sp-reveal-group .sp-reveal {
+    opacity: 0;
+    transition-property: opacity;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-transition-easing);
+  }
+  .sp-reveal-group:is(:hover, :focus-within, [data-selected], [aria-selected="true"]) .sp-reveal,
+  :where([data-density="touch"]) .sp-reveal-group .sp-reveal {
+    opacity: 1;
+  }
+  .sp-reveal-group .sp-reveal:where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *) {
+    transition-property: none;
+  }
+  /* The hit slop (a link, a small control): an invisible ::after grows the hit area to the target (24 px, 44 px in touch and on a
+     coarse pointer) round the element, centred, its drawn box unchanged; the element is its containing block at no specificity, so
+     a host's own position (absolute, sticky) wins. */
+  :where(.sp-hit-slop) {
+    position: relative;
+  }
+  .sp-hit-slop::after {
+    content: "";
+    position: absolute;
+    inset: min(0rem, calc(50% - var(--sp-size-target) / 2));
+  }
+
+  /* The layout forms: Page, Section, Stack, Row, Grid, Columns, Split and Toolbar, from their parts' tokens. They follow their query
+     container's width, never the window's: .sp-page, .sp-section and .sp-split are containers, as their parts are, and a grid's
+     columns and a description list's rows answer the nearest one. */
+  .sp-page,
+  .sp-container {
+    container-type: inline-size;
+    container-name: sp-page;
+    width: 100%;
+    max-width: var(--sp-container, var(--sp-size-container));
+    margin-inline: auto;
+    padding-block: var(--sp-space-6);
+    padding-inline: var(--sp-layout-gutter);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+  }
+  .sp-section {
+    container-type: inline-size;
+    container-name: sp-section;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-layout-section-gap);
+    /* a size container fills its line, in a flex row too, where its content would count as nothing */
+    width: 100%;
+    min-width: 0;
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+  }
+  /* the title row: the title, a note and an action; a <p> in it is the line under the title */
+  .sp-section > header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    column-gap: var(--sp-space-3);
+    row-gap: var(--sp-space-1);
+  }
+  .sp-section > header > p {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--sp-text-muted);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-space-4);
+    min-width: 0;
+  }
+  /* Stack flow: prose rhythm, one line of the text's own size above each child after the first */
+  .sp-flow {
+    display: block;
+    min-width: 0;
+  }
+  .sp-flow > * {
+    margin-block: 0;
+  }
+  .sp-flow > * + * {
+    margin-block-start: 1em;
+  }
+  .sp-grow {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+  }
+  .sp-row,
+  .sp-cluster {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--sp-space-2);
+    min-width: 0;
+  }
+  .sp-grid {
+    display: grid;
+    grid-template-columns: repeat(
+      auto-fit,
+      minmax(min(100%, var(--sp-size-field)), 1fr)
+    );
+    gap: var(--sp-space-4);
+    min-width: 0;
+  }
+  /* data-min with no data-cols: the auto-fit form's narrowest track by a track of the kit's, fact (8rem) or tile (11rem); the field
+     width otherwise. Its weight is the single class's (:where), so a count's rules below win where both are set. */
+  .sp-grid:where([data-min="fact"]) {
+    grid-template-columns: repeat(
+      auto-fit,
+      minmax(min(100%, var(--sp-size-track-fact)), 1fr)
+    );
+  }
+  .sp-grid:where([data-min="tile"]) {
+    grid-template-columns: repeat(
+      auto-fit,
+      minmax(min(100%, var(--sp-size-track-tile)), 1fr)
+    );
+  }
+  /* data-cols, 2 to 7: the most columns. One column in a narrow container, then k columns from the room of k tracks of min and the
+     k - 1 gaps of 1rem between them, min the track data-min names (Grid's step table): two cells of data-cols="3" keep three
+     tracks. The track's condition is :where, so each step keeps the weight of the class and its count, as before. */
+  .sp-grid:is(
+      [data-cols="2"],
+      [data-cols="3"],
+      [data-cols="4"],
+      [data-cols="5"],
+      [data-cols="6"],
+      [data-cols="7"]
+    ) {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+  }
+  /* data-min absent or field (15rem): 2 from 31, 3 from 47, 4 from 63, 5 from 79, 6 from 95, 7 from 111rem */
+  @container (width >= 31rem) {
+    .sp-grid:is(
+        [data-cols="2"],
+        [data-cols="3"],
+        [data-cols="4"],
+        [data-cols="5"],
+        [data-cols="6"],
+        [data-cols="7"]
+      ):where(:not([data-min="fact"], [data-min="tile"])) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 47rem) {
+    .sp-grid:is(
+        [data-cols="3"],
+        [data-cols="4"],
+        [data-cols="5"],
+        [data-cols="6"],
+        [data-cols="7"]
+      ):where(:not([data-min="fact"], [data-min="tile"])) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 63rem) {
+    .sp-grid:is(
+        [data-cols="4"],
+        [data-cols="5"],
+        [data-cols="6"],
+        [data-cols="7"]
+      ):where(:not([data-min="fact"], [data-min="tile"])) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 79rem) {
+    .sp-grid:is([data-cols="5"], [data-cols="6"], [data-cols="7"]):where(:not([data-min="fact"], [data-min="tile"])) {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 95rem) {
+    .sp-grid:is([data-cols="6"], [data-cols="7"]):where(:not([data-min="fact"], [data-min="tile"])) {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 111rem) {
+    .sp-grid:is([data-cols="7"]):where(:not([data-min="fact"], [data-min="tile"])) {
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+    }
+  }
+  /* data-min fact (8rem): 2 from 17, 3 from 26, 4 from 35, 5 from 44, 6 from 53, 7 from 62rem */
+  @container (width >= 17rem) {
+    .sp-grid:is(
+        [data-cols="2"],
+        [data-cols="3"],
+        [data-cols="4"],
+        [data-cols="5"],
+        [data-cols="6"],
+        [data-cols="7"]
+      ):where([data-min="fact"]) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 26rem) {
+    .sp-grid:is(
+        [data-cols="3"],
+        [data-cols="4"],
+        [data-cols="5"],
+        [data-cols="6"],
+        [data-cols="7"]
+      ):where([data-min="fact"]) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 35rem) {
+    .sp-grid:is([data-cols="4"], [data-cols="5"], [data-cols="6"], [data-cols="7"]):where([data-min="fact"]) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 44rem) {
+    .sp-grid:is([data-cols="5"], [data-cols="6"], [data-cols="7"]):where([data-min="fact"]) {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 53rem) {
+    .sp-grid:is([data-cols="6"], [data-cols="7"]):where([data-min="fact"]) {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 62rem) {
+    .sp-grid:is([data-cols="7"]):where([data-min="fact"]) {
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+    }
+  }
+  /* data-min tile (11rem): 2 from 23, 3 from 35, 4 from 47, 5 from 59, 6 from 71, 7 from 83rem */
+  @container (width >= 23rem) {
+    .sp-grid:is(
+        [data-cols="2"],
+        [data-cols="3"],
+        [data-cols="4"],
+        [data-cols="5"],
+        [data-cols="6"],
+        [data-cols="7"]
+      ):where([data-min="tile"]) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 35rem) {
+    .sp-grid:is(
+        [data-cols="3"],
+        [data-cols="4"],
+        [data-cols="5"],
+        [data-cols="6"],
+        [data-cols="7"]
+      ):where([data-min="tile"]) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 47rem) {
+    .sp-grid:is([data-cols="4"], [data-cols="5"], [data-cols="6"], [data-cols="7"]):where([data-min="tile"]) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 59rem) {
+    .sp-grid:is([data-cols="5"], [data-cols="6"], [data-cols="7"]):where([data-min="tile"]) {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 71rem) {
+    .sp-grid:is([data-cols="6"], [data-cols="7"]):where([data-min="tile"]) {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 83rem) {
+    .sp-grid:is([data-cols="7"]):where([data-min="tile"]) {
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+    }
+  }
+  /* Columns: a page's blocks in source order, row by row, each at its own height; one column unless data-cols names more, by the
+     container's room (Grid's steps of the field track): data-cols="2" is two from 31rem, data-cols="3" two from 31rem and three
+     from 47rem. A missing
+     or unknown data-cols is one column: the form picks no count of its own. A block takes the whole row when it is the only one, a
+     tab panel, marked data-span="full", or a wide part or one that holds it (data-wide); data-span="column" keeps it in one column,
+     over each of them (its selector is the more specific). Each block is a query container of its own. */
+  .sp-columns {
+    display: grid;
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+    grid-auto-flow: row;
+    align-items: flex-start;
+    gap: var(--sp-space-6);
+    min-width: 0;
+  }
+  .sp-columns > * {
+    container-type: inline-size;
+  }
+  @container (width >= 31rem) {
+    .sp-columns:is([data-cols="2"], [data-cols="3"]) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (width >= 47rem) {
+    .sp-columns[data-cols="3"] {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .sp-columns > :is(:only-child, [role="tabpanel"], [data-span="full"], [data-wide], :has([data-wide])) {
+    grid-column: 1 / -1;
+  }
+  .sp-columns > [data-span][data-span="column"] {
+    grid-column: auto;
+  }
+  /* A list laid out by a layout class is a layout, not bullets: no markers (its items inherit none) and no start indent. The list's
+     element keeps no weight (:where), so the class's own weight is the rule's and a host's later rule still wins; a bare list in
+     .sp-prose keeps its markers. */
+  :where(ul, ol):is(.sp-stack, .sp-grid, .sp-row, .sp-cluster, .sp-columns, .sp-tablebox) {
+    list-style-type: none;
+    padding-inline-start: 0;
+  }
+  /* Split: the side column first, a third wide or --sp-split-side (never wider than the split), the main one the rest;
+     data-side="end" puts the side last, data-ratio="even" halves them. They stack in a split under 40rem, its own width, or under
+     its data-step ("48rem", "56rem", "64rem"; absent, "40rem" or a step it does not know is 40rem). The steps keep the single
+     class's weight (:where), so a host's .sp-split > * rule after this sheet still wins. */
+  .sp-split {
+    container-type: inline-size;
+    display: grid;
+    grid-template-columns: minmax(0, var(--sp-split-side, 1fr)) minmax(0, 2fr);
+    align-items: flex-start;
+    gap: var(--sp-layout-pane-gap);
+    width: 100%;
+    min-width: 0;
+  }
+  .sp-split[data-side="end"] {
+    grid-template-columns: minmax(0, 2fr) minmax(0, var(--sp-split-side, 1fr));
+  }
+  .sp-split[data-ratio="even"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* each column is a query container too, as Split's: a part in it answers to its column, not the row */
+  .sp-split > * {
+    container-type: inline-size;
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+  @container (width >= 40rem) {
+    .sp-split:where(:not([data-step="48rem"], [data-step="56rem"], [data-step="64rem"])) > * {
+      grid-column: auto;
+    }
+  }
+  @container (width >= 48rem) {
+    .sp-split:where([data-step="48rem"]) > * {
+      grid-column: auto;
+    }
+  }
+  @container (width >= 56rem) {
+    .sp-split:where([data-step="56rem"]) > * {
+      grid-column: auto;
+    }
+  }
+  @container (width >= 64rem) {
+    .sp-split:where([data-step="64rem"]) > * {
+      grid-column: auto;
+    }
+  }
+  /* Toolbar's row of controls; with no script it has no roving Tab stop, so each control keeps its own */
+  .sp-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-space-2);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  /* data-gap: a step of the spacing scale (the parts' gap) or none; data-justify and data-align: where the children sit */
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar):is([data-gap="0"], [data-gap="none"]) {
+    gap: 0;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="1"] {
+    gap: var(--sp-space-1);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="2"] {
+    gap: var(--sp-space-2);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="3"] {
+    gap: var(--sp-space-3);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="4"] {
+    gap: var(--sp-space-4);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="5"] {
+    gap: var(--sp-space-5);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="6"] {
+    gap: var(--sp-space-6);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="8"] {
+    gap: var(--sp-space-8);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="10"] {
+    gap: var(--sp-space-10);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="12"] {
+    gap: var(--sp-space-12);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="16"] {
+    gap: var(--sp-space-16);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-justify="start"] {
+    justify-content: flex-start;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-justify="center"] {
+    justify-content: center;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-justify="end"] {
+    justify-content: flex-end;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-justify="between"] {
+    justify-content: space-between;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-align="start"] {
+    align-items: flex-start;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-align="center"] {
+    align-items: center;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-align="end"] {
+    align-items: flex-end;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-align="baseline"] {
+    align-items: baseline;
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-split, .sp-toolbar)[data-align="stretch"] {
+    align-items: stretch;
+  }
+
+  /* The text forms: Text's muted tone, small size and figures, Lede, VisuallyHidden and DescriptionList's columns. */
+  .sp-muted {
+    color: var(--sp-text-muted);
+  }
+  .sp-small {
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-num {
+    font-family: var(--sp-font-numeric);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .sp-lede {
+    max-width: var(--sp-size-doc);
+    margin: 0;
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-reading-lede-size);
+    line-height: var(--sp-type-reading-lede-line-height);
+    text-wrap: pretty;
+  }
+  /* read by a screen reader, never shown: clipped to nothing in a one-pixel box (a box of no size may be skipped) */
+  .sp-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border-width: 0;
+  }
+  /* each term and its value in a <div> row: stacked, and from 40rem of the nearest container the term a third and the value two
+     thirds, every row on the list's two tracks, a rule under each but the last */
+  .sp-dl {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 0;
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-dl > div {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-space-0-5);
+    padding-block: calc(var(--sp-inset) - var(--sp-space-1));
+    border-color: var(--sp-border);
+    border-bottom-style: solid;
+    border-bottom-width: thin;
+  }
+  .sp-dl > div:last-child {
+    border-bottom-width: 0;
+  }
+  .sp-dl > div > dt {
+    color: var(--sp-text-muted);
+    font-weight: var(--sp-font-weight-label);
+  }
+  .sp-dl > div > dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: break-word;
+  }
+  @container (width >= 40rem) {
+    .sp-dl {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    }
+    .sp-dl > div {
+      display: grid;
+      grid-column: 1 / -1;
+      grid-template-columns: subgrid;
+      gap: var(--sp-space-4);
+    }
+  }
+}
+
+@layer sp.compat {
+  .sp-callout {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-space-3);
+    padding: var(--sp-inset);
+    border: 1px solid color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    border-radius: var(--sp-radius-control);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-info-tint-dark-mix, 15) * 1%), var(--sp-tint-under, transparent))
+    );
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-callout.sp-info {
+    border-color: color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-info-tint-dark-mix, 15) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-callout.sp-success {
+    border-color: color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-success-tint-dark-mix, 20) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-callout.sp-warning {
+    border-color: color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-warning-tint-dark-mix, 27) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-callout.sp-danger {
+    border-color: color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-danger-tint-dark-mix, 27) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  /* .sp-sidebar: the older name of .sp-split, with its attributes (data-step too) */
+  .sp-sidebar {
+    container-type: inline-size;
+    display: grid;
+    grid-template-columns: minmax(0, var(--sp-split-side, 1fr)) minmax(0, 2fr);
+    align-items: flex-start;
+    gap: var(--sp-layout-pane-gap);
+    width: 100%;
+    min-width: 0;
+  }
+  .sp-sidebar[data-side="end"] {
+    grid-template-columns: minmax(0, 2fr) minmax(0, var(--sp-split-side, 1fr));
+  }
+  .sp-sidebar[data-ratio="even"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sp-sidebar > * {
+    container-type: inline-size;
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+  @container (width >= 40rem) {
+    .sp-sidebar:where(:not([data-step="48rem"], [data-step="56rem"], [data-step="64rem"])) > * {
+      grid-column: auto;
+    }
+  }
+  @container (width >= 48rem) {
+    .sp-sidebar:where([data-step="48rem"]) > * {
+      grid-column: auto;
+    }
+  }
+  @container (width >= 56rem) {
+    .sp-sidebar:where([data-step="56rem"]) > * {
+      grid-column: auto;
+    }
+  }
+  @container (width >= 64rem) {
+    .sp-sidebar:where([data-step="64rem"]) > * {
+      grid-column: auto;
+    }
+  }
+  .sp-sidebar:is([data-gap="0"], [data-gap="none"]) {
+    gap: 0;
+  }
+  .sp-sidebar[data-gap="1"] {
+    gap: var(--sp-space-1);
+  }
+  .sp-sidebar[data-gap="2"] {
+    gap: var(--sp-space-2);
+  }
+  .sp-sidebar[data-gap="3"] {
+    gap: var(--sp-space-3);
+  }
+  .sp-sidebar[data-gap="4"] {
+    gap: var(--sp-space-4);
+  }
+  .sp-sidebar[data-gap="5"] {
+    gap: var(--sp-space-5);
+  }
+  .sp-sidebar[data-gap="6"] {
+    gap: var(--sp-space-6);
+  }
+  .sp-sidebar[data-gap="8"] {
+    gap: var(--sp-space-8);
+  }
+  .sp-sidebar[data-gap="10"] {
+    gap: var(--sp-space-10);
+  }
+  .sp-sidebar[data-gap="12"] {
+    gap: var(--sp-space-12);
+  }
+  .sp-sidebar[data-gap="16"] {
+    gap: var(--sp-space-16);
+  }
+  .sp-sidebar[data-justify="start"] {
+    justify-content: flex-start;
+  }
+  .sp-sidebar[data-justify="center"] {
+    justify-content: center;
+  }
+  .sp-sidebar[data-justify="end"] {
+    justify-content: flex-end;
+  }
+  .sp-sidebar[data-justify="between"] {
+    justify-content: space-between;
+  }
+  .sp-sidebar[data-align="start"] {
+    align-items: flex-start;
+  }
+  .sp-sidebar[data-align="center"] {
+    align-items: center;
+  }
+  .sp-sidebar[data-align="end"] {
+    align-items: flex-end;
+  }
+  .sp-sidebar[data-align="baseline"] {
+    align-items: baseline;
+  }
+  .sp-sidebar[data-align="stretch"] {
+    align-items: stretch;
+  }
+}
+
+/* A device that cannot hover (a phone, a tablet): the reveal always shows, as no hover would ever show it. */
+@media (hover: none) {
+  @layer sp.components {
+    .sp-reveal-group .sp-reveal {
+      opacity: 1;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  @layer sp.components {
+    .sp-btn:active,
+    a.sp-card:active,
+    button.sp-card:enabled:active {
+      scale: none;
+    }
+    .sp-btn[aria-busy="true"]::before,
+    .sp-skeleton {
+      animation: none;
+    }
+    .sp-input,
+    select.sp-select,
+    input[type="checkbox"].sp-checkbox,
+    .sp-error,
+    .sp-reveal-group .sp-reveal {
+      transition-property: none;
+    }
+  }
+}
+@layer sp.components {
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *) .sp-btn:active,
+  .sp-btn[data-sp-motion="reduce"]:active,
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *)
+    a.sp-card:active,
+  a.sp-card[data-sp-motion="reduce"]:active,
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *)
+    button.sp-card:enabled:active,
+  button.sp-card[data-sp-motion="reduce"]:enabled:active {
+    scale: none;
+  }
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *)
+    input[type="checkbox"].sp-checkbox,
+  input[type="checkbox"].sp-checkbox[data-sp-motion="reduce"] {
+    transition-property: none;
+  }
+  :where([data-sp-motion="reduce"]) .sp-btn[aria-busy="true"]::before,
+  .sp-btn[aria-busy="true"][data-sp-motion="reduce"]::before,
+  :where([data-sp-motion="reduce"]) .sp-skeleton,
+  .sp-skeleton[data-sp-motion="reduce"] {
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  @layer sp.components {
+    .sp-skeleton {
+      box-sizing: border-box;
+      border: 1px solid GrayText;
+    }
+    /* the system's own checkbox, range and select, as a drawn box, track or chevron loses its colours here */
+    input[type="checkbox"].sp-checkbox,
+    input[type="range"].sp-slider,
+    select.sp-select {
+      appearance: auto;
+    }
+    @supports selector(::-webkit-slider-thumb) {
+      input[type="range"].sp-slider::-webkit-slider-thumb {
+        appearance: auto;
+        margin-top: 0;
+      }
+    }
+    @supports selector(::-moz-range-thumb) {
+      input[type="range"].sp-slider::-moz-range-thumb {
+        appearance: auto;
+      }
+    }
+    select.sp-select {
+      background-image: none;
+    }
+    /* an overlay keeps its edge against the drawing once its raised ground and shadow are gone */
+    .sp-diagram > [data-corner] {
+      border-color: CanvasText;
+    }
+  }
+}
+
+/* The choice controls and the layout words a plain page writes, in document forms: a radio and a switch drawn on their native
+   input (as .sp-checkbox draws Checkbox's box), the named gap steps on the layout forms, and the ring of a table box's row. */
+@layer sp.components {
+  /* Radio: RadioGroup's 1rem circle on the native input, the dot drawn on ::before in the radio's ink; ::after grows the hit area
+     to the density's target round the circle, as on .sp-checkbox. */
+  input[type="radio"].sp-radio {
+    appearance: none;
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: var(--sp-space-4);
+    height: var(--sp-space-4);
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--sp-radio-border);
+    border-radius: 50%;
+    background-color: var(--sp-radio-bg);
+    vertical-align: middle;
+    cursor: var(--sp-radio-cursor);
+    outline-style: none;
+    touch-action: manipulation;
+    transition-property: color, background-color, border-color;
+    transition-duration: var(--sp-radio-transition-duration);
+    transition-timing-function: var(--sp-radio-transition-easing);
+  }
+  input[type="radio"].sp-radio::after {
+    content: "";
+    position: absolute;
+    inset: min(0rem, calc(50% - var(--sp-size-target) / 2));
+  }
+  input[type="radio"].sp-radio:hover {
+    border-color: var(--sp-text-muted);
+  }
+  input[type="radio"].sp-radio:checked {
+    border-color: var(--sp-choice-mark, var(--sp-radio-checked-border));
+  }
+  input[type="radio"].sp-radio:checked::before {
+    content: "";
+    flex-shrink: 0;
+    width: var(--sp-space-2);
+    height: var(--sp-space-2);
+    border-radius: 50%;
+    background-color: var(--sp-choice-mark, var(--sp-radio-dot-color));
+  }
+  input[type="radio"].sp-radio[aria-invalid="true"] {
+    border-color: var(--sp-danger);
+  }
+  /* pressed: a colour step, and the muted edge on a radio not chosen */
+  input[type="radio"].sp-radio:active {
+    background-color: var(--sp-radio-pressed-bg);
+  }
+  input[type="radio"].sp-radio:active:not(:checked) {
+    border-color: var(--sp-text-muted);
+  }
+  input[type="radio"].sp-radio:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+    box-shadow: var(--sp-focus-ring-shadow);
+  }
+  input[type="radio"].sp-radio:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  /* Switch: Switch's md track and thumb on a native checkbox that says role="switch" (its state is read as a switch's: on, off).
+     The thumb is ::before, at the start off and at the end on (the start in a right-to-left page); ::after grows the hit area. */
+  input[type="checkbox"].sp-switch {
+    appearance: none;
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: flex-start;
+    box-sizing: border-box;
+    width: calc(var(--sp-space-8) + var(--sp-space-1));
+    height: var(--sp-space-5);
+    margin: 0;
+    padding: var(--sp-switch-hairline-padding);
+    border: var(--sp-switch-border-width) solid transparent;
+    border-radius: var(--sp-space-5);
+    background-color: var(--sp-border-strong);
+    vertical-align: middle;
+    cursor: pointer;
+    outline-style: none;
+    touch-action: manipulation;
+    transition-property: color, background-color, border-color;
+    transition-duration: var(--sp-switch-thumb-transition-duration);
+    transition-timing-function: var(--sp-switch-thumb-transition-easing);
+  }
+  input[type="checkbox"].sp-switch::before {
+    content: "";
+    flex-shrink: 0;
+    width: var(--sp-space-4);
+    height: var(--sp-space-4);
+    border-radius: 50%;
+    background-color: var(--sp-switch-thumb-bg);
+    transition-property: transform, background-color;
+    transition-duration: var(--sp-switch-thumb-transition-duration);
+    transition-timing-function: var(--sp-switch-thumb-transition-easing);
+  }
+  input[type="checkbox"].sp-switch::after {
+    content: "";
+    position: absolute;
+    inset: min(calc(var(--sp-space-1) * -1), calc(50% - var(--sp-size-target) / 2));
+  }
+  input[type="checkbox"].sp-switch:checked {
+    background-color: var(--sp-switch-checked-bg);
+  }
+  input[type="checkbox"].sp-switch:checked::before {
+    background-color: var(--sp-switch-thumb-checked-bg);
+    transform: translateX(var(--sp-space-4));
+  }
+  input[type="checkbox"].sp-switch:checked:dir(rtl)::before {
+    transform: translateX(calc(var(--sp-space-4) * -1));
+  }
+  input[type="checkbox"].sp-switch[aria-invalid="true"] {
+    border-color: var(--sp-danger);
+  }
+  input[type="checkbox"].sp-switch:enabled:active {
+    background-color: var(--sp-switch-active-bg);
+  }
+  input[type="checkbox"].sp-switch:enabled:checked:active {
+    background-color: var(--sp-switch-checked-active-bg);
+  }
+  input[type="checkbox"].sp-switch:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+    box-shadow: var(--sp-switch-focus-shadow);
+  }
+  input[type="checkbox"].sp-switch:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  /* The named gap steps a page writes on a layout form, each the numeric step it names: 2xs half a step, xs 1, sm 2, md 3, lg 4,
+     xl 6 and 2xl 8. */
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="2xs"] {
+    gap: var(--sp-space-0-5);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="xs"] {
+    gap: var(--sp-space-1);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="sm"] {
+    gap: var(--sp-space-2);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="md"] {
+    gap: var(--sp-space-3);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="lg"] {
+    gap: var(--sp-space-4);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="xl"] {
+    gap: var(--sp-space-6);
+  }
+  :is(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-toolbar)[data-gap="2xl"] {
+    gap: var(--sp-space-8);
+  }
+  /* a table box's row as wide as the box that clips it: its ring drawn inside the edge, as a tab's in .sp-tabs */
+  .sp-tablebox tr:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: -2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  @layer sp.components {
+    input[type="radio"].sp-radio,
+    input[type="checkbox"].sp-switch,
+    input[type="checkbox"].sp-switch::before {
+      transition-property: none;
+    }
+  }
+}
+@layer sp.components {
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *) input[type="radio"].sp-radio,
+  input[type="radio"].sp-radio[data-sp-motion="reduce"],
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *) input[type="checkbox"].sp-switch,
+  input[type="checkbox"].sp-switch[data-sp-motion="reduce"],
+  :where([data-sp-motion="reduce"], [data-sp-motion="reduce"] *) input[type="checkbox"].sp-switch::before,
+  input[type="checkbox"].sp-switch[data-sp-motion="reduce"]::before {
+    transition-property: none;
+  }
+}
+/* forced colours: the fills go, so the system draws the radio, and the switch keeps an edge and a thumb on either side */
+@media (forced-colors: active) {
+  @layer sp.components {
+    input[type="radio"].sp-radio {
+      appearance: auto;
+    }
+    input[type="checkbox"].sp-switch {
+      border-color: CanvasText;
+    }
+    input[type="checkbox"].sp-switch::before {
+      background-color: CanvasText;
+    }
+    input[type="checkbox"].sp-switch:checked {
+      border-color: Highlight;
+      background-color: Highlight;
+    }
+    input[type="checkbox"].sp-switch:checked::before {
+      background-color: Canvas;
+    }
+  }
+}
+
+/* The app's own frame in document forms: the bar (StickyBar's, PageHeader's and Toolbar's class forms, a truncating title and a
+   drawn divider), width-gated visibility (VisuallyHidden's `below`, Show and Hide), a no-wrap row, a truncating line, an embedded
+   page's stage and a disclosure. A width step is the nearest query container's (a .sp-page, a .sp-section, a .sp-sticky-bar),
+   never the window's: xs 25rem (a part's own threshold, not a step of the scale), sm 40rem and md 48rem. With no query container
+   above it, a gated element stays shown. */
+@layer sp.components {
+  /* StickyBar: a bar stuck to the top of its scroller (data-side="bottom": its bottom), on the surface, its items a row of controls
+     that wraps, starting where a page's content does; data-stuck draws the edge and the stuck shadow. It is the query container of
+     what it holds, and its one row is a md control and the density's bar inset above and below it, tall. */
+  .sp-sticky-bar {
+    container-type: inline-size;
+    container-name: sp-bar;
+    position: sticky;
+    inset-block-start: max(var(--sp-sticky-h, 0px), var(--sp-chrome-top, 0px));
+    z-index: var(--sp-z-sticky);
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-space-2);
+    width: 100%;
+    min-block-size: calc(var(--sp-control-md) + 2 * var(--sp-inset-bar) + 1px);
+    padding-block: var(--sp-inset-bar);
+    padding-inline: max(var(--sp-layout-gutter), calc((100% - var(--sp-size-container)) / 2 + var(--sp-layout-gutter)));
+    border-block-end: 1px solid transparent;
+    background-color: var(--sp-sticky-bar-ground, var(--sp-surface));
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-sticky-bar[data-side="bottom"] {
+    inset-block-start: auto;
+    inset-block-end: calc(var(--sp-chrome-bottom, 0px) + var(--sp-keyboard-inset, 0px));
+    padding-block-end: max(var(--sp-inset-bar), var(--sp-safe-bottom, 0px));
+    border-block-end-color: transparent;
+    border-block-start: 1px solid transparent;
+  }
+  .sp-sticky-bar[data-stuck] {
+    border-color: var(--sp-border);
+    box-shadow: var(--sp-sticky-bar-stuck-shadow);
+  }
+  /* PageHeader's title row: the title (an h1 or h2) at its 20rem basis, then the actions, which wrap below it whole before it
+     shrinks; a <p> under the title is its lede. */
+  .sp-page-header {
+    container-type: inline-size;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    column-gap: var(--sp-space-6);
+    row-gap: var(--sp-space-3);
+    width: 100%;
+    min-width: 0;
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+  }
+  .sp-page-header > :is(h1, h2) {
+    flex: 1 1 20rem;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .sp-page-header > h1 {
+    font-family: var(--sp-heading-h1-font-family);
+    font-size: var(--sp-type-ui-display-size);
+    font-weight: var(--sp-heading-h1-font-weight);
+    line-height: var(--sp-type-ui-display-line-height);
+  }
+  .sp-page-header > h2 {
+    font-family: var(--sp-heading-h2-font-family);
+    font-size: var(--sp-type-ui-title-size);
+    font-weight: var(--sp-heading-h2-font-weight);
+    line-height: var(--sp-type-ui-title-line-height);
+  }
+  .sp-page-header > p {
+    flex-basis: 100%;
+    max-width: var(--sp-size-doc);
+    margin: 0;
+    color: var(--sp-text-muted);
+  }
+  .sp-page-header > :not(h1, h2, p) {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-space-2);
+    max-width: 100%;
+  }
+  /* A bar's title: one line, cut with an ellipsis, shrinking before the controls beside it; under xs it keeps 7.5rem, and the
+     controls past it fold or wrap instead. */
+  .sp-bar-title {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--sp-text);
+    font-size: var(--sp-type-ui-base-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-type-ui-base-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @container (width < 25rem) {
+    .sp-bar-title {
+      min-inline-size: 7.5rem;
+    }
+  }
+  /* A divider between a bar's groups of controls: an hr drawn by its start border, a thin one (a border keeps its line in forced
+     colours, where a background goes), the row's height, a space-1 margin each side. */
+  :is(.sp-toolbar, .sp-sticky-bar) > hr {
+    align-self: stretch;
+    flex: none;
+    inline-size: 0;
+    block-size: auto;
+    min-block-size: var(--sp-space-6);
+    margin-block: 0;
+    margin-inline: var(--sp-space-1);
+    border-width: 0;
+    border-inline-start: thin solid var(--sp-border);
+    color: inherit;
+  }
+  /* A kit element not defined yet (its script still loading) holds a control's room in a bar, so the row does not move as it
+     draws. */
+  :is(.sp-toolbar, .sp-sticky-bar) > :not(:defined) {
+    min-inline-size: var(--sp-control-md);
+    min-block-size: var(--sp-control-md);
+  }
+  /* A popover or a tooltip whose script has not run yet shows its trigger alone: the panel's content, whatever its class draws,
+     waits until the element is defined. */
+  sp-popover:not(:defined) > :not([slot="trigger"]),
+  sp-tooltip:not(:defined) > [slot="tip"] {
+    display: none;
+  }
+  /* A toolbar's search (an input or an sp-input of type search, a <search> element or a role="search" box, a child of the row):
+     under sm it takes a row of its own, the whole width, and the controls after it go to the next row; from sm up it keeps its
+     place in the row. Write it first, so it leads on a phone and the order read is the order seen. */
+  @container (width < 40rem) {
+    .sp-toolbar > :is(input[type="search"], sp-input[type="search"], search, [role="search"]) {
+      flex: 1 1 100%;
+      min-inline-size: 0;
+    }
+  }
+
+  /* Width-gated visibility. .sp-sr-below-<xs|sm>: VisuallyHidden's `below`, read by a screen reader always, shown from the step up
+     and visually hidden under it. .sp-hide-below-<step> and .sp-show-above-<step> are gone (display: none) under the step;
+     .sp-hide-above-<step> and .sp-show-below-<step> from it up. The gates are !important, as [hidden] is: a part's own child rule
+     (.sp-page-header > :not(h1, h2, p), .sp-disclosure > summary, .sp-embed > iframe) outranks a lone class and would show it again. */
+  @container (width < 25rem) {
+    .sp-sr-below-xs {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border-width: 0;
+    }
+    :is(.sp-hide-below-xs, .sp-show-above-xs) {
+      display: none !important;
+    }
+  }
+  @container (width >= 25rem) {
+    :is(.sp-hide-above-xs, .sp-show-below-xs) {
+      display: none !important;
+    }
+  }
+  @container (width < 40rem) {
+    .sp-sr-below-sm {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border-width: 0;
+    }
+    :is(.sp-hide-below-sm, .sp-show-above-sm) {
+      display: none !important;
+    }
+  }
+  @container (width >= 40rem) {
+    :is(.sp-hide-above-sm, .sp-show-below-sm) {
+      display: none !important;
+    }
+  }
+  @container (width < 48rem) {
+    :is(.sp-hide-below-md, .sp-show-above-md) {
+      display: none !important;
+    }
+  }
+  @container (width >= 48rem) {
+    :is(.sp-hide-above-md, .sp-show-below-md) {
+      display: none !important;
+    }
+  }
+
+  /* data-wrap="none": a row or a cluster on one line, its children never wrapping to another (a .sp-truncate in it shrinks). */
+  :is(.sp-row, .sp-cluster)[data-wrap="none"] {
+    flex-wrap: nowrap;
+  }
+  /* A line cut with an ellipsis where it overflows (Text's `truncate`): one line, shrinking to nothing in a flex row. Give it a
+     block or a flex item; the full words belong in its title or beside it. */
+  .sp-truncate {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* A line cut in the middle (a long address, an id, a file name): one line, its first child shrinking behind an ellipsis and its
+     last child (the end the reader tells it by) kept whole at the end. Put the full words in its title or beside it. */
+  .sp-cut {
+    display: flex;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    white-space: nowrap;
+  }
+  .sp-cut > :first-child {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sp-cut > :last-child:not(:first-child) {
+    flex: none;
+  }
+  /* Mono: small muted words in the code face (an id, a key, a hash), the face's ligatures off, no frame. */
+  .sp-mono {
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-mono);
+    font-size: var(--sp-type-ui-sm-size);
+    font-variant-ligatures: none;
+    line-height: var(--sp-type-ui-sm-line-height);
+    letter-spacing: 0;
+  }
+
+  /* An embedded page's stage: its frame from the bar above it to the window's bottom (the top bar's height, else a one-row
+     .sp-sticky-bar's before it, or --sp-embed-top), a skeleton in its place until the stage has data-loaded, and an incoming
+     frame (data-incoming) drawn over the shown one, hidden, until it has loaded and loses the attribute. */
+  .sp-embed {
+    --sp-embed-top: max(var(--sp-sticky-h, 0px), var(--sp-chrome-top, 0px));
+    position: relative;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    box-sizing: border-box;
+    width: 100%;
+    block-size: calc(100dvh - var(--sp-embed-top));
+    background-color: var(--sp-bg);
+  }
+  :where(.sp-sticky-bar) ~ .sp-embed {
+    --sp-embed-top: calc(
+      max(var(--sp-sticky-h, 0px), var(--sp-chrome-top, 0px)) + var(--sp-control-md) + 2 * var(--sp-inset-bar) + 1px
+    );
+  }
+  .sp-embed > :is(iframe, object, embed) {
+    grid-row: 1;
+    grid-column: 1;
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    border-width: 0;
+  }
+  .sp-embed > [data-incoming],
+  .sp-embed:not([data-loaded]) > :is(iframe, object, embed) {
+    visibility: hidden;
+  }
+  .sp-embed:not([data-loaded])::before {
+    content: "";
+    grid-row: 1;
+    grid-column: 1;
+    z-index: 1;
+    border-radius: var(--sp-skeleton-block-radius);
+    background-color: var(--sp-surface-alt);
+    animation: sp-pulse var(--sp-motion-duration-pulse) var(--sp-skeleton-easing) infinite;
+  }
+
+  /* A disclosure: a details whose summary is a ghost button with a chevron at its start that turns down when open; the content under
+     it. */
+  .sp-disclosure > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-space-2);
+    min-block-size: var(--sp-control-md);
+    padding-inline: var(--sp-button-md-padding-inline);
+    border-radius: var(--sp-button-radius);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-type-ui-sm-line-height);
+    list-style-type: none;
+    cursor: pointer;
+    outline-style: none;
+    transition-property: background-color;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-transition-easing);
+  }
+  .sp-disclosure > summary::before {
+    content: "";
+    flex: none;
+    inline-size: calc(var(--sp-icon-size-sm) / 2);
+    block-size: calc(var(--sp-icon-size-sm) / 2);
+    margin-inline: calc(var(--sp-icon-size-sm) / 4);
+    border-block-end: var(--sp-icon-stroke) solid currentColor;
+    border-inline-end: var(--sp-icon-stroke) solid currentColor;
+    rotate: -45deg;
+    transition-property: rotate;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-transition-easing);
+  }
+  .sp-disclosure > summary:dir(rtl)::before {
+    rotate: 45deg;
+  }
+  .sp-disclosure[open] > summary::before {
+    rotate: 45deg;
+  }
+  .sp-disclosure[open] > summary:dir(rtl)::before {
+    rotate: -45deg;
+  }
+  .sp-disclosure > summary:hover {
+    background-color: var(--sp-state-hover);
+  }
+  .sp-disclosure > summary:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+  }
+  .sp-disclosure > summary + * {
+    margin-block-start: var(--sp-space-2);
+  }
+  /* an older WebKit draws the summary's own triangle beside the chevron, past list-style-type: its marker hidden */
+  @supports selector(summary::-webkit-details-marker) {
+    .sp-disclosure > summary::-webkit-details-marker {
+      display: none;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  @layer sp.components {
+    .sp-embed::before {
+      animation: none;
+    }
+    .sp-disclosure > summary,
+    .sp-disclosure > summary::before {
+      transition-property: none;
+    }
+  }
+}
+/* Forced colours: the stuck bar keeps its edge in CanvasText (its shadow goes), the stage's skeleton its edge in GrayText (its fill
+   goes); the dividers and the chevron are borders already. */
+@media (forced-colors: active) {
+  @layer sp.components {
+    .sp-sticky-bar[data-stuck] {
+      border-color: CanvasText;
+    }
+    .sp-embed:not([data-loaded])::before {
+      box-sizing: border-box;
+      border: 1px solid GrayText;
+    }
+  }
+}
+/* On paper the bar is not drawn, and a page holding a stage prints its shown frame alone, filling the page (a fixed box on paper is
+   the page's; only where the browser knows :has(), elsewhere the page prints as shown). */
+@media print {
+  @layer sp.components {
+    .sp-sticky-bar {
+      display: none !important;
+    }
+    @supports selector(:has(*)) {
+      body:has(.sp-embed) :not(.sp-embed, .sp-embed *, :has(.sp-embed)) {
+        display: none !important;
+      }
+      :has(.sp-embed):not(.sp-embed, .sp-embed *) {
+        display: block !important;
+        position: static !important;
+        height: auto !important;
+        min-height: 0 !important;
+        max-height: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border-width: 0 !important;
+        overflow: visible !important;
+        box-shadow: none !important;
+      }
+      .sp-embed {
+        display: block !important;
+        position: fixed !important;
+        inset: 0 !important;
+        block-size: auto !important;
+        background: none !important;
+      }
+      .sp-embed::before,
+      .sp-embed > [data-incoming] {
+        display: none !important;
+      }
+      .sp-embed > :is(iframe, object, embed):not([data-incoming]) {
+        visibility: visible !important;
+        block-size: 100% !important;
+      }
+    }
+  }
+}
+
+/* The page bar: the bar that holds a page's tabs or menu stays at the top of the window while the page scrolls, so a reader moves
+   between its views from anywhere on it. One bar per page, picked by CSS alone, so it sticks with no script and no flash: the first
+   child of a .sp-page (never a page inside another page) that is a header holding a nav or a tab row (nav, .sp-tabs, sp-tabs or
+   sp-navigation-menu), a nav.sp-tabs, an sp-navigation-menu or an sp-tabs element. A StickyBar (.sp-sticky-bar) is never the
+   page bar: it sticks on its own. A header with a title alone and a section's header never stick; data-sticky="off" keeps a bar in
+   place, and so does data-tall, which the page bar's script (@spiceopenlab/elements/page-bar) sets on a bar over a quarter of the
+   window high. The bar sits on the page's ground (--sp-sticky-bar-ground, else --sp-bg) at the page-bar level, so at rest it
+   looks as it did. The script marks the bar data-page-bar, sets data-stuck while it is stuck (then StickyBar's stuck look: an end
+   edge in the border colour, and its stuck shadow; a tab row keeps its own edge) and writes the height it covers to --sp-sticky-h
+   on the root, which the root's scroll padding reads, so a fragment link and the keyboard focus stop below it; an sp-tabs
+   element's tab strip, drawn by script anyway, sticks once marked. Every rule is at zero specificity, so a page's own wins (the
+   strip's rules are important: its own utilities come in a later layer). Screen only: on paper the bar prints in place. A browser
+   that cannot read :has() or :nth-child(… of …) sticks nothing. A page may set the bar's level (--sp-page-bar-z, else the page-bar
+   level) and its stuck shadow (--sp-page-bar-stuck-shadow, else StickyBar's; none draws none); a bar the script found through an
+   element no rule here picks (installPageBar's through) sticks by its mark. Two looks are opt-in on the bar's data-bar:
+   "bleed" runs the bar's ground and its stuck edge to the window's edges, and "ring" gives a nav.sp-tabs bar a ring of the ground
+   one space-3 step deep (at most the column's gap) that sticks that step under the top: pair it with installPageBar's roomBelow.
+   Both draw with a border image (ink, never scroll overflow). An active ring bar takes no edge fade and a bleed strip drops the
+   strip's overflow mask (a mask clips paint to the border box, and the look lies outside it); a border image replaces the native
+   border, so each draws the row's own divider as a background layer on its border box. In forced colours both fall back to the
+   native border in CanvasText. */
+@media screen {
+  @layer sp.components {
+    @supports selector(:has(a)) and selector(:nth-child(1 of a)) {
+      :where(
+        .sp-page:not(.sp-page .sp-page)
+          > :nth-child(
+            1 of :is(header:has(nav, .sp-tabs, sp-tabs, sp-navigation-menu), nav.sp-tabs, sp-tabs, sp-navigation-menu):not(.sp-sticky-bar)
+          ):not(sp-tabs, [data-sticky="off"], [data-tall])
+      ) {
+        position: sticky;
+        inset-block-start: var(--sp-chrome-top, 0px);
+        z-index: var(--sp-page-bar-z, var(--sp-z-page-bar));
+        background-color: var(--sp-sticky-bar-ground, var(--sp-bg));
+      }
+      /* a bar the script found through an element (installPageBar's through), which no rule above picks, sticks by its mark */
+      :where([data-page-bar]:not(sp-tabs, .sp-sticky-bar, [data-sticky="off"], [data-tall])) {
+        position: sticky;
+        inset-block-start: var(--sp-chrome-top, 0px);
+        z-index: var(--sp-page-bar-z, var(--sp-z-page-bar));
+        background-color: var(--sp-sticky-bar-ground, var(--sp-bg));
+      }
+      /* an element is inline until a sheet says otherwise, and an inline box never sticks */
+      :where(
+        .sp-page:not(.sp-page .sp-page)
+          > sp-navigation-menu:nth-child(
+            1 of :is(header:has(nav, .sp-tabs, sp-tabs, sp-navigation-menu), nav.sp-tabs, sp-tabs, sp-navigation-menu):not(.sp-sticky-bar)
+          ):not([data-sticky="off"], [data-tall]),
+        sp-navigation-menu[data-page-bar]:not([data-sticky="off"], [data-tall])
+      ) {
+        display: block;
+      }
+      :where(html:has([data-page-bar]:not([data-sticky="off"], [data-tall]))) {
+        scroll-padding-top: calc(var(--sp-sticky-h, 0px) + var(--sp-space-2));
+      }
+    }
+    /* an sp-tabs element's strip, the first tab list in it (never one inside its panels), across the page's column */
+    :where(sp-tabs[data-page-bar]:not([data-sticky="off"], [data-tall]) [role="tablist"]:not(sp-tabs [role="tabpanel"] *)) {
+      position: sticky !important;
+      inset-block-start: var(--sp-chrome-top, 0px) !important;
+      z-index: var(--sp-page-bar-z, var(--sp-z-page-bar)) !important;
+      inline-size: auto !important;
+      max-inline-size: none !important;
+      background-color: var(--sp-sticky-bar-ground, var(--sp-bg)) !important;
+    }
+    /* stuck: a header's or a menu's end edge, a hairline drawn in its ground (so nothing moves), and the stuck shadow; a tab row
+       keeps its own edge (a ring bar's and a bleed strip's a background layer, below), and a nav.sp-tabs row takes no shadow: its
+       edge fade would clip one, and a ring's ground covers one */
+    :where(:is(header, sp-navigation-menu)[data-page-bar][data-stuck]) {
+      background-image: linear-gradient(to top, var(--sp-border) 1px, transparent 1px);
+      box-shadow: var(--sp-page-bar-stuck-shadow, var(--sp-sticky-bar-stuck-shadow));
+    }
+    :where(sp-tabs[data-page-bar][data-stuck] [role="tablist"]:not(sp-tabs [role="tabpanel"] *)) {
+      box-shadow: var(--sp-page-bar-stuck-shadow, var(--sp-sticky-bar-stuck-shadow));
+    }
+    /* the looks a bar opts into on its data-bar: their ground, and their edge once stuck, inherited by an sp-tabs element's strip */
+    :where([data-page-bar][data-bar]:not([data-sticky="off"], [data-tall])) {
+      --_bar-ground: var(--sp-sticky-bar-ground, var(--sp-bg));
+    }
+    :where([data-page-bar][data-bar][data-stuck]) {
+      --_bar-edge: var(--sp-border);
+    }
+    /* full bleed: the bar's ground, and its stuck edge in the image's last row, out to the window's edges */
+    :where(
+      :is(header, sp-navigation-menu)[data-page-bar][data-bar~="bleed"]:not([data-sticky="off"], [data-tall]),
+      sp-tabs[data-page-bar][data-bar~="bleed"]:not([data-sticky="off"], [data-tall]) [role="tablist"]:not(sp-tabs [role="tabpanel"] *)
+    ) {
+      border-image-source: linear-gradient(to top, var(--_bar-edge, var(--_bar-ground)) 1px, var(--_bar-ground) 1px);
+      border-image-slice: 0 1;
+      border-image-width: 0 100vmax;
+      border-image-outset: 0 100vmax;
+    }
+    /* a bleed strip: no overflow mask (the kit's Tabs sets one inline, so it is important), and its divider, as wide as the strip's
+       border (none where a theme draws none), a background layer on its border box */
+    :where(
+      sp-tabs[data-page-bar][data-bar~="bleed"]:not([data-sticky="off"], [data-tall]) [role="tablist"]:not(sp-tabs [role="tabpanel"] *)
+    ) {
+      mask-image: none !important;
+      -webkit-mask-image: none !important;
+      background-image: linear-gradient(
+        to top,
+        var(--sp-border) var(--sp-tabs-list-border-width),
+        transparent var(--sp-tabs-list-border-width)
+      );
+      background-origin: border-box;
+      background-clip: border-box;
+    }
+    /* the tab-row ring: the rounded row keeps its shape, ringed by the ground; an outline of the ground, flush with the border box,
+       covers its rounded ends. It takes no edge fade, and draws its divider as a background layer on its border box */
+    :where(nav.sp-tabs[data-page-bar][data-bar~="ring"]:not([data-sticky="off"], [data-tall])) {
+      --_bar-room: min(var(--sp-space-3), var(--_col-gap, var(--sp-space-3)));
+      inset-block-start: calc(var(--sp-chrome-top, 0px) + var(--_bar-room));
+      border-image-source: linear-gradient(to top, var(--_bar-edge, var(--_bar-ground)) 1px, var(--_bar-ground) 1px);
+      border-image-slice: 12 1;
+      border-image-width: var(--_bar-room) 100vmax;
+      border-image-outset: var(--_bar-room) 100vmax;
+      outline: max(0px, var(--_bar-room) - 1px) solid var(--_bar-ground);
+      mask-image: none;
+      background-image: linear-gradient(to top, var(--sp-border) 1px, transparent 1px);
+      background-origin: border-box;
+      background-clip: border-box;
+    }
+    :where(nav.sp-tabs[data-page-bar][data-bar~="ring"]:focus-visible) {
+      outline: 2px solid var(--sp-focus);
+      outline-offset: 2px;
+    }
+  }
+  /* Forced colours: the ground is Canvas, and a stuck header's or menu's edge, its drawn line gone, is a CanvasText outline; a ring
+     bar and a bleed strip drop their border image and divider layer and fall back to the native border in CanvasText */
+  @media (forced-colors: active) {
+    @layer sp.components {
+      :where(:is(header, sp-navigation-menu)[data-page-bar][data-stuck]) {
+        outline: 1px solid CanvasText;
+        outline-offset: -1px;
+      }
+      :where(
+        nav.sp-tabs[data-page-bar][data-bar~="ring"]:not([data-sticky="off"], [data-tall]),
+        sp-tabs[data-page-bar][data-bar~="bleed"]:not([data-sticky="off"], [data-tall]) [role="tablist"]:not(sp-tabs [role="tabpanel"] *)
+      ) {
+        border-image-source: none;
+        background-image: none;
+        border-bottom-color: CanvasText !important;
+      }
+      :where([data-page-bar][data-bar]) {
+        --_bar-ground: Canvas;
+      }
+      :where([data-page-bar][data-bar][data-stuck]) {
+        --_bar-edge: CanvasText;
+      }
+    }
+  }
+}
+
+/* A tab row's edge fade (.sp-tabs, the page bar's tab row too): where the row overflows, its start and end fade out over the
+   space-6 step, each only while there is more to scroll toward it, driven by the row's own scroll (a scroll-driven animation of
+   two lengths its mask reads), so it needs no script. A row that does not overflow has no active timeline: both lengths stay 0
+   and nothing fades. The start edge is on the right in a right-to-left row. Where scroll-driven animation is missing, nothing
+   fades and the row scrolls as before. An active ring bar (the page bar's data-bar="ring") takes no fade: a mask clips paint to
+   the row's border box, and the ring lies wholly outside it. */
+@property --_tabs-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --_tabs-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes sp-tabs-fade {
+  from {
+    --_tabs-fade-start: 0px;
+    --_tabs-fade-end: var(--sp-space-6);
+  }
+  8% {
+    --_tabs-fade-start: var(--sp-space-6);
+  }
+  92% {
+    --_tabs-fade-end: var(--sp-space-6);
+  }
+  to {
+    --_tabs-fade-start: var(--sp-space-6);
+    --_tabs-fade-end: 0px;
+  }
+}
+@media screen {
+  @supports (animation-timeline: scroll()) {
+    @layer sp.components {
+      .sp-tabs:not(:where(nav[data-page-bar][data-bar~="ring"]:not([data-sticky="off"], [data-tall]))) {
+        mask-image: linear-gradient(
+          to right,
+          transparent,
+          black var(--_tabs-fade-start),
+          black calc(100% - var(--_tabs-fade-end)),
+          transparent
+        );
+        animation: sp-tabs-fade var(--sp-motion-easing-linear) both;
+        animation-timeline: scroll(self inline);
+      }
+      .sp-tabs:dir(rtl):not(:where(nav[data-page-bar][data-bar~="ring"]:not([data-sticky="off"], [data-tall]))) {
+        mask-image: linear-gradient(
+          to left,
+          transparent,
+          black var(--_tabs-fade-start),
+          black calc(100% - var(--_tabs-fade-end)),
+          transparent
+        );
+      }
+    }
+  }
+}
+
+/* Display, document and page parts in document forms, for a page drawn as a poster, a long document, a wireframe or a deck. Each
+   is a kit part's form where the kit has one (Hero, Kicker, Heading's display sizes, Separator, Stat's hero figure, Card's tones and
+   accent edge, Badge's solid look, TableOfContents, DescriptionList's grid, a ProseHeading's anchor, Lightbox, ScreenFrame, Page's
+   break), and a part of its own where it has none (a marked list, a legend, a wireframe's parts, a wordmark, a deck's slides, a
+   floating button). Colours are the kit's one tone set (neutral, info, success, warning, danger, brand) and the chart series 1 to
+   6, written as each part's form already writes them: a card and a list item by data-tone (and data-series), a badge by its tone
+   class. A width is the nearest query container's, never the window's. */
+@layer sp.components {
+  /* Hero's text form: its kicker in the action colour's text role, its title, its lede and its actions in a column. A document's hero
+     is a poster: its h1 takes the fluid poster role (40 to 56 px with its query container), or Hero's display step with
+     data-size="display". */
+  .sp-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-space-4);
+    margin: 0;
+    padding-block: var(--sp-space-12);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+  }
+  .sp-hero > * {
+    margin: 0;
+  }
+  .sp-hero > .sp-kicker {
+    color: var(--sp-action-strong);
+  }
+  /* Heading's display sizes, in the display face, balanced, a word broken only when it alone is wider than the line: .sp-display is
+     the headline role (30 to 44 px) unless data-size names poster, figure (a big number, in the figures' face) or display (the hero
+     step, 32 px). data-size="xl", an older page's name for the poster size, sets it in the level-one heading's face and weight. */
+  .sp-hero > h1,
+  .sp-display {
+    margin: 0;
+    color: var(--sp-ground-fg, var(--sp-text));
+    font-family: var(--sp-heading-display-font-family);
+    font-weight: var(--sp-heading-display-font-weight);
+    text-wrap: balance;
+    overflow-wrap: break-word;
+  }
+  .sp-display {
+    font-size: clamp(
+      var(--sp-type-display-headline-size),
+      calc(var(--sp-type-display-headline-fluid) + var(--sp-type-display-headline-grow) * 1cqi),
+      var(--sp-type-display-headline-max)
+    );
+    line-height: var(--sp-type-display-headline-line-height);
+  }
+  .sp-hero > h1,
+  .sp-display[data-size="poster"],
+  .sp-display[data-size="xl"] {
+    font-size: clamp(
+      var(--sp-type-display-poster-size),
+      calc(var(--sp-type-display-poster-fluid) + var(--sp-type-display-poster-grow) * 1cqi),
+      var(--sp-type-display-poster-max)
+    );
+    line-height: var(--sp-type-display-poster-line-height);
+  }
+  .sp-display[data-size="xl"] {
+    font-family: var(--sp-heading-h1-font-family);
+    font-weight: var(--sp-font-weight-h1);
+    letter-spacing: normal;
+  }
+  .sp-hero[data-size="display"] > h1,
+  .sp-display[data-size="display"] {
+    font-size: var(--sp-type-ui-hero-size);
+    line-height: var(--sp-type-ui-hero-line-height);
+  }
+  .sp-display[data-size="figure"] {
+    font-family: var(--sp-font-numeric);
+    font-size: clamp(
+      var(--sp-type-display-figure-size),
+      calc(var(--sp-type-display-figure-fluid) + var(--sp-type-display-figure-grow) * 1cqi),
+      var(--sp-type-display-figure-max)
+    );
+    font-weight: var(--sp-font-weight-h3);
+    line-height: var(--sp-type-display-figure-line-height);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  /* a word of a display title in the brand tone's text role */
+  :is(.sp-hero > h1, .sp-display) .sp-accent:not(.sp-badge) {
+    color: var(--sp-tone-brand-fg);
+    font-style: normal;
+  }
+  /* Kicker: the short line above a heading that names its group or step, in capitals, muted; data-tone="accent" draws it in the
+     action colour's text role. Above a PageHeader's title it takes the whole row. */
+  .sp-kicker {
+    display: block;
+    margin: 0;
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-kicker-size);
+    font-weight: var(--sp-font-weight-h3);
+    line-height: var(--sp-type-ui-kicker-line-height);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .sp-kicker[data-tone="accent"] {
+    color: var(--sp-action-strong);
+  }
+  .sp-page-header > .sp-kicker {
+    display: block;
+    flex-basis: 100%;
+    max-width: none;
+  }
+  /* Separator: a thin line between groups, the row's width (data-orientation="vertical": the row's height); it takes no margin, the
+     gap of the part around it spaces it. */
+  .sp-divider {
+    flex-shrink: 0;
+    inline-size: 100%;
+    block-size: 1px;
+    margin: 0;
+    border-width: 0;
+    background-color: var(--sp-border);
+  }
+  .sp-divider[data-orientation="vertical"] {
+    inline-size: 1px;
+    block-size: var(--sp-separator-vertical-height);
+    align-self: stretch;
+  }
+  /* Stat's hero size: the one big figure of a page, the fluid figure role (40 to 54 px with its query container); data-size="lg",
+     an older page's name for it, sets it on one line of its own size at the face's own tracking. */
+  .sp-stat[data-size="hero"],
+  .sp-stat[data-size="lg"] {
+    font-size: clamp(
+      var(--sp-type-display-figure-size),
+      calc(var(--sp-type-display-figure-fluid) + var(--sp-type-display-figure-grow) * 1cqi),
+      var(--sp-type-display-figure-max)
+    );
+  }
+  .sp-stat[data-size="lg"] {
+    line-height: 1;
+    letter-spacing: normal;
+  }
+  /* Card's quiet tone: the sunken ground, the hairline edge. */
+  .sp-card[data-tone="quiet"] {
+    background-color: var(--sp-surface-alt);
+  }
+  /* Card's loud tones: accent fills the card with the action colour, secondary with the accent's strong role, and a card holding
+     either is a small mode of its own: what it holds reads its words, edges and quiet grounds from the card's ink and fill (a muted
+     line the ink at 82 %, a hairline at 22 %, a quiet ground a step towards the page's text), so a button, a badge or a link inside
+     stays legible on the fill. A part inside that sets its own theme or mode keeps it. */
+  .sp-card:is([data-tone="accent"], [data-tone="secondary"]) {
+    --_fill: var(--sp-action);
+    --_ink: var(--sp-on-action);
+    --_far: var(--sp-text);
+    gap: var(--sp-space-2);
+    border-color: transparent;
+    background-color: var(--_fill);
+    color: var(--_ink);
+  }
+  .sp-card[data-tone="secondary"] {
+    --_fill: var(--sp-accent-strong);
+    --_ink: light-dark(var(--sp-on-action), var(--sp-bg));
+  }
+  .sp-card:is([data-tone="accent"], [data-tone="secondary"]) > :not([data-sp-theme], [data-sp-mode]) {
+    --sp-text: var(--_ink);
+    --sp-text-muted: color-mix(in srgb, var(--_ink) calc(var(--sp-card-loud-muted-mix, 82) * 1%), var(--_fill));
+    --sp-border: color-mix(in srgb, var(--_ink) calc(var(--sp-card-loud-border-mix, 22) * 1%), var(--_fill));
+    --sp-border-strong: var(--sp-text-muted);
+    --sp-brand-mark: var(--_ink);
+    --sp-action-strong: var(--_ink);
+    --sp-danger-strong: var(--_ink);
+    --sp-bg: var(--_fill);
+    --sp-surface: var(--_fill);
+    --sp-elevation-default-surface: var(--_fill);
+    --sp-surface-alt: color-mix(in srgb, var(--_far) calc(var(--sp-card-loud-ground-mix, 12) * 1%), var(--_fill));
+  }
+  /* Card's status tones (info, success, warning, danger, of the one tone set): Alert's tint of the tone for its ground and its edge,
+     its words the text role, as Alert's are on the same tint. */
+  .sp-card[data-tone="info"] {
+    border-color: color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-info) calc(var(--sp-feedback-info-tint-dark-mix, 15) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-card[data-tone="success"] {
+    border-color: color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-success) calc(var(--sp-feedback-success-tint-dark-mix, 20) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-card[data-tone="warning"] {
+    border-color: color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-warning) calc(var(--sp-feedback-warning-tint-dark-mix, 27) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  .sp-card[data-tone="danger"] {
+    border-color: color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-border-mix, 40) * 1%), transparent);
+    background-color: light-dark(
+      color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-tint-light-mix, 10) * 1%), var(--sp-tint-under, transparent)),
+      color-mix(in oklab, var(--sp-danger) calc(var(--sp-feedback-danger-tint-dark-mix, 27) * 1%), var(--sp-tint-under, transparent))
+    );
+  }
+  /* Card's accent: a thick start edge in its tone's colour (the strong hairline for neutral and quiet). */
+  .sp-card[data-accent] {
+    border-inline-start-width: 4px;
+    border-inline-start-color: var(--sp-border-strong);
+  }
+  .sp-card[data-accent][data-tone="brand"] {
+    border-inline-start-color: var(--sp-tone-brand-border);
+  }
+  .sp-card[data-accent]:is([data-tone="series"], [data-tone="series-1"]) {
+    border-inline-start-color: var(--sp-chart-1);
+  }
+  .sp-card[data-accent]:is([data-tone="series"][data-series="2"], [data-tone="series-2"]) {
+    border-inline-start-color: var(--sp-chart-2);
+  }
+  .sp-card[data-accent]:is([data-tone="series"][data-series="3"], [data-tone="series-3"]) {
+    border-inline-start-color: var(--sp-chart-3);
+  }
+  .sp-card[data-accent]:is([data-tone="series"][data-series="4"], [data-tone="series-4"]) {
+    border-inline-start-color: var(--sp-chart-4);
+  }
+  .sp-card[data-accent]:is([data-tone="series"][data-series="5"], [data-tone="series-5"]) {
+    border-inline-start-color: var(--sp-chart-5);
+  }
+  .sp-card[data-accent]:is([data-tone="series"][data-series="6"], [data-tone="series-6"]) {
+    border-inline-start-color: var(--sp-chart-6);
+  }
+  /* Badge's solid look (variant="solid"): the tone's text role as the ground and the page's ground as the words, the danger tone its
+     solid pair, brand (.sp-accent) the brand tone's solid pair, neutral the badge's own. */
+  .sp-badge.sp-solid {
+    background-color: var(--sp-badge-solid-neutral-bg);
+    color: var(--sp-badge-solid-neutral-fg);
+  }
+  .sp-badge.sp-info.sp-solid {
+    background-color: var(--sp-info-strong);
+    color: var(--sp-bg);
+  }
+  .sp-badge.sp-success.sp-solid {
+    background-color: var(--sp-success-strong);
+    color: var(--sp-bg);
+  }
+  .sp-badge.sp-warning.sp-solid {
+    background-color: var(--sp-warning-strong);
+    color: var(--sp-bg);
+  }
+  .sp-badge.sp-danger.sp-solid {
+    background-color: var(--sp-danger-solid);
+    color: var(--sp-on-danger-solid);
+  }
+  .sp-badge.sp-accent.sp-solid {
+    background-color: var(--sp-tone-brand-solid-bg);
+    color: var(--sp-tone-brand-solid-fg);
+  }
+  /* Badge's data-tone words: accent on the action colour's fill, secondary on the accent's strong role (inside a card of either
+     loud tone, the card's ink and fill swapped); neutral needs no rule, it is the badge's own look. */
+  .sp-badge[data-tone="accent"] {
+    background-color: var(--sp-action);
+    color: var(--sp-on-action);
+  }
+  .sp-badge[data-tone="secondary"] {
+    background-color: var(--sp-accent-strong);
+    color: light-dark(var(--sp-on-action), var(--sp-bg));
+  }
+  .sp-card:is([data-tone="accent"], [data-tone="secondary"]) .sp-badge:is([data-tone="accent"], [data-tone="secondary"]) {
+    background-color: var(--_ink);
+    color: var(--_fill);
+  }
+  /* The mark of a list item or a legend entry, by its data-tone: the tone's fill as a status dot draws it (the role that holds 3:1
+     on the page; brand the brand tone's text role), or a chart series' colour (data-tone="series" with data-series 1 to 6, or
+     "series-1" to "series-6", as Card writes them). */
+  :is(.sp-list, .sp-legend) > li[data-tone="neutral"] {
+    --_mark: var(--sp-text-muted);
+  }
+  :is(.sp-list, .sp-legend) > li[data-tone="info"] {
+    --_mark: var(--sp-info);
+  }
+  :is(.sp-list, .sp-legend) > li[data-tone="success"] {
+    --_mark: var(--sp-success);
+  }
+  :is(.sp-list, .sp-legend) > li[data-tone="warning"] {
+    --_mark: var(--sp-warning);
+  }
+  :is(.sp-list, .sp-legend) > li[data-tone="danger"] {
+    --_mark: var(--sp-danger);
+  }
+  :is(.sp-list, .sp-legend) > li[data-tone="brand"] {
+    --_mark: var(--sp-tone-brand-fg);
+  }
+  :is(.sp-list, .sp-legend) > li:is([data-tone="series"], [data-tone="series-1"]) {
+    --_mark: var(--sp-chart-1);
+  }
+  :is(.sp-list, .sp-legend) > li:is([data-tone="series"][data-series="2"], [data-tone="series-2"]) {
+    --_mark: var(--sp-chart-2);
+  }
+  :is(.sp-list, .sp-legend) > li:is([data-tone="series"][data-series="3"], [data-tone="series-3"]) {
+    --_mark: var(--sp-chart-3);
+  }
+  :is(.sp-list, .sp-legend) > li:is([data-tone="series"][data-series="4"], [data-tone="series-4"]) {
+    --_mark: var(--sp-chart-4);
+  }
+  :is(.sp-list, .sp-legend) > li:is([data-tone="series"][data-series="5"], [data-tone="series-5"]) {
+    --_mark: var(--sp-chart-5);
+  }
+  :is(.sp-list, .sp-legend) > li:is([data-tone="series"][data-series="6"], [data-tone="series-6"]) {
+    --_mark: var(--sp-chart-6);
+  }
+  /* A marked list: its items in a column, each with a ring at the start of its first line, filled and edged in the item's tone (a
+     plain ring in the words' colour without one). */
+  .sp-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-space-2);
+    margin: 0;
+    padding: 0;
+    list-style-type: none;
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-list > li {
+    position: relative;
+    margin: 0;
+    padding-inline-start: calc(0.625rem + var(--sp-space-2));
+  }
+  .sp-list > li::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-start: calc((var(--sp-type-ui-sm-line-height) - 0.625rem) / 2);
+    box-sizing: border-box;
+    inline-size: 0.625rem;
+    block-size: 0.625rem;
+    border: var(--sp-icon-stroke) solid var(--_mark, currentColor);
+    border-radius: var(--sp-radius-full);
+    background-color: var(--_mark, transparent);
+  }
+  /* A list of rows (data-variant="rows"), the class form of an ItemGroup of Items: each item a row of the density's large row
+     height, its first element the content, which takes the room left and may wrap, then the rest (a figure, a date, a button, a
+     menu) at the row's end on one line at their own width; a thin line between two rows, none above the first or under the last;
+     no mark and no indent, the rows' words starting where the list does. */
+  .sp-list[data-variant="rows"] {
+    gap: 0;
+  }
+  .sp-list[data-variant="rows"] > li {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-space-3);
+    box-sizing: border-box;
+    min-block-size: var(--sp-row-lg);
+    padding-block: var(--sp-space-2);
+    padding-inline: 0;
+  }
+  .sp-list[data-variant="rows"] > li + li {
+    border-block-start: 1px solid var(--sp-border);
+  }
+  .sp-list[data-variant="rows"] > li::before {
+    content: none;
+  }
+  .sp-list[data-variant="rows"] > li > :first-child {
+    flex: 1 1 0%;
+    min-inline-size: 0;
+  }
+  .sp-list[data-variant="rows"] > li > :not(:first-child) {
+    flex: none;
+    white-space: nowrap;
+  }
+  /* A legend: its entries in a row that wraps, muted, each after its mark in its tone, a dot unless data-shape names a bar, a dash,
+     a diamond, a band (the tone at a quarter) or a hatch. */
+  .sp-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-space-1) var(--sp-space-4);
+    margin: 0;
+    padding: 0;
+    list-style-type: none;
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-xs-size);
+    line-height: var(--sp-type-ui-xs-line-height);
+  }
+  .sp-legend > li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-space-2);
+    margin: 0;
+  }
+  .sp-legend > li::before {
+    content: "";
+    flex: none;
+    box-sizing: border-box;
+    inline-size: 0.625rem;
+    block-size: 0.625rem;
+    border-radius: var(--sp-radius-full);
+    background-color: var(--_mark, var(--sp-text-muted));
+  }
+  .sp-legend > li:is([data-shape="bar"], [data-shape="dash"])::before {
+    inline-size: 1.75rem;
+    block-size: 0.75rem;
+  }
+  .sp-legend > li[data-shape="dash"]::before {
+    border: var(--sp-icon-stroke) dashed var(--_mark, var(--sp-text-muted));
+    background-color: transparent;
+  }
+  .sp-legend > li[data-shape="diamond"]::before {
+    margin-inline: 0.125rem;
+    border-radius: var(--sp-radius-sm);
+    rotate: 45deg;
+  }
+  .sp-legend > li:is([data-shape="band"], [data-shape="hatch"])::before {
+    inline-size: 1.125rem;
+    block-size: 0.875rem;
+    border-radius: 0;
+  }
+  .sp-legend > li[data-shape="band"]::before {
+    background-color: color-mix(in oklab, var(--_mark, var(--sp-text-muted)) calc(var(--sp-legend-band-mix, 25) * 1%), transparent);
+  }
+  .sp-legend > li[data-shape="hatch"]::before {
+    background-color: transparent;
+    background-image: repeating-linear-gradient(
+      135deg,
+      color-mix(in oklab, var(--_mark, var(--sp-text)) calc(var(--sp-legend-hatch-mix, 30) * 1%), transparent) 0 0.1875rem,
+      transparent 0.1875rem 0.375rem
+    );
+  }
+
+  /* TableOfContents: a document's headings as links, nested by level, the current section (aria-current="location", set by the
+     host's script as TableOfContents sets it) marked by a bar on the list's start line and a weight, never by colour alone. Sticky
+     beside the text from md (48rem) of its query container, in the flow under it; data-variant="inline" is a boxed list in the flow.
+     Its title is its first <p> or <h2>; its list may sit in a .sp-disclosure (the summary its title), which the host opens. */
+  .sp-toc {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-space-2);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  .sp-toc:not([data-variant="inline"]) {
+    position: sticky;
+    inset-block-start: var(--sp-space-4);
+    max-block-size: calc(100dvh - var(--sp-space-8));
+    overflow-y: auto;
+  }
+  @container (width < 48rem) {
+    .sp-toc:not([data-variant="inline"]) {
+      position: static;
+      max-block-size: none;
+      overflow-y: visible;
+    }
+  }
+  .sp-toc[data-variant="inline"] {
+    padding: var(--sp-space-4);
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius-card);
+    background-color: var(--sp-surface);
+  }
+  .sp-toc > :is(p, h2):first-child {
+    margin: 0;
+    color: var(--sp-text-muted);
+    font-size: var(--sp-type-ui-xs-size);
+    font-weight: var(--sp-font-weight-h3);
+    line-height: var(--sp-type-ui-xs-line-height);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .sp-toc :is(ul, ol) {
+    margin: 0;
+    padding: 0;
+    list-style-type: none;
+  }
+  .sp-toc > :is(ul, ol),
+  .sp-toc > details > :is(ul, ol) {
+    border-inline-start: 1px solid var(--sp-border);
+  }
+  .sp-toc > details > :is(ul, ol) {
+    margin-block-start: var(--sp-space-1);
+  }
+  .sp-toc li {
+    margin: 0;
+  }
+  .sp-toc li a {
+    display: flex;
+    align-items: center;
+    min-block-size: var(--sp-space-6);
+    margin-inline-start: -1px;
+    padding-block: var(--sp-space-1);
+    padding-inline-start: var(--sp-space-3);
+    border-inline-start: 2px solid transparent;
+    border-start-end-radius: var(--sp-radius-sm);
+    border-end-end-radius: var(--sp-radius-sm);
+    color: var(--sp-text-muted);
+    text-decoration-line: none;
+  }
+  .sp-toc li li a {
+    padding-inline-start: var(--sp-space-6);
+  }
+  .sp-toc li li li a {
+    padding-inline-start: calc(var(--sp-space-3) * 3);
+  }
+  :where([data-density="touch"]) .sp-toc li a {
+    min-block-size: var(--sp-size-target);
+  }
+  .sp-toc li a:hover {
+    border-inline-start-color: var(--sp-border-strong);
+    color: var(--sp-text);
+  }
+  .sp-toc li a[aria-current] {
+    border-inline-start-color: var(--sp-action);
+    color: var(--sp-text);
+    font-weight: var(--sp-font-weight-label);
+  }
+  .sp-toc li a:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+  }
+  /* DescriptionList's grid layout: each term above its value, the facts read across in columns of at least a track of the kit's
+     (data-min: fact, tile, field by default, panel or section), as many as fit; a fact with data-span="full" takes the whole row. */
+  .sp-dl[data-layout="grid"] {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sp-size-field)), 1fr));
+    gap: var(--sp-space-3) var(--sp-space-4);
+    min-width: 0;
+  }
+  .sp-dl[data-layout="grid"][data-min="fact"] {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sp-size-track-fact)), 1fr));
+  }
+  .sp-dl[data-layout="grid"][data-min="tile"] {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sp-size-track-tile)), 1fr));
+  }
+  .sp-dl[data-layout="grid"][data-min="panel"] {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sp-size-track-panel)), 1fr));
+  }
+  .sp-dl[data-layout="grid"][data-min="section"] {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sp-size-track-section)), 1fr));
+  }
+  .sp-dl[data-layout="grid"] > div {
+    display: flex;
+    flex-direction: column;
+    grid-column: auto;
+    gap: var(--sp-space-0-5);
+    min-width: 0;
+    padding-block: 0;
+    border-bottom-width: 0;
+  }
+  .sp-dl[data-layout="grid"] > div[data-span="full"] {
+    grid-column: 1 / -1;
+  }
+  /* A heading's anchor (ProseHeading's): a link to the heading after its words, a target's square, muted, the action's text role on
+     hover. Its heading a .sp-reveal-group and the anchor a .sp-reveal, it shows with the heading's hover and its own focus, and always
+     where nothing hovers. Not drawn on paper. */
+  .sp-anchor {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    inline-size: var(--sp-space-6);
+    block-size: var(--sp-space-6);
+    margin-inline-start: var(--sp-space-2);
+    border-radius: var(--sp-radius-sm);
+    color: var(--sp-text-muted);
+    font-weight: var(--sp-font-weight-body);
+    text-decoration-line: none;
+    vertical-align: middle;
+  }
+  .sp-anchor:hover {
+    color: var(--sp-action-strong);
+  }
+  .sp-anchor:focus-visible {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+  }
+  /* Lightbox, on a <dialog>: the whole window over the dialog's scrim, its bar (a <header>, a query container: a .sp-bar-title, the
+     position, the buttons) on one line over the stage (its other child), which centres a picture and scrolls. A picture with data-fit
+     fits the stage and zooms in on a press; without it, it shows at its own size and zooms out. A picture with data-sp-zoom opens one. */
+  .sp-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: var(--sp-z-dialog);
+    box-sizing: border-box;
+    inline-size: 100%;
+    block-size: 100%;
+    max-inline-size: none;
+    max-block-size: none;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    background-color: var(--sp-bg);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    outline-style: none;
+  }
+  .sp-lightbox[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .sp-lightbox::backdrop {
+    background-color: color-mix(
+      in oklab,
+      var(--sp-dialog-overlay-bg) var(--sp-dialog-overlay-opacity),
+      transparent
+    );
+  }
+  .sp-lightbox > header {
+    container-type: inline-size;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--sp-space-2);
+    padding-block: max(var(--sp-space-2), var(--sp-safe-top)) var(--sp-space-2);
+    padding-inline: max(var(--sp-space-4), var(--sp-safe-start)) max(var(--sp-space-4), var(--sp-safe-end));
+    border-block-end: 1px solid var(--sp-border);
+  }
+  .sp-lightbox > header > .sp-bar-title {
+    flex: 1 1 auto;
+  }
+  .sp-lightbox > :not(header) {
+    display: flex;
+    flex: 1;
+    min-block-size: 0;
+    padding: var(--sp-space-4);
+    overflow: auto;
+  }
+  /* centred by its auto margins, so a picture larger than the stage still scrolls to its start */
+  .sp-lightbox > :not(header) > * {
+    flex: none;
+    margin: auto;
+  }
+  .sp-lightbox img {
+    display: block;
+    max-inline-size: none;
+    block-size: auto;
+    cursor: zoom-out;
+  }
+  .sp-lightbox img[data-fit] {
+    inline-size: auto;
+    max-inline-size: 100%;
+    max-block-size: 100%;
+    object-fit: contain;
+    cursor: zoom-in;
+  }
+  img[data-sp-zoom] {
+    cursor: zoom-in;
+  }
+
+  /* ScreenFrame's plain form for a screen drawn at a set width: data-width 360, 768 or 1280 (px), or the host's own width; otherwise
+     it fills its line, as containment gives it no width from its content. It is a query container, so a part inside answers the
+     frame's width and not the window's. */
+  .sp-frame {
+    container-type: inline-size;
+    box-sizing: border-box;
+    max-inline-size: 100%;
+    overflow: hidden;
+    border-width: 1px;
+    border-style: solid;
+    border-color: var(--sp-screen-frame-edge);
+    border-radius: var(--sp-screen-frame-radius);
+    background-color: var(--sp-bg);
+    color: var(--sp-text);
+  }
+  .sp-frame[data-width="360"] {
+    inline-size: var(--sp-breakpoint-phone);
+  }
+  .sp-frame[data-width="768"] {
+    inline-size: var(--sp-breakpoint-tablet);
+  }
+  .sp-frame[data-width="1280"] {
+    inline-size: var(--sp-breakpoint-desktop);
+  }
+  /* A wireframe's parts: a placeholder crossed at two corners (a picture or a block not drawn yet), a dashed note, and a numbered
+     hotspot on the inverse ground. */
+  .sp-placeholder {
+    --_cross: linear-gradient(
+      to top right,
+      transparent calc(50% - 1px),
+      var(--sp-border),
+      transparent calc(50% + 1px)
+    );
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 7.5rem;
+    border: 1px dashed var(--sp-border-strong);
+    border-radius: var(--sp-radius-control);
+    background-image: var(--_cross), var(--_cross);
+    background-position:
+      left top,
+      right bottom;
+    background-size: 30% 30%;
+    background-repeat: no-repeat;
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-xs-size);
+    line-height: var(--sp-type-ui-xs-line-height);
+  }
+  .sp-note {
+    padding-block: var(--sp-space-1);
+    padding-inline: var(--sp-space-2);
+    border: 1px dashed var(--sp-border-strong);
+    border-radius: var(--sp-radius-sm);
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-xs-size);
+    line-height: var(--sp-type-ui-xs-line-height);
+  }
+  .sp-hotspot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: var(--sp-space-6);
+    block-size: var(--sp-space-6);
+    border-radius: var(--sp-radius-full);
+    background-color: var(--sp-surface-inverse);
+    color: var(--sp-on-surface-inverse);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-xs-size);
+    font-weight: var(--sp-font-weight-h3);
+    line-height: 1;
+  }
+  /* A wireframe: what it holds drawn with no shadow, the outlined parts' edges a hairline, code in the words' ink. */
+  .sp-wireframe,
+  .sp-wireframe * {
+    box-shadow: none !important;
+  }
+  .sp-wireframe :is(.sp-card, .sp-btn, .sp-input, .sp-alert, .sp-badge) {
+    border-width: 1px;
+    border-style: solid;
+  }
+  .sp-wireframe code span {
+    color: inherit !important;
+    font-style: inherit !important;
+  }
+  /* A product's name set as its wordmark: the theme's display face, strong, tracked a little. */
+  .sp-wordmark {
+    font-family: var(--sp-font-display);
+    font-weight: var(--sp-font-weight-h3);
+    letter-spacing: 0.025em;
+  }
+  /* A deck's slide (a <section class="sp-slide">): a 16:9 stage the deck scales whole, so its type is set for a room in rem, its
+     titles on the display roles' largest steps. Its parts sit in a column centred on the block axis; data-layout "title" and "center"
+     centre them on both axes, "section" draws the slide on the brand tone's solid ground, and "free" places each child where its own
+     style says. It is a query container, so a .sp-columns inside answers the slide. Its <aside> holds the speaker's notes, never
+     shown. In a deck's element (sp-slides, the host's) not defined yet, only the first slide shows. */
+  .sp-slide {
+    container-type: inline-size;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--sp-space-5);
+    inline-size: 100%;
+    margin: 0;
+    padding-block: var(--sp-space-12);
+    padding-inline: var(--sp-space-16);
+    overflow: hidden;
+    background-color: var(--sp-bg);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: 1.75rem;
+    font-weight: var(--sp-font-weight-body);
+    line-height: 1.4;
+    text-align: start;
+  }
+  .sp-slide > * {
+    max-inline-size: 100%;
+    margin: 0;
+  }
+  .sp-slide :is(h1, h2, h3) {
+    margin: 0;
+    font-family: var(--sp-heading-display-font-family);
+    font-weight: var(--sp-heading-display-font-weight);
+    text-wrap: balance;
+  }
+  .sp-slide h1 {
+    font-size: var(--sp-type-display-poster-max);
+    line-height: var(--sp-type-display-poster-line-height);
+  }
+  .sp-slide h2 {
+    font-size: var(--sp-type-display-headline-max);
+    line-height: var(--sp-type-display-headline-line-height);
+  }
+  .sp-slide h3 {
+    font-size: var(--sp-type-ui-3xl-size);
+    line-height: var(--sp-type-ui-3xl-line-height);
+  }
+  .sp-slide :is(ul, ol) {
+    margin: 0;
+    padding-inline-start: 1.2em;
+  }
+  .sp-slide li + li {
+    margin-block-start: 0.4em;
+  }
+  .sp-slide :is(img, video, svg, canvas) {
+    max-inline-size: 100%;
+    max-block-size: 30rem;
+    object-fit: contain;
+  }
+  .sp-slide pre {
+    max-block-size: 28rem;
+    overflow: hidden;
+    font-size: 0.625em;
+  }
+  .sp-slide small {
+    color: var(--sp-text-muted);
+  }
+  .sp-slide:is([data-layout="title"], [data-layout="center"]) {
+    align-items: center;
+    text-align: center;
+  }
+  .sp-slide[data-layout="title"] h1 {
+    font-size: calc(var(--sp-type-display-poster-max) * 1.25);
+  }
+  .sp-slide[data-layout="section"] {
+    background-color: var(--sp-tone-brand-solid-bg);
+    color: var(--sp-tone-brand-solid-fg);
+  }
+  .sp-slide[data-layout="free"] {
+    display: block;
+    position: relative;
+    padding: 0;
+  }
+  .sp-slide[data-layout="free"] > * {
+    position: absolute;
+  }
+  .sp-slide > aside,
+  sp-slides:not(:defined) > .sp-slide ~ .sp-slide {
+    display: none;
+  }
+  /* A floating button (.sp-btn.sp-float, an icon button): fixed in the window's bottom-end corner above a bottom bar and clear of a
+     phone's home bar, a control's square and never under the target. A page holding one gives its height as the corner float's
+     (--sp-corner-float-h), so a corner Dialog sits above it, and keeps room at its end on the screen, so its last block scrolls clear
+     of it. Not drawn on paper. */
+  .sp-btn.sp-float {
+    position: fixed;
+    inset-block: auto calc(var(--sp-space-4) + max(var(--sp-bottom-bar-h, 0px), var(--sp-safe-bottom)));
+    inset-inline: auto calc(var(--sp-space-4) + var(--sp-safe-end));
+    z-index: var(--sp-z-page-bar);
+    inline-size: max(var(--sp-control-md), var(--sp-size-target));
+    block-size: max(var(--sp-control-md), var(--sp-size-target));
+    min-block-size: max(var(--sp-control-md), var(--sp-size-target));
+    margin: 0;
+    padding: 0;
+  }
+  :root:has(.sp-btn.sp-float) {
+    --sp-corner-float-h: max(var(--sp-control-md), var(--sp-size-target));
+  }
+}
+
+@media screen {
+  @layer sp.components {
+    body:has(.sp-btn.sp-float) {
+      padding-block-end: calc(
+        max(var(--sp-control-md), var(--sp-size-target)) + var(--sp-space-6) + var(--sp-safe-bottom)
+      );
+    }
+  }
+}
+/* Stack's and Row's print="only": drawn on paper alone, as their not-print rule */
+@media not print {
+  @layer sp.components {
+    [data-print="only"] {
+      display: none !important;
+    }
+  }
+}
+@media (forced-colors: active) {
+  @layer sp.components {
+    .sp-divider {
+      background-color: CanvasText;
+    }
+    .sp-toc li a[aria-current] {
+      border-inline-start-color: Highlight;
+    }
+  }
+}
+/* On paper: Stack's and Row's print="hide" is not drawn, nor are an anchor, a floating button, a lightbox or a sticky table of
+   contents; what follows a .sp-page-break (Page.Break's empty box) starts a new page; and a card, an alert, a stat and a slide are
+   not cut across two pages. */
+@media print {
+  @layer sp.components {
+    [data-print="hide"],
+    .sp-anchor,
+    .sp-btn.sp-float,
+    .sp-lightbox {
+      display: none !important;
+    }
+    .sp-page-break {
+      break-after: page;
+    }
+    :is(.sp-card, .sp-alert, .sp-stat, .sp-slide) {
+      break-inside: avoid;
+    }
+    .sp-toc:not([data-variant="inline"]) {
+      display: none;
+    }
+  }
+}

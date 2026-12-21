@@ -126,18 +126,29 @@ export const menuLengths = (askedForMs: number): number[] =>
   [...new Set([...LENGTHS, askedForMs])].sort((a, b) => a - b);
 
 /** Why the relay does not take the grant page's answer to an ask, or undefined when it does: every kept site was
- * asked, Write only where asked, at least one kept, and the length is on the menu. */
+ * asked, Write only where asked, at least one kept, the length is on the menu, and each site whose second question it
+ * skips (`writeNow`, 0.19.0) is one it keeps at Write. The page says it to the person, whose word for Write is Change. */
 export function checkAnswer(ask: { sites: readonly Site[]; forMs: number }, answer: unknown): string | undefined {
-  const { sites, forMs } = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, unknown>;
+  const { sites, forMs, writeNow } = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<
+    string,
+    unknown
+  >;
   if (!Array.isArray(sites) || sites.length === 0) return 'no site kept';
   for (const kept of sites as unknown[]) {
     const { host, write } = (typeof kept === 'object' && kept !== null ? kept : {}) as Record<string, unknown>;
     const asked = ask.sites.find((site) => site.host === host);
     if (typeof host !== 'string' || asked === undefined) return `a site that was not asked: ${String(host)}`;
     if (typeof write !== 'boolean') return `a site that was not asked: ${host}`;
-    if (write && !asked.write) return `Write on a site asked Read: ${host}`;
+    if (write && !asked.write) return `Change on a site asked Read: ${host}`;
   }
   if (typeof forMs !== 'number' || !menuLengths(ask.forMs).includes(forMs)) return 'a length not on the menu';
+  if (writeNow === undefined) return undefined;
+  if (!Array.isArray(writeNow)) return 'a second question skipped on no site';
+  const changed = keptGrant(answer as PairGrant).sites.filter(({ write }) => write);
+  for (const host of writeNow as unknown[]) {
+    if (!changed.some((site) => site.host === host))
+      return `a second question skipped on a site not set to Change: ${String(host)}`;
+  }
   return undefined;
 }
 
@@ -147,6 +158,9 @@ export function keptGrant(answer: PairGrant): PairGrant {
   for (const { host, write } of answer.sites) kept.set(host, write || kept.get(host) === true);
   return { sites: [...kept].map(([host, write]) => ({ host, write })).sort(byHost), forMs: answer.forMs };
 }
+
+/** The kept Write sites whose second question an answer `checkAnswer` took skips (0.19.0), each once, sorted. */
+export const skippedSites = (answer: PairGrant): string[] => [...new Set(answer.writeNow ?? [])].sort();
 
 /** The sites in words: "crm.example.com (read), mail.example.com (write)". */
 export const sitesWords = (sites: readonly Site[]): string =>

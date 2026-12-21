@@ -1,0 +1,964 @@
+/* The opt-in base sheet: what a page of plain HTML looks like with the kit (headings, text, lists, tables, forms, buttons, details),
+   for a document an author writes with few classes. Load it after the kit's sheets (the tokens, styles.css, classes.css). Its text
+   and fields are the classless form of the kit's own parts (the text of .sp-prose, the field of .sp-input, the focus ring); its links,
+   buttons, choice controls, tables and the spaces between blocks are a published page's plain look: a link in the text colour on a
+   faint underline, a quiet button on the page's ground, a drawn checkbox, radio and switch, a page's table framed as a card with a
+   row hover, blocks a space-3 apart.
+
+   Every rule sits in :where(), at zero specificity, in its own sublayer of the components layer, sp.components.document: after the
+   base layer, so reset.css's element rules give way to it whatever their specificity, and before every rule the kit's parts write
+   in sp.components itself, so any class, any part of the kit, any utility and any rule of the page wins over it. A link, a button,
+   a choice control and a table take it with a page's own class too, for what that class does not set (never a kit part drawn with
+   the kit's utilities, nor a button, checkbox, radio or switch in its kit class form); the width caps keep to plain elements only: a list, a paragraph or a form that carries a class (a kit form, a layout class) is the class's to size.
+   The kit's parts inside an element's shell ([data-sp-shell], a portal) take none of this sheet; the author's own content the
+   shell carries ([data-sp-author]) keeps it. A width step is the nearest query container's: the page's main is one. */
+@layer theme, base, sp, components, utilities;
+@layer sp.tokens, sp.theme, sp.base, sp.components, sp.utilities, sp.compat;
+
+@layer sp.base {
+  /* An element marked hidden stays hidden, whatever this sheet's display (classes.css holds the same guard for its classes). */
+  :where([hidden]:not([hidden="until-found" i])) {
+    display: none !important;
+  }
+}
+
+@layer sp.components.document {
+  :where(*),
+  :where(*)::before,
+  :where(*)::after {
+    box-sizing: border-box;
+  }
+  @supports (-webkit-text-size-adjust: 100%) {
+    :where(html) {
+      -webkit-text-size-adjust: 100%;
+    }
+  }
+  /* a fragment link, scrollIntoView and the keyboard focus stop clear of a sticky bar (it writes --sp-sticky-h on the root) */
+  :where(html) {
+    scroll-padding-top: calc(var(--sp-sticky-h, 0px) + var(--sp-space-2));
+  }
+  :where(body) {
+    margin: 0;
+    background-color: var(--sp-bg);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-read-size);
+    font-weight: var(--sp-font-weight-body);
+    line-height: var(--sp-type-ui-read-line-height);
+    overflow-wrap: break-word;
+  }
+
+  /* The page: its plain main, header and footer at the container's width, inside the layout gutter (one with a class, .sp-page
+     among them, is its class's); main is the query container of what it holds. */
+  :where(body > main, body > header, body > footer):where(:not([class])) {
+    display: block;
+    width: 100%;
+    max-width: var(--sp-size-container);
+    margin-inline: auto;
+    padding-inline: var(--sp-layout-gutter);
+  }
+  :where(body > main:not([class])) {
+    container-type: inline-size;
+    padding-block: var(--sp-space-8) var(--sp-space-16);
+  }
+  :where(body > header:not([class])) {
+    padding-block-start: var(--sp-space-8);
+  }
+  :where(body > footer:not([class])) {
+    padding-block-end: var(--sp-space-8);
+  }
+
+  /* The flow: no element's own margin; the children of a flow container (a routed view, sp-route, and .sp-flow among them) stand a
+     space-3 apart, an h2 after other content a space-8, an h3 or h4 a space-6, and what follows a heading a space-2. */
+  :where(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, dd, blockquote, figure, pre, table, fieldset, hr) {
+    margin: 0;
+  }
+  :where(main, article, section, aside, header, footer, form, fieldset, details, blockquote, li, dd, figure, sp-route, [role="tabpanel"], .sp-flow, .sp-page)
+    > :where(* + *) {
+    margin-block-start: var(--sp-space-3);
+  }
+  :where(main, article, section, aside, header, footer, form, fieldset, details, blockquote, li, dd, figure, sp-route, [role="tabpanel"], .sp-flow, .sp-page)
+    > :where(h2):where(:not(:first-child)) {
+    margin-block-start: var(--sp-space-8);
+  }
+  :where(main, article, section, aside, header, footer, form, fieldset, details, blockquote, li, dd, figure, sp-route, [role="tabpanel"], .sp-flow, .sp-page)
+    > :where(h3, h4):where(:not(:first-child)) {
+    margin-block-start: var(--sp-space-6);
+  }
+  :where(main, article, section, aside, header, footer, form, fieldset, details, blockquote, li, dd, figure, sp-route, [role="tabpanel"], .sp-flow, .sp-page)
+    > :where(h1, h2, h3, h4)
+    + :where(*) {
+    margin-block-start: var(--sp-space-2);
+  }
+  /* The reading measure: a plain paragraph, list, quote or heading of a page's column stops at the document's width; one that
+     carries a class is sized by its class. */
+  :where(main, article, section, [role="tabpanel"]) > :where(p, ul, ol, dl, blockquote, h1, h2, h3, h4):where(:not([class])) {
+    max-width: var(--sp-size-doc);
+  }
+
+  /* Text: .sp-prose's headings, links, lists, quotes, code and rules. */
+  :where(h1, h2, h3, h4, h5, h6) {
+    color: var(--sp-text);
+    text-wrap: balance;
+  }
+  :where(h1) {
+    font-family: var(--sp-heading-h1-font-family);
+    font-size: var(--sp-type-ui-display-size);
+    font-weight: var(--sp-heading-h1-font-weight);
+    line-height: var(--sp-type-ui-display-line-height);
+  }
+  :where(h2) {
+    font-family: var(--sp-heading-h2-font-family);
+    font-size: var(--sp-type-ui-title-size);
+    font-weight: var(--sp-heading-h2-font-weight);
+    line-height: var(--sp-type-ui-title-line-height);
+  }
+  :where(h3) {
+    font-family: var(--sp-heading-h3-font-family);
+    font-size: var(--sp-type-ui-base-size);
+    font-weight: var(--sp-heading-h3-font-weight);
+    line-height: var(--sp-type-ui-base-line-height);
+  }
+  :where(h4) {
+    font-family: var(--sp-heading-h4-font-family);
+    font-size: var(--sp-type-ui-base-size);
+    font-weight: var(--sp-heading-h4-font-weight);
+    line-height: var(--sp-type-ui-base-line-height);
+  }
+  :where(h5, h6) {
+    font-size: var(--sp-type-ui-sm-size);
+    font-weight: var(--sp-font-weight-h3);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  :where(p) {
+    text-wrap: pretty;
+  }
+  :where(p, li, td, dd) {
+    overflow-wrap: anywhere;
+  }
+  :where(strong, b) {
+    font-weight: var(--sp-font-weight-h3);
+  }
+  :where(small) {
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  /* a link: the text colour on a faint underline (the text at 30 %) that takes the full colour on hover; a class that sets its own
+     colour or line (a card, a button, a tab) keeps them, and a kit part drawn with the kit's utilities takes none of it */
+  :where(a:not([class*="sp:"])) {
+    color: var(--sp-text);
+    text-decoration-line: underline;
+    text-decoration-color: color-mix(in srgb, var(--sp-text) calc(var(--sp-link-line-mix, 30) * 1%), transparent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: var(--sp-space-0-5);
+    touch-action: manipulation;
+    transition-property: text-decoration-color, color;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-motion-easing-settle);
+  }
+  :where(a:not([class*="sp:"]):hover) {
+    text-decoration-color: currentColor;
+  }
+  /* a plain list: markers in the muted text, indented; a list with a class (a layout class draws none) is the class's */
+  :where(ul:not([class])) {
+    list-style-type: disc;
+    padding-inline-start: var(--sp-space-6);
+  }
+  :where(ol:not([class])) {
+    list-style-type: decimal;
+    padding-inline-start: var(--sp-space-6);
+  }
+  :where(ul:not([class]), ol:not([class])) > :where(li + li) {
+    margin-block-start: var(--sp-space-1);
+  }
+  @supports selector(::marker) {
+    :where(li)::marker {
+      color: var(--sp-text-muted);
+    }
+  }
+  /* a list of checkboxes is a checklist: no markers, no indent */
+  :where(ul:has(> li > input[type="checkbox"]), ul:has(> li > label > input[type="checkbox"])) {
+    padding-inline-start: 0;
+    list-style-type: none;
+  }
+  /* a plain description list: each term beside its value, its value under it in a column under 40rem */
+  :where(dl:not([class])) {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--sp-space-2) var(--sp-space-4);
+  }
+  :where(dl:not([class]) > dt) {
+    color: var(--sp-text-muted);
+  }
+  @container (width < 40rem) {
+    :where(dl:not([class])) {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 0;
+    }
+    :where(dl:not([class]) > dd + dt) {
+      margin-block-start: var(--sp-space-2);
+    }
+  }
+  :where(blockquote) {
+    padding-inline-start: var(--sp-space-4);
+    border-width: 0;
+    border-inline-start: var(--sp-space-1) solid var(--sp-border-strong);
+    color: var(--sp-text-muted);
+  }
+  :where(code, kbd, samp, pre) {
+    font-family: var(--sp-font-mono);
+  }
+  :where(code) {
+    font-size: var(--sp-type-ui-code-size);
+    line-height: var(--sp-type-ui-code-line-height);
+  }
+  :where(:not(pre) > code) {
+    padding-inline: var(--sp-space-1);
+    border-radius: var(--sp-radius-sm);
+    background-color: var(--sp-surface-alt);
+  }
+  :where(pre) {
+    overflow-x: auto;
+    padding: var(--sp-space-4);
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius-control);
+    background-color: var(--sp-surface-alt);
+  }
+  /* a key, as Kbd draws one */
+  :where(kbd) {
+    padding-inline: var(--sp-kbd-padding-inline);
+    border: 1px solid var(--sp-kbd-border-color);
+    border-bottom-width: var(--sp-kbd-border-bottom-width);
+    border-radius: var(--sp-radius-sm);
+    background-color: var(--sp-surface-alt);
+    color: var(--sp-text);
+    font-size: var(--sp-type-ui-xs-size);
+    font-weight: var(--sp-kbd-font-weight);
+  }
+  :where(hr) {
+    height: 0;
+    border: 0 solid var(--sp-border);
+    border-top-width: 1px;
+  }
+  :where(main, article, section, aside, header, footer, form, fieldset, details, blockquote, li, dd, figure, sp-route, [role="tabpanel"], .sp-flow, .sp-page)
+    > :where(hr) {
+    margin-block: var(--sp-space-6);
+  }
+  :where(img, video) {
+    max-width: 100%;
+    height: auto;
+  }
+  :where(img) {
+    border-radius: var(--sp-radius-control);
+  }
+  :where(figcaption) {
+    margin-block-start: var(--sp-space-2);
+    color: var(--sp-text-muted);
+    font-size: var(--sp-type-ui-xs-size);
+    line-height: var(--sp-type-ui-xs-line-height);
+  }
+  :where(mark) {
+    padding-inline: var(--sp-space-0-5);
+    border-radius: var(--sp-radius-sm);
+    background-color: color-mix(in oklab, var(--sp-warning) calc(var(--sp-mark-tint-mix, 25) * 1%), transparent);
+    color: inherit;
+  }
+
+  /* Tables: rows of the density's row height, a hairline under each but the last, a small muted head, the row under the pointer in
+     the hover state, figures in tabular digits (at the end of their cell with data-num or .sp-num, in the numeric face with
+     data-num); a table straight in a page's column is framed as a card (its surface, a hairline, the card's radius); one wider than
+     its column scrolls inside it under 40rem. */
+  :where(table) {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  :where(table) :where(th) {
+    height: var(--sp-row);
+    padding-block: 0;
+    padding-inline: var(--sp-space-3);
+    border: 0 solid var(--sp-border);
+    border-bottom-width: 1px;
+    color: var(--sp-text-muted);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-xs-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-type-ui-xs-line-height);
+    letter-spacing: 0;
+    text-align: start;
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+  :where(table) :where(td) {
+    height: var(--sp-row);
+    padding-block: var(--sp-space-2);
+    padding-inline: var(--sp-space-3);
+    border: 0 solid var(--sp-border);
+    border-bottom-width: 1px;
+    font-variant-numeric: tabular-nums;
+    text-align: start;
+    vertical-align: middle;
+  }
+  :where(table) :where(tbody th) {
+    color: var(--sp-text);
+    font-size: var(--sp-type-ui-sm-size);
+  }
+  :where(table) :where(tbody tr:last-child) > :where(*) {
+    border-bottom-width: 0;
+  }
+  :where(table) :where(tbody tr:hover) > :where(*) {
+    background-color: var(--sp-state-hover);
+  }
+  :where(td, th):where([data-num], .sp-num) {
+    text-align: end;
+  }
+  :where(td[data-num]) {
+    font-family: var(--sp-font-numeric);
+  }
+  :where(main, article, section:not(.sp-card), sp-route, [role="tabpanel"], .sp-flow) > :where(table) {
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius-card);
+    background-color: var(--sp-surface);
+    box-shadow: var(--sp-elevation-default-shadow);
+  }
+  :where(caption) {
+    padding-block-start: var(--sp-space-2);
+    caption-side: bottom;
+    color: var(--sp-text-muted);
+    font-size: var(--sp-type-ui-xs-size);
+    line-height: var(--sp-type-ui-xs-line-height);
+    text-align: start;
+  }
+  @container (width < 40rem) {
+    :where(table:not([class])) {
+      display: block;
+      max-width: 100%;
+      overflow-x: auto;
+    }
+  }
+
+  /* Forms: a plain form at the form's width; .sp-field's label and messages; .sp-input's field. One field look whatever its state
+     until the reader has left it: an empty required field (it matches :invalid from the start) keeps the ground and edge of any
+     field, and takes the danger edge only once :user-invalid (or aria-invalid) says the reader got it wrong. */
+  :where(form:not([class])) {
+    max-width: var(--sp-size-form);
+  }
+  :where(label) {
+    display: block;
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-label-line-height, var(--sp-type-ui-sm-line-height));
+  }
+  /* a required field's label carries the field's mark, read by no screen reader (the field says required itself) */
+  :where(label:has(+ :is(input, select, textarea)[required]))::after {
+    content: "*";
+    content: "*" / "";
+    margin-inline-start: var(--sp-label-mark-gap);
+    color: var(--sp-danger);
+  }
+  :where(input, select, textarea) + :where(small) {
+    display: block;
+    margin-block-start: var(--sp-space-1);
+    color: var(--sp-text-muted);
+    font-size: var(--sp-field-message-font-size, var(--sp-type-ui-xs-size));
+    line-height: var(--sp-field-message-line-height, var(--sp-type-ui-xs-line-height));
+  }
+  :where([aria-invalid="true"], :user-invalid) + :where(small),
+  :where(small[role="alert"]) {
+    color: var(--sp-field-message-error-color);
+  }
+  :where(
+      input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="submit"], [type="button"], [type="reset"], [type="image"], [type="hidden"]),
+      select,
+      textarea
+    ) {
+    display: block;
+    width: 100%;
+    max-width: var(--sp-size-doc);
+    min-width: 0;
+    height: var(--sp-control-md);
+    margin: 0;
+    padding-block: var(--sp-field-md-padding-block);
+    padding-inline: var(--sp-field-md-padding-inline);
+    border: 1px solid var(--sp-border-strong);
+    border-radius: var(--sp-field-radius);
+    /* its fill, which an autofilled field paints again (styles.css), as on .sp-input */
+    --sp-control-fill: var(--sp-field-bg);
+    background-color: var(--sp-control-fill);
+    color: var(--sp-text);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    line-height: var(--sp-type-ui-sm-line-height);
+    box-shadow: none;
+    cursor: var(--sp-input-cursor);
+    touch-action: manipulation;
+  }
+  /* a field under its own label stands a space-2 below it (after the field's own margin reset, so it holds) */
+  :where(label:not(:has(> input, > select, > textarea)))
+    + :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea) {
+    margin-block-start: var(--sp-space-2);
+  }
+  :where(input, textarea)::placeholder {
+    color: var(--sp-text-muted);
+    opacity: 1;
+  }
+  :where(input, select, textarea):where(:hover) {
+    border-color: var(--sp-field-hover-border);
+  }
+  :where(input, select, textarea):where([aria-invalid="true"], :user-invalid) {
+    border-color: var(--sp-danger);
+  }
+  :where(input, textarea):where([readonly]) {
+    background-color: var(--sp-field-read-only-bg);
+  }
+  :where(input, select, textarea):where(:disabled) {
+    background-color: var(--sp-field-disabled-bg);
+    color: var(--sp-field-disabled-fg);
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  :where(input[type="number"], input[inputmode="decimal"], input[inputmode="numeric"]) {
+    font-variant-numeric: tabular-nums;
+  }
+  :where(input[type="search"]) {
+    appearance: textfield;
+  }
+  :where(textarea) {
+    height: auto;
+    min-height: var(--sp-textarea-min-height);
+  }
+  @supports (resize: vertical) {
+    :where(textarea) {
+      resize: vertical;
+    }
+  }
+  /* a select draws .sp-select's chevron at its inline end (a list box draws none) */
+  :where(select:not([multiple], [size])) {
+    appearance: none;
+    padding-inline-end: calc(var(--sp-field-md-padding-inline) + var(--sp-space-1) * 5);
+    background-image:
+      linear-gradient(to bottom left, transparent 38%, var(--sp-text-muted) 38%, var(--sp-text-muted) 62%, transparent 62%),
+      linear-gradient(to bottom right, transparent 38%, var(--sp-text-muted) 38%, var(--sp-text-muted) 62%, transparent 62%);
+    background-repeat: no-repeat;
+    background-size: calc(var(--sp-icon-size-sm) / 4) calc(var(--sp-icon-size-sm) / 4);
+    background-position:
+      right calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 2) center,
+      right calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 4) center;
+    cursor: pointer;
+  }
+  :where(select:not([multiple], [size]):dir(rtl)) {
+    background-position:
+      left calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 4) center,
+      left calc(var(--sp-field-md-padding-inline) + var(--sp-icon-size-sm) / 2) center;
+  }
+  :where(select[multiple], select[size]) {
+    height: auto;
+  }
+  /* a checkbox or a radio in its label: the box on the label's first line, the words beside it; options written one after another
+     in a flow stack a space-2 apart, each as wide as its words. */
+  :where(label:has(> input[type="checkbox"], > input[type="radio"])) {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: var(--sp-space-2);
+    font-weight: var(--sp-font-weight-body);
+    cursor: pointer;
+  }
+  :where(label:has(> input:disabled)) {
+    color: var(--sp-text-muted);
+    cursor: not-allowed;
+  }
+  :where(label:has(> input[type="checkbox"], > input[type="radio"])) > :where(input[type="checkbox"], input[type="radio"]) {
+    flex: none;
+    margin-block-start: calc((1lh - var(--sp-space-4)) / 2);
+  }
+  :where(main, article, section, aside, header, footer, form, fieldset, details, blockquote, li, dd, figure, sp-route, [role="tabpanel"], .sp-flow, .sp-page)
+    > :where(label:has(> input[type="checkbox"], > input[type="radio"])) {
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+  }
+  :where(main, article, section, aside, header, footer, form, fieldset, details, blockquote, li, dd, figure, sp-route, [role="tabpanel"], .sp-flow, .sp-page)
+    > :where(label:has(> input[type="checkbox"], > input[type="radio"]))
+    + :where(label:has(> input[type="checkbox"], > input[type="radio"])) {
+    margin-block-start: var(--sp-space-2);
+  }
+  /* The choice controls, drawn: a checkbox a 1rem box with the tick (a bar when indeterminate) in the action's ink on the action's
+     fill once on; a radio a 1rem circle with a dot; a checkbox that says role="switch" (or switch) a track and a thumb that slides to
+     the end once on (the start in a right-to-left page). All three: the control edge, a muted edge on hover, the danger edge when
+     wrong, half strength when disabled, a hit area grown to the density's target round the box. The class forms (.sp-checkbox,
+     .sp-radio, .sp-switch) and a kit part's own controls take none of it. */
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]), input[type="radio"]:not(.sp-radio, [class*="sp:"])) {
+    appearance: none;
+    box-sizing: border-box;
+    display: inline-grid;
+    place-content: center;
+    flex: none;
+    position: relative;
+    width: var(--sp-space-4);
+    height: var(--sp-space-4);
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--sp-border-strong);
+    background-color: var(--sp-bg);
+    color: var(--sp-on-action);
+    box-shadow: var(--sp-elevation-default-shadow);
+    font: inherit;
+    vertical-align: -0.1875em;
+    cursor: pointer;
+    transition-property: background-color, border-color;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-motion-easing-settle);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"])) {
+    border-radius: var(--sp-radius-sm);
+  }
+  :where(input[type="radio"]:not(.sp-radio, [class*="sp:"])) {
+    border-radius: 50%;
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]))::before {
+    content: "";
+    width: calc(var(--sp-space-4) - var(--sp-space-0-5));
+    height: calc(var(--sp-space-4) - var(--sp-space-0-5));
+    background-color: currentColor;
+    clip-path: polygon(13% 54%, 37.5% 78%, 87% 28.5%, 80% 21.5%, 37.5% 64%, 20% 46.5%);
+    transform: scale(0);
+    transition-property: transform;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-motion-easing-settle);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):indeterminate)::before {
+    clip-path: polygon(21% 45%, 79% 45%, 79% 55%, 21% 55%);
+  }
+  :where(input[type="radio"]:not(.sp-radio, [class*="sp:"]))::before {
+    content: "";
+    width: calc(var(--sp-space-1) * 1.5);
+    height: calc(var(--sp-space-1) * 1.5);
+    border-radius: 50%;
+    background-color: currentColor;
+    transform: scale(0);
+    transition-property: transform;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-motion-easing-settle);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):checked, input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):indeterminate, input[type="radio"]:not(.sp-radio, [class*="sp:"]):checked) {
+    border-color: var(--sp-action);
+    background-color: var(--sp-action);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):checked, input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):indeterminate, input[type="radio"]:not(.sp-radio, [class*="sp:"]):checked)::before {
+    transform: scale(1);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]), input[type="radio"]:not(.sp-radio, [class*="sp:"])):where(:hover:not(:disabled)) {
+    border-color: var(--sp-text-muted);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):checked, input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):indeterminate, input[type="radio"]:not(.sp-radio, [class*="sp:"]):checked):where(:hover:not(:disabled)) {
+    border-color: color-mix(in oklab, var(--sp-action) calc(var(--sp-base-hover-mix, 88) * 1%), var(--sp-text));
+    background-color: color-mix(in oklab, var(--sp-action) calc(var(--sp-base-hover-mix, 88) * 1%), var(--sp-text));
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]), input[type="radio"]:not(.sp-radio, [class*="sp:"])):where([aria-invalid="true"], :user-invalid) {
+    border-color: var(--sp-danger);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]), input[type="radio"]:not(.sp-radio, [class*="sp:"])):where(:disabled) {
+    opacity: 0.5;
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]), input[type="radio"]:not(.sp-radio, [class*="sp:"]))::after {
+    content: "";
+    position: absolute;
+    inset: min(0rem, calc(50% - var(--sp-size-target) / 2));
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch])) {
+    place-content: center start;
+    width: calc(var(--sp-space-6) + var(--sp-space-1));
+    height: var(--sp-space-4);
+    padding-block: 0;
+    padding-inline: 1px;
+    border-color: transparent;
+    border-radius: var(--sp-radius-full);
+    background-color: var(--sp-border-strong);
+    box-shadow: none;
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch]))::before {
+    width: var(--sp-space-3);
+    height: var(--sp-space-3);
+    border-radius: 50%;
+    background-color: var(--sp-bg);
+    box-shadow: var(--sp-elevation-default-shadow);
+    clip-path: none;
+    transform: none;
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch]):checked) {
+    border-color: transparent;
+    background-color: var(--sp-action);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch]):checked)::before {
+    background-color: var(--sp-on-action);
+    transform: translateX(var(--sp-space-3));
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch]):dir(rtl):checked)::before {
+    transform: translateX(calc(var(--sp-space-3) * -1));
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch])):where(:hover:not(:disabled)) {
+    border-color: transparent;
+    background-color: var(--sp-text-muted);
+  }
+  :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch]):checked):where(:hover:not(:disabled)) {
+    background-color: color-mix(in oklab, var(--sp-action) calc(var(--sp-base-hover-mix, 88) * 1%), var(--sp-text));
+  }
+  @supports (accent-color: auto) {
+    :where(input[type="range"], progress) {
+      accent-color: var(--sp-action);
+    }
+  }
+  :where(fieldset) {
+    min-width: 0;
+    padding: var(--sp-space-4);
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-card-radius);
+  }
+  :where(legend) {
+    padding-inline: var(--sp-space-1);
+    font-size: var(--sp-type-ui-sm-size);
+    font-weight: var(--sp-font-weight-label);
+    line-height: var(--sp-type-ui-sm-line-height);
+  }
+  :where(fieldset) > :where(legend + *) {
+    margin-block-start: 0;
+  }
+
+  /* Buttons: a plain button is quiet, on the page's ground with the control edge, a step of the sunken ground on hover; a form's
+     submit, the one main action of its view, is on the action's fill. aria-pressed="true" draws a toggle that is on (the selected
+     tint, the action's edge and its text role), and a data-icon button with no words is a square of the control's height. A tab
+     (role="tab") is its tab row's, a .sp-btn its class form's and a kit part's its own; a page's own class keeps what it sets. */
+  :where(button:not([role="tab"], .sp-btn, [class*="sp:"]), input:is([type="submit"], [type="button"], [type="reset"]):not(.sp-btn, [class*="sp:"])) {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-space-2);
+    max-width: 100%;
+    min-height: var(--sp-control-md);
+    margin: 0;
+    padding-block: 0;
+    padding-inline: var(--sp-space-3);
+    border: 1px solid var(--sp-border-strong);
+    border-radius: var(--sp-radius-control);
+    background-color: var(--sp-bg);
+    color: var(--sp-text);
+    box-shadow: var(--sp-elevation-default-shadow);
+    font-family: var(--sp-font-sans);
+    font-size: var(--sp-type-ui-sm-size);
+    font-style: normal;
+    font-weight: var(--sp-font-weight-body);
+    line-height: var(--sp-type-ui-sm-line-height);
+    letter-spacing: normal;
+    text-decoration-line: none;
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: break-word;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition-property: background-color, border-color, color, box-shadow;
+    transition-duration: var(--sp-motion-duration-fast);
+    transition-timing-function: var(--sp-motion-easing-settle);
+  }
+  :where(button:not([role="tab"], .sp-btn, [class*="sp:"]), input:is([type="submit"], [type="button"], [type="reset"]):not(.sp-btn, [class*="sp:"])):where(:hover) {
+    background-color: var(--sp-surface-alt);
+  }
+  :where(button:not([role="tab"], .sp-btn, [class*="sp:"]), input:is([type="submit"], [type="button"], [type="reset"]):not(.sp-btn, [class*="sp:"])):where(:active) {
+    box-shadow: var(--sp-elevation-sunken-shadow);
+  }
+  :where(button:not([role="tab"], .sp-btn, [class*="sp:"]), input:is([type="submit"], [type="button"], [type="reset"]):not(.sp-btn, [class*="sp:"])):where(:disabled, [aria-disabled="true"]) {
+    opacity: 0.5;
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+  :where(button:not([role="tab"], .sp-btn, [class*="sp:"]), input:is([type="submit"], [type="button"], [type="reset"]):not(.sp-btn, [class*="sp:"])):where(:disabled:hover) {
+    background-color: var(--sp-bg);
+  }
+  :where(form) :where(button:not([type="button"], [type="reset"], [role="tab"], .sp-btn, [class*="sp:"]), input[type="submit"]:not(.sp-btn, [class*="sp:"])) {
+    border-color: transparent;
+    background-color: var(--sp-action);
+    color: var(--sp-on-action);
+    box-shadow: none;
+  }
+  :where(form) :where(button:not([type="button"], [type="reset"], [role="tab"], .sp-btn, [class*="sp:"]), input[type="submit"]:not(.sp-btn, [class*="sp:"])):where(:hover) {
+    background-color: color-mix(in oklab, var(--sp-action) calc(var(--sp-base-hover-mix, 88) * 1%), var(--sp-text));
+  }
+  :where(form) :where(button:not([type="button"], [type="reset"], [role="tab"], .sp-btn, [class*="sp:"]), input[type="submit"]:not(.sp-btn, [class*="sp:"])):where(:disabled:hover) {
+    background-color: var(--sp-action);
+  }
+  :where(button:not([role="tab"], .sp-btn, [class*="sp:"]), input:is([type="submit"], [type="button"], [type="reset"]):not(.sp-btn, [class*="sp:"])):where([aria-pressed="true"]) {
+    border-color: var(--sp-action);
+    background-color: color-mix(in srgb, var(--sp-action) calc(var(--sp-base-pressed-mix, 10) * 1%), var(--sp-surface));
+    color: var(--sp-action-strong);
+  }
+  :where(button:not([role="tab"], .sp-btn, [class*="sp:"]), input:is([type="submit"], [type="button"], [type="reset"]):not(.sp-btn, [class*="sp:"])):where([data-icon]:empty) {
+    width: var(--sp-control-md);
+    padding: 0;
+  }
+  :where(form, fieldset) > :where(* + button, * + input[type="submit"], * + input[type="button"], * + input[type="reset"]) {
+    margin-block-start: var(--sp-space-3);
+  }
+
+  /* A disclosure: its summary in the label weight, a details after another parted by a rule. */
+  :where(summary) {
+    border-radius: var(--sp-radius-sm);
+    font-weight: var(--sp-font-weight-label);
+    cursor: pointer;
+  }
+  @supports selector(::marker) {
+    :where(summary)::marker {
+      color: var(--sp-text-muted);
+    }
+  }
+  :where(details) + :where(details) {
+    padding-block-start: var(--sp-space-4);
+    border-block-start: 1px solid var(--sp-border);
+  }
+
+  /* The focus ring, the kit's own (reset.css's): 2 px of the focus role, 2 px off the edge, a field and a button too; a control the
+     focus scrolls into view keeps room for its whole ring (on the focused control only, so no fragment jump moves). */
+  :where(:focus-visible) {
+    outline: 2px var(--sp-field-focus-outline-style) var(--sp-focus);
+    outline-offset: 2px;
+    scroll-margin-block: calc(var(--sp-field-focus-outline-width) + var(--sp-field-focus-outline-offset) + var(--sp-space-1));
+    scroll-margin-inline: calc(var(--sp-field-focus-outline-width) + var(--sp-field-focus-outline-offset) + var(--sp-space-1));
+  }
+
+  /* The kit's layout forms space their children with their gap: the flow's margins stay off them. */
+  :where(.sp-section, .sp-stack, .sp-row, .sp-cluster, .sp-grid, .sp-columns, .sp-split, .sp-sidebar, .sp-toolbar, .sp-card, .sp-sticky-bar) > :where(*) {
+    margin-block: 0;
+  }
+
+  /* The kit's elements before they are defined: what they show once drawn is not shown before, and a field holds its height. */
+  :where(sp-tabs:not(:defined) > [role="tabpanel"] ~ [role="tabpanel"]),
+  :where(sp-dialog:not(:defined)),
+  :where(sp-select:not(:defined) > *, sp-menu:not(:defined) > *, sp-combobox:not(:defined) > *, sp-multiselect:not(:defined) > *),
+  :where(sp-popover:not(:defined) > :not([slot="trigger"]), sp-tooltip:not(:defined) > [slot="tip"]) {
+    display: none;
+  }
+  :where(sp-datepicker, sp-daterange, sp-combobox, sp-multiselect):where(:not(:defined)) {
+    display: block;
+    min-height: var(--sp-control-md);
+  }
+
+  /* The layout attributes on any flex or grid container of the page's own: a named gap step (data-gap 2xs to 2xl, or none),
+     data-justify and data-align. The kit's forms take the same words in classes.css. */
+  :where([data-gap="none"]) {
+    gap: 0;
+  }
+  :where([data-gap="2xs"]) {
+    gap: var(--sp-space-0-5);
+  }
+  :where([data-gap="xs"]) {
+    gap: var(--sp-space-1);
+  }
+  :where([data-gap="sm"]) {
+    gap: var(--sp-space-2);
+  }
+  :where([data-gap="md"]) {
+    gap: var(--sp-space-3);
+  }
+  :where([data-gap="lg"]) {
+    gap: var(--sp-space-4);
+  }
+  :where([data-gap="xl"]) {
+    gap: var(--sp-space-6);
+  }
+  :where([data-gap="2xl"]) {
+    gap: var(--sp-space-8);
+  }
+  :where([data-justify="start"]) {
+    justify-content: flex-start;
+  }
+  :where([data-justify="center"]) {
+    justify-content: center;
+  }
+  :where([data-justify="end"]) {
+    justify-content: flex-end;
+  }
+  :where([data-justify="between"]) {
+    justify-content: space-between;
+  }
+  :where([data-align="start"]) {
+    align-items: flex-start;
+  }
+  :where([data-align="center"]) {
+    align-items: center;
+  }
+  :where([data-align="end"]) {
+    align-items: flex-end;
+  }
+  :where([data-align="baseline"]) {
+    align-items: baseline;
+  }
+  :where([data-align="stretch"]) {
+    align-items: stretch;
+  }
+
+  /* Last: a kit part an element's shell draws takes none of the rules above (they roll back to the layers under this one); the
+     author's content the shell carries keeps them, and a shell inside that content is a shell again (one level). */
+  :where([data-sp-shell], [data-sp-portal]) :where(:not([data-sp-author], [data-sp-author] *)),
+  :where([data-sp-author]) :where([data-sp-shell], [data-sp-portal]) :where(:not([data-sp-author] [data-sp-shell] [data-sp-author], [data-sp-author] [data-sp-shell] [data-sp-author] *)) {
+    all: revert-layer;
+  }
+}
+
+/* Forced colours: the ring in the system's highlight; a choice control's mark in the text's system colour (its fill goes), the
+   switch keeping an edge and a thumb on either side. */
+@media (forced-colors: active) {
+  @layer sp.components.document {
+    :where(:focus-visible) {
+      outline-color: Highlight;
+    }
+    :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]), input[type="radio"]:not(.sp-radio, [class*="sp:"]))::before {
+      background-color: CanvasText;
+    }
+    :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch])) {
+      border-color: CanvasText;
+    }
+    :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch]):checked) {
+      border-color: Highlight;
+      background-color: Highlight;
+    }
+    :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]):is([role="switch"], [switch]):checked)::before {
+      background-color: Canvas;
+    }
+  }
+}
+/* Less motion: a choice control's mark appears at once. */
+@media (prefers-reduced-motion: reduce) {
+  @layer sp.components.document {
+    :where(input[type="checkbox"]:not(.sp-checkbox, .sp-switch, [class*="sp:"]), input[type="radio"]:not(.sp-radio, [class*="sp:"]))::before {
+      transition-property: none;
+    }
+  }
+}
+
+/* The names a page wrote before the kit's own, each an alias of the kit token that now holds its value, set where a theme, a mode
+   or a density is set so it follows them. Deprecated: write the kit's name instead. Two knobs a page sets on its root move them:
+   --sp-scale (1) multiplies the type and space aliases, --sp-density (1) the control and inset aliases with it; a density set
+   below the root starts again at 1, as its own control sizes are already the density's. */
+@layer sp.compat {
+  :where(:root) {
+    --sp-scale: 1;
+    --sp-density: 1;
+  }
+  :where([data-density]:not(:root)) {
+    --sp-density: 1;
+  }
+  :where(:root, [data-sp-theme], [data-sp-mode], [data-density]) {
+    /* colours */
+    --sp-brand: var(--sp-brand-mark);
+    --sp-on-accent: var(--sp-on-action);
+    --sp-accent-fill: var(--sp-action);
+    --sp-on-accent-fill: var(--sp-on-action);
+    --sp-row-hover: var(--sp-state-hover);
+    --sp-focus-ring-color: var(--sp-focus);
+    --sp-series-1: var(--sp-chart-1);
+    --sp-series-2: var(--sp-chart-2);
+    --sp-series-3: var(--sp-chart-3);
+    --sp-series-4: var(--sp-chart-4);
+    --sp-series-5: var(--sp-chart-5);
+    --sp-neutral-1: var(--sp-bg);
+    --sp-neutral-2: var(--sp-surface-alt);
+    --sp-neutral-3: var(--sp-surface-alt);
+    --sp-neutral-4: var(--sp-surface-alt);
+    --sp-neutral-5: var(--sp-border);
+    --sp-neutral-6: var(--sp-border);
+    --sp-neutral-7: var(--sp-border-strong);
+    --sp-neutral-8: var(--sp-border-strong);
+    --sp-neutral-9: var(--sp-text-muted);
+    --sp-neutral-10: var(--sp-text-muted);
+    --sp-neutral-11: var(--sp-text-muted);
+    --sp-neutral-12: var(--sp-text);
+    /* faces and weights */
+    --sp-font-body: var(--sp-font-sans);
+    --sp-font-h1: var(--sp-font-sans);
+    --sp-font-wordmark: var(--sp-font-sans);
+    --sp-font-prose: var(--sp-font-sans);
+    --sp-font-doc-heading: var(--sp-font-sans);
+    --sp-font-doc-h1: var(--sp-font-sans);
+    --sp-weight-medium: var(--sp-font-weight-label);
+    --sp-weight-strong: var(--sp-font-weight-label);
+    --sp-weight-heading: var(--sp-font-weight-h1);
+    --sp-weight-display: var(--sp-font-weight-h1);
+    --sp-weight-h2: var(--sp-font-weight-h2);
+    --sp-weight-h3: var(--sp-font-weight-h3);
+    --sp-weight-stat: var(--sp-font-weight-stat);
+    --sp-weight-button: var(--sp-font-weight-body);
+    /* type sizes and the display lines */
+    --sp-type-xs: calc(var(--sp-type-ui-xs-size) * var(--sp-scale));
+    --sp-type-sm: calc(var(--sp-type-ui-sm-size) * var(--sp-scale));
+    --sp-type-base: calc(var(--sp-type-ui-base-size) * var(--sp-scale));
+    --sp-type-read: calc(var(--sp-type-ui-read-size) * var(--sp-scale));
+    --sp-type-code: calc(var(--sp-type-ui-code-size) * var(--sp-scale));
+    --sp-type-title: calc(var(--sp-type-ui-title-size) * var(--sp-scale));
+    --sp-type-display: calc(var(--sp-type-ui-display-size) * var(--sp-scale));
+    --sp-type-hero: calc(var(--sp-type-ui-hero-size) * var(--sp-scale));
+    --sp-type-kicker: calc(var(--sp-type-ui-kicker-size) * var(--sp-scale));
+    --sp-text-caption: calc(var(--sp-type-ui-xs-size) * var(--sp-scale));
+    --sp-text-code: calc(var(--sp-type-ui-code-size) * var(--sp-scale));
+    --sp-text-small: calc(var(--sp-type-ui-sm-size) * var(--sp-scale));
+    --sp-text-ui: calc(var(--sp-type-ui-sm-size) * var(--sp-scale));
+    --sp-text-body: calc(var(--sp-type-ui-read-size) * var(--sp-scale));
+    --sp-text-lede: calc(var(--sp-type-ui-base-size) * var(--sp-scale));
+    --sp-text-h4: calc(var(--sp-type-ui-sm-size) * var(--sp-scale));
+    --sp-text-h3: calc(var(--sp-type-ui-base-size) * var(--sp-scale));
+    --sp-text-h2: calc(var(--sp-type-ui-title-size) * var(--sp-scale));
+    --sp-text-h1: calc(var(--sp-type-ui-display-size) * var(--sp-scale));
+    --sp-text-display: calc(var(--sp-type-ui-hero-size) * var(--sp-scale));
+    --sp-text-stat: calc(var(--sp-type-ui-hero-size) * var(--sp-scale));
+    --sp-leading-poster: var(--sp-type-display-poster-line-height);
+    --sp-leading-headline: var(--sp-type-display-headline-line-height);
+    /* spaces */
+    --sp-space-0_5: calc(var(--sp-space-0-5) * var(--sp-scale));
+    --sp-gap-2xs: calc(var(--sp-space-0-5) * var(--sp-scale));
+    --sp-gap-xs: calc(var(--sp-space-1) * var(--sp-scale));
+    --sp-gap-label: calc(var(--sp-space-2) * var(--sp-scale));
+    --sp-gap-sm: calc(var(--sp-space-2) * var(--sp-scale));
+    --sp-gap-md: calc(var(--sp-space-3) * var(--sp-scale));
+    --sp-gap-lg: calc(var(--sp-space-4) * var(--sp-scale));
+    --sp-gap-xl: calc(var(--sp-space-6) * var(--sp-scale));
+    --sp-gap-2xl: calc(var(--sp-space-8) * var(--sp-scale));
+    --sp-gap-poster: calc(var(--sp-space-10) * var(--sp-scale));
+    --sp-symbol-h: calc(var(--sp-space-6) * var(--sp-scale));
+    --sp-section: calc(var(--sp-space-10) * var(--sp-scale));
+    --sp-page-top: calc(var(--sp-space-8) * var(--sp-scale));
+    --sp-page-bottom: calc(var(--sp-space-16) * var(--sp-scale));
+    /* sizes, radii, motion and shadows */
+    --sp-hit: calc(var(--sp-control-md) * var(--sp-scale) * var(--sp-density));
+    --sp-control-h: calc(var(--sp-control-md) * var(--sp-scale) * var(--sp-density));
+    --sp-pad-card: calc(var(--sp-space-5) * var(--sp-scale) * var(--sp-density));
+    --sp-pad-tile: calc(var(--sp-space-4) * var(--sp-scale) * var(--sp-density));
+    --sp-pad-x: calc(var(--sp-space-3) * var(--sp-scale) * var(--sp-density));
+    --sp-pad-y: calc(var(--sp-space-2) * var(--sp-scale) * var(--sp-density));
+    --sp-pad-btn: calc(var(--sp-space-3) * var(--sp-scale) * var(--sp-density));
+    --sp-cell-y: calc(var(--sp-space-2) * var(--sp-scale) * var(--sp-density));
+    --sp-unit: calc(var(--sp-space-1) * var(--sp-scale));
+    --sp-gutter: calc(var(--sp-space-4) * var(--sp-scale));
+    --sp-target: var(--sp-size-target);
+    --sp-doc: var(--sp-size-doc);
+    --sp-measure: var(--sp-size-doc);
+    --sp-dialog-w: var(--sp-size-dialog);
+    --sp-form-w: var(--sp-size-form);
+    --sp-field-w: var(--sp-size-field);
+    --sp-grid-min: var(--sp-size-field);
+    --sp-chart-h: calc(var(--sp-size-chart) * var(--sp-scale));
+    --sp-radius-button: var(--sp-radius-control);
+    --sp-duration: var(--sp-motion-duration-fast);
+    --sp-duration-slow: var(--sp-motion-duration-base);
+    --sp-ease: var(--sp-motion-easing-settle);
+    --sp-shadow-xs: var(--sp-elevation-default-shadow);
+    --sp-shadow-sm: var(--sp-elevation-default-shadow);
+    --sp-shadow-md: var(--sp-elevation-raised-shadow);
+    --sp-shadow-lg: var(--sp-elevation-overlay-shadow);
+    --sp-shadow-press: var(--sp-elevation-sunken-shadow);
+  }
+}

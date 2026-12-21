@@ -41,7 +41,7 @@ export const BUILT_MODULE = join('extension', 'dist', 'build.js');
 /** The file the build writes once the compile is done, for the relay to read: never ahead of `extension/dist`. */
 export const BUILD_FILE = join('extension', 'dist', 'build.json');
 
-/** The extension's code in the folder: its manifest, sources, page, icons and how they compile. */
+/** The extension's code in the folder: its manifest, sources, pages, the design kit, icons and how they compile. */
 export function extensionBuild(root: string): string {
   const files = [
     'tsconfig.json',
@@ -49,6 +49,7 @@ export function extensionBuild(root: string): string {
     join('extension', 'tsconfig.json'),
     ...filesIn(root, join('extension', 'src')),
     ...filesIn(root, join('extension', 'page')),
+    ...filesIn(root, join('extension', 'kit')),
     ...filesIn(root, join('extension', 'icons')),
   ];
   return fingerprint(

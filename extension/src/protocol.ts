@@ -116,10 +116,13 @@ export interface Site {
 }
 
 /** What the person kept on a pairing link's page with Allow (0.11.0): the sites, each with the same or less access than
- * asked and none that was not asked, and the length picked from the page's menu, in milliseconds. */
+ * asked and none that was not asked, and the length picked from the page's menu, in milliseconds. `writeNow` (0.19.0):
+ * the kept Write sites, sorted, whose tick says to skip the second question, so that their first change is allowed from
+ * the start; sent only when one is ticked and the relay's prompt offered it. */
 export interface PairGrant {
   sites: Site[];
   forMs: number;
+  writeNow?: string[];
 }
 
 /** A key and its signature (0.12.0): `key`, an ECDSA P-256 public key in SPKI DER, base64url, whose fingerprint is the
@@ -184,7 +187,9 @@ export interface OsCheck {
  * a link ends, a first change stays Read) or `unavailable` (the computer cannot ask now: nothing is recorded and the
  * link or the ask still waits, and shows its card again once the person turns the check off). A first change's Allow
  * says `holding` while it waits for the relay's answer with the check not known to be on, or while the relay link is
- * down or has not sent this connection's first list: it lifts nothing until the relay answers. */
+ * down or has not sent this connection's first list: it lifts nothing until the relay answers.
+ * `writeNow` (0.19.0), with `sites` while the link waits: the relay takes `writeNow` in the answer's grant, so the page
+ * may show the tick under each site set to Change. An older relay never sends it, and the page then shows none. */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -225,6 +230,7 @@ export interface PairPrompt {
   local?: boolean;
   sites?: Site[];
   askedForMs?: number;
+  writeNow?: boolean;
   card?: PairCard;
   site?: string;
 }

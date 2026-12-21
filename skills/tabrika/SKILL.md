@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.18.1 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.19.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.18.1 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.19.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -123,6 +123,9 @@ person for the sites you need in one browser profile, by a link.
    `Tabrika.firstWriteRefused {site, reason}`: with `refused`, stop writing on that site for the rest of the pairing and
    tell the person; with `no answer` (5 minutes passed), do not retry blindly: tell the person, and try again only after
    10 minutes or when they say so. Sends, posts and deletes still wait for the person's yes in your thread, as before.
+   From 0.19.0 the person may allow a site's first change as they allow your link: you hear
+   `Tabrika.firstWriteAllowed {site}` for it at your first command, and your changes there work from the start, with no
+   ask. That tick is theirs: never ask them to set it.
 
 What a refused command says (each ends with what to do):
 

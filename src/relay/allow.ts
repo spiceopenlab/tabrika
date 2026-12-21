@@ -5,11 +5,11 @@
 // (relay.ts).
 import { whenText } from '../../extension/src/pairing.ts';
 import type { Event } from '../../extension/src/protocol.ts';
-import { OS_FAILED, osAllowText, osConfirm, osDone, osEnd, untilText } from './allow-check.ts';
+import { OS_FAILED, osAllowText, osConfirm, osDone, osEnd, skippedIn, untilText } from './allow-check.ts';
 import { type AllowState, askOf, closeAsk, type OsOver, type RemoteCard, showCard, tabSurface } from './allow-state.ts';
 import type { Browser, PairingEvent } from './browser.ts';
 import { savedOsCheck } from './config.ts';
-import { keepWriteAllowed } from './first-write.ts';
+import { keepWriteAllowed, readAgain, secondsSkipped } from './first-write.ts';
 import { log } from './log.ts';
 import { CODE_LOCKED, FORGOTTEN, type Pairing } from './pairing.ts';
 import { linkBrowserSeat } from './remote.ts';
@@ -27,10 +27,12 @@ export function pairingEvent(allow: AllowState, browser: Browser, event: Pairing
   if (event.event === 'grantHeld' || event.event === 'grantLost') {
     const pairing = pairings.live(event.id);
     if (pairing === undefined || browser.install === '' || pairing.install !== browser.install) return;
+    // the Write sites that browser lifted (0.13.0), read before the agent may work: one it holds at Read is so here too
+    const allowed = event.event === 'grantHeld' ? event.writeAllowed : undefined;
+    if (Array.isArray(allowed)) readAgain(allow, pairing, allowed);
     host.rulesHeld(browser, pairing.id, event.event === 'grantHeld');
     log(`${pairing.agent}: ${browser.name} ${event.event === 'grantHeld' ? 'holds' : 'no longer holds'} its sites`);
-    // the Write sites allowed in that profile (0.13.0): an Allow whose own answer was lost while the link was down
-    const allowed = event.event === 'grantHeld' ? event.writeAllowed : undefined;
+    // an Allow whose own answer was lost while the link was down
     if (Array.isArray(allowed)) {
       for (const { host: site, write } of pairing.sites ?? []) {
         if (write && allowed.includes(site)) keepWriteAllowed(allow, browser, pairing, site);
@@ -113,7 +115,9 @@ async function osLocalAllow(allow: AllowState, browser: Browser, event: PairAnsw
   const shown = pairings.prompt(event.id, event.code);
   const pairing = shown.pairing;
   if (shown.state === 'ask' && pairing !== undefined) {
-    const text = osAllowText(pairing.agent, browser.name, untilText(allow, pairing, event.grant));
+    const { agent } = pairing;
+    const until = untilText(allow, pairing, event.grant);
+    const text = osAllowText(agent, browser.name, until, skippedIn(pairing, event.grant));
     const asked = await osConfirm(allow, pairing, text);
     if (asked === 'busy' || asked === 'unavailable' || asked === 'gone') return;
     if (asked === 'failed') {
@@ -173,8 +177,11 @@ function answerNotTaken(allow: AllowState, browser: Browser, pairing: Pairing, w
     if (surface.browser === browser) surface.show(pairing.id, 'answer-refused', pairing, { why: why ?? '' });
 }
 
-/** An Allow was recorded: the person is told, and the browser profile hears its pairings with this one. */
-function tellAllowed({ host }: AllowState, browser: Browser, pairing: Pairing): void {
+/** An Allow was recorded: the person is told, the browser profile hears its pairings with this one, and the sites whose
+ * second question it skips are said to the agent as after their card's Allow. */
+function tellAllowed(allow: AllowState, browser: Browser, pairing: Pairing): void {
+  const { host } = allow;
+  secondsSkipped(allow, browser, pairing);
   host.options.notify?.(`Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`);
   host.sendPairings(browser);
 }
@@ -255,7 +262,8 @@ async function keyAnswer(allow: AllowState, browser: Browser, held: RemoteCard, 
   }
   // With the check at Allow on (0.13.1), the computer confirms before anything is recorded: a no ends the link.
   if (savedOsCheck(host.home)) {
-    const text = osAllowText(card.name ?? pairing.agent, browser.name, untilText(allow, pairing, event.grant));
+    const until = untilText(allow, pairing, event.grant);
+    const text = osAllowText(card.name ?? pairing.agent, browser.name, until, skippedIn(pairing, event.grant));
     const asked = await osConfirm(allow, pairing, text);
     if (asked === 'failed') {
       log(`${pairing.agent}: the computer did not confirm an Allow in ${browser.name}; the remote link ends`);

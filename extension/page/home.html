@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-sp-theme="tabrika-indigo" data-sp-mode="system" data-density="comfortable">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabrika</title>
+    <link rel="icon" href="../icons/32.png" />
+    <link rel="stylesheet" href="../kit/font.css" />
+    <link rel="stylesheet" href="../kit/reset.css" />
+    <link rel="stylesheet" href="../kit/tokens.css" />
+    <link rel="stylesheet" href="../kit/theme.css" />
+    <link rel="stylesheet" href="../kit/base.css" />
+    <link rel="stylesheet" href="../kit/classes.css" />
+  </head>
+  <body>
+    <main class="sp-page">
+      <div class="sp-stack" data-gap="5">
+        <!-- what changes by itself is announced: the last thing that happened, a relay that does not answer, an ask -->
+        <div class="sp-stack" data-gap="5" aria-live="polite">
+          <div class="sp-stack" data-gap="1">
+            <header class="sp-page-header">
+              <h1 id="title" tabindex="-1">Tabrika</h1>
+              <p id="lead">Agents you let use your browser.</p>
+            </header>
+            <p id="said" class="sp-muted">&nbsp;</p>
+          </div>
+          <div id="notice" class="sp-alert sp-warning" hidden>
+            <div class="sp-stack" data-gap="2">
+              <b id="notice-title"></b>
+              <span id="notice-text"></span>
+            </div>
+          </div>
+          <div id="ask" class="sp-alert sp-warning" hidden></div>
+          <section id="asks" class="sp-card sp-section" aria-labelledby="asks-title" hidden>
+            <header><h2 id="asks-title" tabindex="-1">Agents are waiting for you</h2></header>
+            <ul id="asks-list" class="sp-list" data-variant="rows"></ul>
+          </section>
+        </div>
+        <section id="working" class="sp-card sp-section" aria-labelledby="working-title" hidden>
+          <header>
+            <h2 id="working-title" tabindex="-1">Working now</h2>
+            <button id="stop-all" type="button" class="sp-btn sp-secondary sp-sm" hidden>Stop all</button>
+          </header>
+          <div id="none" class="sp-stack" data-gap="2" hidden>
+            <b id="none-title"></b>
+            <span id="none-text" class="sp-muted"></span>
+          </div>
+          <ul id="working-list" class="sp-list" data-variant="rows"></ul>
+        </section>
+        <section id="known" class="sp-card sp-section" aria-labelledby="known-title" hidden>
+          <header><h2 id="known-title" tabindex="-1">Agents you allowed before</h2></header>
+          <ul id="known-list" class="sp-list" data-variant="rows"></ul>
+        </section>
+        <section id="settings" class="sp-card sp-section" aria-labelledby="settings-title" hidden>
+          <header><h2 id="settings-title" tabindex="-1">Settings</h2></header>
+          <div class="sp-stack" data-gap="4">
+            <div class="sp-field">
+              <label for="name">Name of this browser</label>
+              <input
+                id="name"
+                class="sp-input"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                maxlength="40"
+                aria-describedby="name-hint"
+              />
+              <span id="name-hint" class="sp-hint"></span>
+            </div>
+            <label id="check-row" class="sp-row" data-gap="3" data-wrap="none" hidden>
+              <!-- biome-ignore lint/a11y/useAriaPropsForRole: a checkbox says its own state -->
+              <input id="check" type="checkbox" role="switch" class="sp-switch" aria-describedby="check-text" />
+              <span>
+                Ask Touch ID, your password or Windows Hello every time you allow an agent<br />
+                <span id="check-text" class="sp-muted"></span>
+              </span>
+            </label>
+          </div>
+        </section>
+        <p id="version" class="sp-muted" hidden></p>
+      </div>
+    </main>
+    <script type="module" src="../dist/home-page.js"></script>
+  </body>
+</html>

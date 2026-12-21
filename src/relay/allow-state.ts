@@ -87,6 +87,8 @@ export interface AllowHost {
   endPairing(pairing: Pairing, why: string): Promise<void>;
   /** The browser's rules hold a pairing's sites, or no longer do. */
   rulesHeld(browser: Browser, id: string, held: boolean): void;
+  /** Why a pairing's agent may not work now: its browser's rules do not hold its sites; undefined while they do. */
+  notHeld(pairing: Pairing): string | undefined;
   /** Starts a remote link the relay had not seen. */
   remoteOpened(browser: Browser, link: RemoteLink): Promise<void>;
   meetingPointAt(host: string): MeetingPoint;
@@ -103,6 +105,9 @@ export interface AllowState {
   readonly host: AllowHost;
   /** What waits about each pairing, by its id; none once its link was answered, or the pairing ended. */
   readonly asks: Map<string, PairingAsk>;
+  /** The pairings whose Allow skipped a second question (0.19.0) and whose agent did not hear so yet, by id
+   * (first-write.ts, `pairedCommand`). */
+  readonly untold: Set<string>;
   /** Aborted once the relay closes: it cuts the computer's helpers short. */
   readonly closing: AbortController;
   /** The check at Allow (allow-check.ts). */
@@ -121,6 +126,7 @@ export function allowState(host: AllowHost): AllowState {
   return {
     host,
     asks: new Map(),
+    untold: new Set(),
     closing: new AbortController(),
     check: { available: undefined, looking: undefined, turn: Promise.resolve(), switching: false },
   };
@@ -174,9 +180,10 @@ function sendPrompt(
       ...(until === undefined ? {} : { until }),
       browser: browser.name,
       ...(pairing?.remote === undefined ? {} : { host: pairing.remote.host }),
-      // The sites the agent asked while it waits, with the length it asked; the ones the person kept after.
+      // The sites the agent asked while it waits, with the length it asked, and that the answer may skip the second
+      // question on a site it keeps at Write (0.19.0); the sites the person kept after.
       ...(pairing?.sites === undefined ? {} : { sites: pairing.sites }),
-      ...(pairing?.sites !== undefined && waiting ? { askedForMs: pairing.forMs } : {}),
+      ...(pairing?.sites !== undefined && waiting ? { askedForMs: pairing.forMs, writeNow: true } : {}),
       ...(shown.card === undefined ? {} : { card: shown.card }),
     })
     .catch((error: unknown) => log(`${browser.name}: a pairing page did not update:`, error));

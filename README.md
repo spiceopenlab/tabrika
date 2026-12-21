@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.18.1 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.19.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.18.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.19.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -180,7 +180,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.18.1 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.19.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -285,6 +285,27 @@ the browser to the front for a second or two (see the known limits below).
 - **Pace:** fast or polite (above). Every agent leaves a site alone when it answers "too many requests" (429, or 503 with
   Retry-After), for the time it gives or 30 s doubling; a load in that time fails with how long is left.
 
+### The Tabrika page: who is at work, and Stop
+
+Click the Tabrika icon: the browser's side panel opens with the agents of this profile, what each may do, and what waits for you (0.19.0). For
+the same page in a tab, right-click the icon and choose **Open Tabrika**; a browser with no side panel opens the tab by
+itself. From top to bottom it shows:
+
+- **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it at Read**, and until
+  when it waits.
+- **Working now:** each paired agent, the sites it reads or changes, until when, and **Stop**, which ends it at once and
+  closes its tabs; **Stop all** from two agents on. An agent on this computer shows while it drives a tab; to stop it,
+  forget it.
+- **Agents you allowed before:** the agents whose key you saved and the names you allowed on this computer, each with
+  **Forget**.
+- **Settings:** a name for this browser (40 characters at most; only this page shows it, and it stays on this
+  computer), the check at every Allow, and Tabrika's version.
+
+The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
+and what to run, and shows no agent as if it were at work.
+
+The icon's badge says how many asks wait for you; with none, a dot while an agent works; else nothing.
+
 ### A new agent on this computer: one click
 
 Agents on your own computer need no pairing, but the first time a name connects with the relay token, the browser asks
@@ -386,10 +407,11 @@ reason. A pasted web address is cut to its host and the command says so
 when it is not given. With no site, `tabrika pair` exits 2:
 `tabrika: name the sites my-agent needs: --read <site> or --write <site>`. There is no every-site ask.
 
-**What you can change on the Allow page.** Untick a site, lower a Write site to Read, or pick another length (15
-minutes, 1 hour, 8 hours, 1 day, 7 days, and the agent's own); the page sums up what you changed. You cannot add a site
-or raise Read to Write: Allow gives the agent the same or less than it asked, and Tabrika refuses an answer that gives
-more. Allow stays off while no site is ticked.
+**What you can change on the Allow page.** Each site has one choice: **Off**, **Read**, or **Change** where the agent
+asked for Write (what the page calls Change is Write everywhere below). You can also pick another length (15 minutes, 1
+hour, 8 hours, 1 day, 7 days, and the agent's own); the page sums up what you changed, and says beside Allow what that
+click gives. You cannot add a site or raise Read to Change: Allow gives the agent the same or less than it asked, and
+Tabrika refuses an answer that gives more. Allow stays off while every site is Off.
 
 **What the browser enforces.** The rules hold in the agent's own tabs, never in yours, and are set before the agent can
 use a tab:
@@ -438,11 +460,17 @@ there until you have seen its first try:
   your computer shows a notification: "my-agent wants to change things on crm.example.com (save, edit, delete). Until
   now it could only look." Click it to open the ask in a new tab. Tabrika never opens it by itself, and never in one of
   your own tabs.
-- **Allow** lets that site write for the rest of the pairing, and the agent is told, so it can do the change again (the
-  blocked try is not repeated for it).
-- **Refuse**, or **no answer in 5 minutes**, keeps the site at Read, and the agent is told which. After no answer, a
-  later try may ask you again, but never sooner than 10 minutes after the ask; after Refuse, the site stays at Read for
-  the rest of the pairing.
+- **Allow changes** lets that site write for the rest of the pairing, and the agent is told, so it can do the change
+  again (the blocked try is not repeated for it).
+- **Keep it at Read**, or **no answer in 5 minutes**, keeps the site at Read, and the agent is told which. After no
+  answer, a later try may ask you again, but never sooner than 10 minutes after the ask; after **Keep it at Read**, the
+  site stays at Read for the rest of the pairing.
+- **To answer it in advance (0.19.0)**, tick **Skip the second question at its first change on (the site)**, under that
+  site on the Allow page. It is off at first, one per site set to Change, and Allow then counts for that site's first
+  change too: the agent can save, edit and delete there, and read the site's sign-in cookies, from the start, with no
+  notification. Leave it off for a site where you want to see the agent's first try. If your browser or Tabrika's
+  extension restarts just as you click Allow, the tick may be lost: you are then asked at the first change, as without
+  it.
 - Each Write site asks for itself. A site kept as Read never asks. Sends, posts and deletes still wait for a yes in the
   agent's own thread, which is the agent's rule, not the browser's.
 - It watches the requests the Read rules block, so a change a site makes on a GET is not caught (Read, above).
@@ -453,7 +481,8 @@ on a Mac or a Windows PC that can ask (Touch ID or your login password; Windows 
 your computer once: it turns on only if you pass, and otherwise stays off and a notification says why.
 
 - With it on, an Allow on a pairing page or on an agent's first change records nothing until your computer asks "Allow
-  my-agent in Google Chrome (someone@example.com) until 10:45?" and you pass its check.
+  my-agent in Google Chrome (someone@example.com) until 10:45?" and you pass its check. When you ticked a site to skip
+  its second question, that one check covers it, and the prompt names it.
 - A no, or no answer in 60 seconds, pairs nothing: the page says "Not confirmed" and the agent asks again with a new
   link. For a first change, the site stays at Read.
 - If your computer cannot ask right now, the page says so and waits: untick the item to go on without it.

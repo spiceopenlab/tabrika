@@ -925,6 +925,48 @@ describe('the first change on each Write site (AT11)', () => {
     );
   });
 
+  it("starts a site Read whatever the relay's list says: only the person's tick on it, in this profile, counts", () => {
+    const item = { id: ID, agent: 'my-agent', until: AT_1045, sites: [CRM, MAIL] };
+    const heldOf = (list: Parameters<typeof pairingsPlan>[1], ticked?: Parameters<typeof pairingsPlan>[4]) =>
+      pairingsPlan([], list, NOW, 8456, ticked).flatMap((step) => ('hold' in step ? [step.hold.writeAllowed] : []));
+    const lying = { ...item, writeAllowed: ['crm.example.com'], writeNow: ['crm.example.com'] };
+    assert.deepEqual(heldOf([lying]), [[]], "the relay's word lifts nothing");
+    assert.deepEqual(
+      heldOf([item], () => ['mail.example.com', 'evil.example.com']),
+      [[]],
+      'a Read site, one not asked',
+    );
+    assert.deepEqual(
+      heldOf([{ ...item, sites: [{ ...CRM, write: false }, MAIL] }], () => ['crm.example.com']),
+      [[]],
+    );
+    assert.deepEqual(
+      heldOf([item], (link) => (link === OTHER ? ['crm.example.com'] : [])),
+      [[]],
+      "another link's tick",
+    );
+    // a pairing held already takes nothing from a later tick
+    const steps = pairingsPlan([held], [item], NOW, undefined, () => ['crm.example.com']);
+    assert.deepEqual(steps, []);
+  });
+
+  it('takes changes from the start on a site ticked in the Allow, and asks nothing there (AT3)', () => {
+    const list = [{ id: ID, agent: 'my-agent', until: AT_1045, sites: [CRM, MAIL] }];
+    const start = (ticks: string[]): HeldGrant => {
+      const step = pairingsPlan([], list, NOW, undefined, () => ticks).find((each) => 'hold' in each);
+      assert.ok(step !== undefined && 'hold' in step);
+      return { ...step.hold, tabIds: [7] };
+    };
+    const ticked = start(['crm.example.com']);
+    assert.deepEqual(ticked.writeAllowed, ['crm.example.com']);
+    assert.deepEqual(firstWritePlan(ticked, post, NOW), [], 'no first-change ask');
+    const rules = rulesFor(ticked, { firstId: 1000, tabIds: [7], writeAllowed: ticked.writeAllowed });
+    assert.deepEqual(byId(rules, 1003).condition.requestDomains, ['mail.example.com'], 'the Read rules leave it out');
+    const plain = start([]);
+    assert.deepEqual(plain.writeAllowed, []);
+    assert.deepEqual(firstWritePlan(plain, post, NOW).at(-1), { ask: { site: 'crm.example.com', text: TEXT } });
+  });
+
   it("asks once, with a notification naming the agent, when the Read rules block a change from the site's own page", () => {
     const steps = firstWritePlan(held, post, NOW);
     assert.deepEqual(steps, [

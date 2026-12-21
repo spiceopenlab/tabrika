@@ -2,7 +2,7 @@
 // (a link's, here or remote, and an agent's first change on a Write site) first asks the computer: Touch ID or the login
 // password on macOS, Windows Hello on Windows (os-check.ts). Turning it on asks the computer once, and turning it off
 // asks it too, while it can ask.
-import { whenText } from '../../extension/src/pairing.ts';
+import { hostsText, whenText } from '../../extension/src/pairing.ts';
 import type { Env } from '../platform/system.ts';
 import { type AllowState, askOf, type OsAnswer, showOver } from './allow-state.ts';
 import type { Browser } from './browser.ts';
@@ -15,10 +15,11 @@ import type { Pairing } from './pairing.ts';
  * seconds with no answer, or a helper that failed. Its page says `failed`. */
 export const OS_FAILED = 'the computer did not confirm its Allow';
 
-/** What the computer's own prompt says at an Allow with the check on (0.13.1): the agent, the browser profile and the
- * end, passed to the prompt as data (os-check.ts), never as code. */
-export const osAllowText = (agent: string, browser: string, until: string): string =>
-  `Allow ${agent} in ${browser} until ${until}?`;
+/** What the computer's own prompt says at an Allow with the check on (0.13.1): the agent, the browser profile, the end,
+ * and the sites whose second question the Allow skips (0.19.0), which this one prompt then covers. Passed to the prompt
+ * as data (os-check.ts), never as code. */
+export const osAllowText = (agent: string, browser: string, until: string, skipped: readonly string[] = []): string =>
+  `Allow ${agent} in ${browser} until ${until}${skipped.length === 0 ? '' : `, and to change things on ${hostsText(skipped)} with no second question`}?`;
 
 /** What the computer's prompt says at the Allow of an agent's first change on a Write site (0.13.1). */
 export const osWriteText = (agent: string, site: string, browser: string, until: string): string =>
@@ -48,6 +49,14 @@ export function untilText(allow: AllowState, pairing: Pairing, grant: unknown): 
       : pairing.forMs;
   const now = (allow.host.options.clock ?? Date.now)();
   return whenText(new Date(now + Math.min(forMs, MAX_PROMPT_MS)).toISOString());
+}
+
+/** The sites whose second question an answer not checked yet would skip, as the computer's prompt names them: those of
+ * `pairing`'s own Write sites it names, nothing else it holds (`checkAnswer` reads it whole once confirmed). */
+export function skippedIn(pairing: Pairing, grant: unknown): string[] {
+  const { writeNow } = (typeof grant === 'object' && grant !== null ? grant : {}) as { writeNow?: unknown };
+  if (!Array.isArray(writeNow)) return [];
+  return (pairing.sites ?? []).filter(({ host, write }) => write && writeNow.includes(host)).map(({ host }) => host);
 }
 
 /** How the relay runs the computer's helpers: this system's own, or the test's. */

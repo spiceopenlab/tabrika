@@ -4,7 +4,16 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { VERSION } from '../version/version.ts';
-import { checkAnswer, GrantError, keptGrant, type PairGrant, SITES_REQUIRED, type Site, takeSites } from './grant.ts';
+import {
+  checkAnswer,
+  GrantError,
+  keptGrant,
+  type PairGrant,
+  SITES_REQUIRED,
+  type Site,
+  skippedSites,
+  takeSites,
+} from './grant.ts';
 import { madeSince, SITE_POWERS_SINCE } from './made-since.ts';
 import { isLocalNetworkHost } from './site-names.ts';
 
@@ -377,7 +386,9 @@ export class Pairings {
   /** The person's answer, from the extension of the browser profile `install` named `browser`. The first answer wins.
    * An Allow of a pairing that names its sites carries what the person kept (`grant`): the relay takes it only when it
    * keeps the same or fewer sites, the same or less access, and a length of the menu; else `answer-refused`, with why,
-   * and the pairing still waits. A remote link's Allow comes from its card (0.12.0), and confirms its room at once
+   * and the pairing still waits. A Write site whose second question the answer skips (0.19.0) is recorded with the
+   * Allow, in one save, as its first change allowed. A remote link's Allow comes from its card (0.12.0), and confirms
+   * its room at once
    * (`acked`); `keyed` binds it to the agent key it proved (`agentKey`), if any. */
   answer(
     id: string,
@@ -406,7 +417,11 @@ export class Pairings {
       this.finish(pairing, 'ended', `allowed in ${browser}, not in the expected ${pairing.expect}`);
       return { state: 'refused', pairing };
     }
-    if (pairing.sites !== undefined) Object.assign(pairing, keptGrant(grant as PairGrant));
+    if (pairing.sites !== undefined) {
+      const kept = grant as PairGrant;
+      const skipped = skippedSites(kept);
+      Object.assign(pairing, keptGrant(kept), skipped.length === 0 ? {} : { writeAllowed: skipped });
+    }
     const now = this.now();
     const token = random(32);
     Object.assign(pairing, {
@@ -475,6 +490,18 @@ export class Pairings {
     pairing.writeAllowed = [...allowed, site].sort();
     this.save();
     return true;
+  }
+
+  /** The browser that holds a live pairing holds `site` at Read (it said which sites it lifted, or it asks the person
+   * before the first change there), whatever is kept here: an Allow kept for it goes, here and on disk, so that the
+   * agent gets no sign-in cookie of it, and the person's answer counts. */
+  heldAtRead(id: string, site: string): void {
+    const pairing = this.live(id);
+    if (pairing?.writeAllowed?.includes(site) !== true) return;
+    const left = pairing.writeAllowed.filter((each) => each !== site);
+    if (left.length > 0) pairing.writeAllowed = left;
+    else delete pairing.writeAllowed;
+    this.save();
   }
 
   /** The proof for a live pairing, keyed by its token's hash; undefined when there is none. */

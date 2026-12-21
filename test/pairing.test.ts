@@ -278,7 +278,7 @@ describe("the extension's link check and menu", () => {
       items.map(({ title }) => title),
       [
         `End helper: wiki.example.com (read) · until ${whenText(today, now)} · closes 1 tab`,
-        `End my-agent: crm.example.com (write), mail.example.com (read) · until ${whenText(friday, now)} · closes 2 tabs`,
+        `End my-agent: crm.example.com (change), mail.example.com (read) · until ${whenText(friday, now)} · closes 2 tabs`,
         `End older · until ${whenText(friday, now)} · closes 0 tabs`,
       ],
     );
@@ -395,7 +395,7 @@ describe("the extension's link check and menu", () => {
     );
     assert.equal(
       item?.title,
-      `End reporter: crm.example.com (write), ${host} (read) · until ${whenText(until, now)} · closes 3 tabs`,
+      `End reporter: crm.example.com (change), ${host} (read) · until ${whenText(until, now)} · closes 3 tabs`,
     );
     assert.ok(!item?.title.includes('…'), 'no host is cut');
   });
@@ -517,20 +517,21 @@ describe('the grant page', () => {
     assert.equal(onRefuse(model).send, undefined);
   });
 
-  it('gives nothing to send when every box is unticked, so Allow is off (AT6)', () => {
+  it('gives nothing to send when every site is off, so Allow is off (AT6)', () => {
     let model = asking();
-    for (const { host } of ask.sites) model = choose(model, { kind: 'kept', host, kept: false });
+    for (const { host } of ask.sites) model = choose(model, { kind: 'access', host, access: 'off' });
     assert.equal(narrow(ask, model.choice as GrantChoice), undefined);
     const view = pageView(model);
     assert.equal(view.allowOff, true);
-    assert.equal(view.hint, 'Tick at least one site, or Refuse');
-    assert.equal(view.choice?.summary, "You changed the agent's ask: 3 sites removed");
+    assert.equal(view.hint, 'Turn on at least one site, or Refuse');
+    assert.equal(view.choice?.changed, "You changed the agent's ask: 3 sites off");
+    assert.equal(view.choice?.summary, undefined, 'nothing to say beside Allow');
     const step = onAllow(model);
     assert.equal(step.send, undefined);
     assert.equal(step.model.shown, 'ask');
   });
 
-  it('never gives Write on a site asked Read, nor a site not asked, whatever the boxes and menus (AT6)', () => {
+  it('never gives Write on a site asked Read, nor a site not asked, whatever the picks (AT6)', () => {
     const hosts = [...ask.sites.map(({ host }) => host), 'evil.example.com', 'app.crm.example.com'];
     const lengths = [...lengthMenu(HOUR).map(({ ms }) => ms), 1_234_567];
     let given = 0;
@@ -552,10 +553,10 @@ describe('the grant page', () => {
       }
     }
     assert.ok(given > 0);
-    // the page's own changes: a Read site has no Write to pick, a host not asked and a length off the menu do nothing
+    // the page's own changes: a Read site has no Change to pick, a host not asked and a length off the menu do nothing
     let model = asking();
-    model = choose(model, { kind: 'write', host: 'mail.example.com', write: true });
-    model = choose(model, { kind: 'kept', host: 'evil.example.com', kept: true });
+    model = choose(model, { kind: 'access', host: 'mail.example.com', access: 'change' });
+    model = choose(model, { kind: 'access', host: 'evil.example.com', access: 'read' });
     model = choose(model, { kind: 'length', forMs: 1_234_567 });
     assert.deepEqual(model, asking());
     assert.deepEqual(onAllow(model).send, {
@@ -586,21 +587,34 @@ describe('the grant page', () => {
 
   it("says what changed from the agent's ask, and Allow sends the sites and length kept (J1-lowered, AT5)", () => {
     let model = asking();
-    assert.equal(pageView(model).choice?.summary, undefined, 'no summary before a change');
-    model = choose(model, { kind: 'write', host: 'crm.example.com', write: false });
-    model = choose(model, { kind: 'kept', host: 'docs.example.com', kept: false });
+    const first = pageView(model);
+    assert.equal(first.title, 'my-agent wants to use your browser');
+    assert.equal(first.choice?.changed, undefined, 'nothing changed yet');
+    assert.deepEqual(first.choice?.summary, {
+      does: 'Changes',
+      text:
+        'crm.example.com, reads docs.example.com and mail.example.com. You are asked once more at its first change. ' +
+        'In Chrome (someone@example.com), for 1 hour.',
+    });
+    model = choose(model, { kind: 'access', host: 'crm.example.com', access: 'read' });
+    model = choose(model, { kind: 'access', host: 'docs.example.com', access: 'off' });
     model = choose(model, { kind: 'length', forMs: 15 * MINUTE });
     const view = pageView(model);
     assert.equal(
-      view.choice?.summary,
-      "You changed the agent's ask: 1 site removed, 1 lowered to Read, 15 minutes instead of 1 hour",
+      view.choice?.changed,
+      "You changed the agent's ask: 1 site off, 1 lowered to Read, 15 minutes instead of 1 hour",
     );
+    assert.deepEqual(view.choice?.summary, {
+      does: 'Reads',
+      text: 'crm.example.com and mail.example.com. In Chrome (someone@example.com), for 15 minutes.',
+    });
+    assert.equal(view.choice?.length, '15 minutes');
     assert.deepEqual(
-      view.choice?.sites.map(({ host, kept, write, words }) => [host, kept, write, words]),
+      view.choice?.sites.map(({ host, access, askedChange }) => [host, access, askedChange]),
       [
-        ['crm.example.com', true, false, 'Opens and reads pages; forms and saves are blocked'],
-        ['docs.example.com', false, false, 'Opens and reads pages; forms and saves are blocked'],
-        ['mail.example.com', true, false, 'Opens and reads pages; forms and saves are blocked'],
+        ['crm.example.com', 'read', true],
+        ['docs.example.com', 'off', false],
+        ['mail.example.com', 'read', false],
       ],
     );
     assert.deepEqual(onAllow(model).send, {
@@ -615,12 +629,23 @@ describe('the grant page', () => {
       },
     });
     assert.equal(changeText(ask, firstChoice(ask)), undefined);
-    model = choose(model, { kind: 'write', host: 'crm.example.com', write: true });
+    model = choose(model, { kind: 'access', host: 'crm.example.com', access: 'change' });
+    assert.equal(pageView(model).choice?.sites[0]?.access, 'change', 'raised back');
     assert.equal(
-      pageView(model).choice?.sites[0]?.words,
-      'Also sends forms, saves changes and reads sign-in cookies',
-      'raised back to Write',
+      pageView(model).choice?.words,
+      "With Change, it can act as you there and read the site's sign-in cookies. With Read, it opens and reads " +
+        'pages: forms and saves are blocked.',
     );
+    const reads = pageView(pageState(prompt({ sites: [{ host: 'mail.example.com', write: false }] })));
+    assert.ok(!reads.choice?.words.includes('Change'), 'an ask with Read alone says nothing of Change');
+  });
+
+  it('counts the sites its sentence has no room to name, and shows the end of a long one', () => {
+    const long = `${'a'.repeat(60)}.reports.example.org`;
+    const sites = [...'bcde'].map((name) => ({ host: `${name}.example.com`, write: false }));
+    const text = pageView(pageState(prompt({ sites: [...sites, { host: long, write: true }] }))).choice?.summary;
+    assert.equal(text?.does, 'Changes');
+    assert.match(text?.text ?? '', /^…a+\.reports\.example\.org, reads b\.example\.com, c\.example\.com and 2 more\./);
   });
 
   it("shows a local address as any other site, with a note that it is on the person's own network (AT20)", () => {
@@ -631,19 +656,11 @@ describe('the grant page', () => {
     ];
     const view = pageView(pageState(prompt({ sites })));
     assert.deepEqual(
-      view.choice?.sites.map(({ host, kept, words }) => [host, kept, words]),
+      view.choice?.sites.map(({ host, access, note }) => [host, access, note]),
       [
-        [
-          '192.168.1.10',
-          true,
-          'Opens and reads pages; forms and saves are blocked. It is on this computer or your own network.',
-        ],
-        ['crm.example.com', true, 'Opens and reads pages; forms and saves are blocked'],
-        [
-          'nas',
-          true,
-          'Also sends forms, saves changes and reads sign-in cookies. It is on this computer or your own network.',
-        ],
+        ['192.168.1.10', 'read', 'It is on this computer or your own network.'],
+        ['crm.example.com', 'read', undefined],
+        ['nas', 'change', 'It is on this computer or your own network.'],
       ],
     );
     // the note follows the browser's rules
@@ -687,7 +704,7 @@ describe('the grant page', () => {
 
   it('shows answer-refused with its reason when the relay refuses the answer (AT6)', () => {
     const sent = onAllow(asking()).model;
-    const why = 'Write on a site asked Read: mail.example.com';
+    const why = 'Change on a site asked Read: mail.example.com';
     const model = pageState(prompt({ state: 'answer-refused', why }), sent);
     assert.equal(model.shown, 'answer-refused');
     const view = pageView(model);
@@ -733,7 +750,7 @@ describe('the grant page', () => {
 
   it("keeps the person's picks while the page reads the same ask again, and starts over on another", () => {
     let model = asking();
-    model = choose(model, { kind: 'kept', host: 'docs.example.com', kept: false });
+    model = choose(model, { kind: 'access', host: 'docs.example.com', access: 'off' });
     const again = pageState(prompt(), model);
     assert.deepEqual(again.choice, model.choice);
     const other = pageState(prompt({ link: 'M'.repeat(22) }), model);
@@ -756,7 +773,13 @@ describe('the grant page', () => {
       ),
       now,
     );
-    assert.equal(allowed.title, 'my-agent can use crm.example.com (read) and mail.example.com (read) until 10:45.');
+    assert.equal(allowed.title, 'my-agent can start');
+    assert.equal(allowed.lead, 'In Chrome (someone@example.com), until 10:45.');
+    assert.equal(
+      allowed.notice?.text,
+      'Reads crm.example.com and mail.example.com. It works in background tabs.',
+      'nothing to ask again on Read sites',
+    );
     assert.match(allowed.detail, /right-click/);
     assert.equal(pageView(pageState(prompt({ state: 'refused' }))).title, 'Refused: my-agent got nothing.');
     // while the relay still takes a link that names no sites, its ask says what Allow gives
@@ -774,11 +797,23 @@ describe('the grant page', () => {
 
   it('writes the ask with no product name (AT26)', () => {
     const view = pageView(pageState(prompt({ browser: undefined })));
-    const text = [view.title, view.detail, view.hint ?? '', ...(view.choice?.sites.map(({ words }) => words) ?? [])]
+    const { words = '', summary } = view.choice ?? {};
+    const text = [view.title, view.detail, view.hint ?? '', words, summary?.does ?? '', summary?.text ?? '']
       .join(' ')
       .replace(/my-agent/g, '');
     const capitalised = new Set(text.match(/\b[A-Z][A-Za-z]*\b/g) ?? []);
-    assert.deepEqual([...capitalised].sort(), ['Allow', 'Also', 'In', 'It', 'Nothing', 'Opens', 'Refuse']);
+    assert.deepEqual([...capitalised].sort(), [
+      'Allow',
+      'Change',
+      'Changes',
+      'In',
+      'It',
+      'Nothing',
+      'Read',
+      'Refuse',
+      'With',
+      'You',
+    ]);
   });
 
   it("forwards a page's grant only when it is within the ask (the background's check)", () => {
@@ -867,7 +902,8 @@ describe("a remote link's card (known keys)", () => {
     const prompt = shown(relay('known', { calls: 'halo-L1ktugbp' }), { verdict });
     const card = cardFor(prompt, NOW);
     assert.equal(card?.shows, 'known');
-    assert.equal(card?.title, 'Halo, known since 19 Dec');
+    assert.equal(card?.title, 'Halo wants to use your browser');
+    assert.equal(card?.lead, 'You allowed it before, on 19 Dec.');
     assert.equal(card?.calls, 'calls itself halo-L1ktugbp');
     assert.equal(card?.code, undefined, 'no code field');
     const t1 = t0 + 4_000;
@@ -877,7 +913,7 @@ describe("a remote link's card (known keys)", () => {
     assert.equal(pageView(known, new Date(t1 + ARM_MS - 1)).wakeAt, t1 + ARM_MS, 'the page draws again then');
     const on = pageView(known, new Date(t1 + ARM_MS));
     assert.equal(on.allowOff, false, 'then on');
-    assert.equal(on.grant, 'Halo asks to use your sign-ins on these sites', "today's grant sentence stays");
+    assert.equal(on.choice?.summary?.does, 'Changes', 'the sentence beside Allow');
     assert.equal(pageState(prompt, known, t1 + 900).armsAt, t1 + ARM_MS, 'read again: the wait does not start over');
     assert.deepEqual(onAllow(known).send, { kind: 'pairAnswer', allow: true, grant: GRANT }, 'two clicks: no code');
     const same = cardFor(shown(relay('known', { calls: 'Halo' }), { verdict }), NOW);
@@ -1122,7 +1158,12 @@ describe("a remote link's card (known keys)", () => {
       }),
       NOW,
     );
-    assert.equal(allowed.title, 'Printer can use crm.example.com (write) and mail.example.com (read) until 10:45.');
+    assert.equal(allowed.title, 'Printer can start');
+    assert.equal(
+      allowed.notice?.text,
+      'Changes crm.example.com, reads mail.example.com. It works in background tabs. You are asked once more at its ' +
+        'first change on crm.example.com.',
+    );
   });
 
   it("forwards a card's Allow only when the card offers it, within the ask, with the code typed (the background's check, AT17)", async () => {
@@ -1397,15 +1438,15 @@ describe('the card before the first change on a site (AT11)', () => {
     const model = pageState(card('first-write'), PAGE_START_MODEL, t0);
     assert.equal(model.shown, 'first-write');
     const early = pageView(model, NOW);
-    assert.equal(early.title, 'my-agent wants to change things on crm.example.com (save, edit, delete).');
-    assert.equal(early.lead, 'Until now it could only look.');
-    assert.equal(
-      early.detail,
-      'Allow lets it change things there until its access ends at 10:45. Refuse keeps it to looking. With no answer ' +
-        'in 5 minutes it stays as it is and asks again later.',
-    );
-    assert.equal(early.allow, 'Allow');
-    assert.equal(early.refuse, 'Refuse');
+    assert.equal(early.title, 'my-agent wants to change crm.example.com');
+    assert.equal(early.lead, 'In this browser. Until now it could only look.');
+    assert.deepEqual(early.notice, {
+      tone: 'warning',
+      head: 'It could then act as you there until 10:45',
+      text: 'It could save, edit and delete. Without an answer in 5 minutes, it stays at Read and asks again later.',
+    });
+    assert.equal(early.allow, 'Allow changes');
+    assert.equal(early.refuse, 'Keep it at Read');
     assert.equal(early.allowOff, true);
     assert.equal(early.wakeAt, t0 + ARM_MS);
     const later = pageView(model, new Date(t0 + ARM_MS));

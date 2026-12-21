@@ -31,6 +31,7 @@ describe("the code's fingerprint", () => {
   write('extension/src/background.ts', 'bg');
   write('extension/page/frames.ts', 'frames');
   write('extension/icons/16.png', 'png');
+  write('extension/kit/classes.css', '.sp-btn{}');
   write('tsconfig.json', '{}');
   write('extension/tsconfig.json', '{}');
 
@@ -61,6 +62,8 @@ describe("the code's fingerprint", () => {
     write('extension/icons/16.png', 'png 2');
     const icon = extensionBuild(root);
     assert.notEqual(icon, before);
+    write('extension/kit/classes.css', '.sp-btn{top:0}');
+    assert.notEqual(extensionBuild(root), icon, 'a new design kit');
     write('extension/tsconfig.json', '{"strict":true}');
     assert.notEqual(extensionBuild(root), icon);
   });

@@ -481,6 +481,41 @@ describe('the relay asks the computer before it records an Allow (AT13)', () => 
     assert.equal(verifier.prompts().length, 3);
   });
 
+  it('names the sites whose second question an Allow skips, in the one prompt that covers them (0.19.0)', async () => {
+    saveOsCheck(relay.config.home, true);
+    const allowed = async (agent: string, tabId: number, writeNow: string[]) => {
+      const link = await localLink(agent, tabId);
+      const grant = { sites: [{ host: SITE, write: true }], forMs: 3_600_000, writeNow };
+      extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant });
+      return link;
+    };
+    // a tick on a site that was not asked: the prompt never names it, and nothing is paired
+    const wrong = await allowed('mail-agent', 21, ['evil.example.com']);
+    await until(() => wrong.pages().find(({ state }) => state === 'answer-refused'), 'the answer refused');
+    for (const text of verifier.asks()) assert.doesNotMatch(text, /evil/);
+    assert.deepEqual(await allowedIds(), []);
+
+    const before = verifier.prompts().length;
+    const link = await allowed('crm-agent', 22, [SITE]);
+    await until(() => link.pages().find(({ state }) => state === 'allowed'), 'the Allow');
+    assert.match(
+      verifier.asks().at(-1) ?? '',
+      /^Allow crm-agent in Brave \(someone\) until .+, and to change things on crm\.example\.com with no second question\?$/,
+    );
+    assert.equal(verifier.prompts().length, before + 1, 'one check at Allow, none for the site');
+  });
+
+  it('records no tick when the computer does not confirm its Allow (0.19.0)', async () => {
+    saveOsCheck(relay.config.home, true);
+    verifier.answer = 'no';
+    const link = await localLink('crm-agent', 23);
+    const grant = { sites: [{ host: SITE, write: true }], forMs: 3_600_000, writeNow: [SITE] };
+    extension.send({ event: 'pairAnswer', id: link.id, code: link.code, allow: true, grant });
+    await until(() => link.pages().find(({ state }) => state === 'failed'), 'the check failed');
+    assert.deepEqual(await allowedIds(), []);
+    assert.ok(!extension.sent('pairings').some(({ list }) => list.length > 0), 'no pairing is listed to lift it on');
+  });
+
   it('never asks the computer while the check is off', async () => {
     assert.equal(savedOsCheck(relay.config.home), false, 'off by default');
     const link = await known('Printer');

@@ -15,6 +15,7 @@ import {
 import { BUILD } from './build.js';
 import { claim, claimsOf, DOWNLOAD_CLOCK_SLACK_MS, pickDownload } from './downloads.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
+import { FirstTicks } from './first-ticks.js';
 import { FirstWrites } from './first-write.js';
 import {
   accessLostPlan,
@@ -45,6 +46,8 @@ import {
   writeCardOf,
   writeNoticeOf,
 } from './grant-rules.js';
+import type { HomeParts, HomeState, HomeStep } from './home.js';
+import { HOME_PAGE, Home, notOpened } from './home-door.js';
 import { AGENTS_KEY, indexedDbKeys, storedAgents } from './key-store.js';
 import {
   type ForgetStep,
@@ -68,17 +71,20 @@ import {
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
 import {
   ACCESS_ITEM,
+  askOf,
   cardAllowed,
   cardOpen,
   endedBy,
   forgotBy,
   forgotKey,
   grantFrom,
+  HOME_ITEM,
   isAgentName,
   type LocalAgents,
   localAgentsIn,
   localAllowed,
   menuItems,
+  namesSites,
   newInstallId,
   OS_CHECK_ITEM,
   offersDifferent,
@@ -143,6 +149,8 @@ let ownersTurn = Promise.resolve();
 let readTurn: Promise<unknown> = Promise.resolve();
 /** Whether this connection's first list of pairings came yet: the Forgets owed to the relay go again with it. */
 let listedOnce = false;
+/** The sites whose second question the person's own tick skips, by link (0.19.0). */
+const firstTicks = new FirstTicks();
 
 function connect(): void {
   if (port) return;
@@ -153,6 +161,8 @@ function connect(): void {
   port.onDisconnect.addListener(() => {
     console.warn('tabrika: relay link closed:', chrome.runtime.lastError?.message ?? 'host exited');
     port = undefined;
+    linkLost = true;
+    osAsking = false;
     said = {};
     relayPort = undefined;
     meetingPoint = undefined;
@@ -254,7 +264,8 @@ async function perform(request: Request): Promise<unknown> {
     case 'pairings':
       relayPort = request.port;
       meetingPoint = request.meetingPoint;
-      osCheck = request.osCheck;
+      await checkHeard(request.osCheck);
+      osAsking = false; // the list comes once the relay took a change of the check, or refused it
       // the Forgets the relay may not have heard go again with this connection's first list, until it lists them no more
       settleForgets(request.list, !listedOnce).catch((error: unknown) =>
         console.warn('tabrika: the Forgets owed to the relay were not settled:', error),
@@ -521,6 +532,7 @@ async function attach(tabId: number): Promise<Target> {
     if (await isAgentTab(tabId)) await clearForeignFrames(tabId);
     await attachWithin(chrome.debugger, tabId, endLateAttach(tabId));
     attached.add(tabId);
+    home.moved();
     void quietDownloads();
   });
   return targetOf(tabId);
@@ -638,6 +650,7 @@ function reattach(tabId: number): void {
         await clearForeignFrames(tabId);
         await attachWithin(chrome.debugger, tabId, endLateAttach(tabId));
         attached.add(tabId);
+        home.moved();
         void quietDownloads();
         send({ event: 'reattached', tabId });
         return;
@@ -695,6 +708,7 @@ function onFirstPage(tab: chrome.tabs.Tab): boolean {
 function detach(tabId: number): Promise<void> {
   return inTabTurn(tabId, async () => {
     if (!attached.delete(tabId)) return;
+    home.moved();
     agentDownloads.dropTab(tabId);
     void quietDownloads();
     await within(chrome.debugger.detach({ tabId }), DEBUGGER_LIMIT_MS, `ending the debugging of tab ${tabId}`).catch(
@@ -755,6 +769,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
 
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   if (tabId === undefined || !attached.delete(tabId)) return;
+  home.moved();
   agentDownloads.dropTab(tabId);
   void quietDownloads();
   if (reason === 'target_closed')
@@ -860,14 +875,15 @@ const justCreated = new Set<number>();
 /** How long a new tab counts as new for its group. */
 const JUST_CREATED_MS = 2000;
 
-/** A new tab of the person's (the browser's new-tab page, or the consent page a local agent's ask opens) that Chrome
- * put in the agents' group, because an agent's tab was the active one, goes out of the group and stays the active tab:
- * the agents' group holds agents' tabs only. */
+/** A new tab of the person's (the browser's new-tab page, the consent page a local agent's ask opens, or the home page)
+ * that Chrome put in the agents' group, because an agent's tab was the active one, goes out of the group and stays the
+ * active tab: the agents' group holds agents' tabs only. */
 async function keepPersonsTab(tab: chrome.tabs.Tab): Promise<boolean> {
-  if (tab.id === undefined || !leavesAgentsGroup({ ...tab, id: tab.id }, await readOwners(), PAIR_PAGE)) return false;
-  await chrome.tabs
-    .ungroup(tab.id)
-    .catch((error: unknown) => console.warn('tabrika: a new tab kept its group:', error));
+  const id = tab.id;
+  const owners = await readOwners();
+  if (id === undefined || ![PAIR_PAGE, HOME_PAGE].some((page) => leavesAgentsGroup({ ...tab, id }, owners, page)))
+    return false;
+  await chrome.tabs.ungroup(id).catch((error: unknown) => console.warn('tabrika: a new tab kept its group:', error));
   return true;
 }
 
@@ -1053,6 +1069,10 @@ async function isDebugged(tabId: number): Promise<boolean> {
  * (pairing.ts, `vouchedPrompt`): a card naming a saved agent this profile did not vouch for ends the link. Once a link
  * is allowed, the key its agent proved is saved under the name the person kept, even when its tab closed already. */
 async function showPrompt(prompt: PairPrompt): Promise<void> {
+  // no answer was taken yet and the link still waits: the next one's ticks count alone
+  if (prompt.state === 'unavailable' || prompt.state === 'answer-refused') firstTicks.notTaken(prompt.link);
+  // read now: the pairing may be held, and its ticks counted, before the page is told
+  const skipped = [...firstTicks.of(prompt.link)];
   const entry = linkKeys.get(prompt.link);
   const kept = prompt.state === 'allowed' && entry !== undefined ? await keepAgent(entry) : undefined;
   if (ENDED_STATES.includes(prompt.state)) linkKeys.delete(prompt.link);
@@ -1073,8 +1093,25 @@ async function showPrompt(prompt: PairPrompt): Promise<void> {
   }
   if (kept !== undefined)
     shown = { ...shown, card: { calls: shown.card?.calls ?? shown.agent ?? '', name: kept.name } };
+  // what this extension alone knows of the tick (0.19.0): the check at Allow, as the relay last said it, and the sites
+  // the person's own answer ticked
+  if (shown.writeNow === true) shown = { ...shown, osCheck: osCheck?.on === true };
+  if (shown.state === 'allowed') shown = { ...shown, skipped };
   tab.prompt = shown;
   await tellPage(shown);
+}
+
+/** The relay said how the check at Allow stands: an open ask that says whether it covers the ticks (0.19.0) says so
+ * again when it changed, since the person may switch it while the page is open. Their picks stay (`pageState`). */
+async function checkHeard(now: OsCheck | undefined): Promise<void> {
+  const on = now?.on === true;
+  osCheck = now;
+  for (const tab of pairTabs.values()) {
+    const prompt = tab.prompt;
+    if (prompt?.osCheck === undefined || prompt.osCheck === on) continue;
+    tab.prompt = { ...prompt, osCheck: on };
+    await tellPage(tab.prompt);
+  }
 }
 
 /** Messages from the consent page: it reads its tab's prompt, and sends the person's click. */
@@ -1123,8 +1160,8 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   return false;
 });
 
-/** What a page sent with Allow: the sites and length kept, the code typed, a new agent's name; checked here, never
- * passed on as sent. */
+/** What a page sent with Allow: the sites and length kept, with the ticks that skip the second question, the code typed,
+ * a new agent's name; checked here, never passed on as sent. */
 interface SentAnswer {
   grant?: unknown;
   typed?: unknown;
@@ -1136,7 +1173,8 @@ interface SentAnswer {
  * fewer sites than the ask the relay sent, with the same or less access, and a length on the page's menu (pairing.ts,
  * `grantFrom`); else nothing is sent. A link that names no sites (an older agent, while the relay still takes one) is
  * answered with Allow alone. On a remote link's card, Allow goes only when the card offers it (`cardAnswer`); Refuse
- * goes from any of its states that can be answered, waiting for the agent included, and ends the link and its room. */
+ * goes from any of its states that can be answered, waiting for the agent included, and ends the link and its room.
+ * Before each answer goes, its ticks are kept here (`firstTicks`): what the pairing starts with, once held. */
 async function pairAnswer(tabId: number, allow: boolean, sent: SentAnswer): Promise<boolean> {
   const tab = pairTabs.get(tabId);
   const prompt = tab?.prompt;
@@ -1144,16 +1182,18 @@ async function pairAnswer(tabId: number, allow: boolean, sent: SentAnswer): Prom
   if (prompt.state !== 'ask' && !cardOpen(prompt.state)) return false;
   if (!(await mayAnswerIn(tabId))) return false;
   if (!allow) {
+    firstTicks.answered(tab.id, []);
     send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
     return true;
   }
   if (prompt.state !== 'ask') return cardAnswer(tab, prompt, sent);
-  if (prompt.sites === undefined || prompt.sites.length === 0) {
+  if (!namesSites(prompt)) {
     send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow });
     return true;
   }
-  const grant = grantFrom({ sites: prompt.sites, askedForMs: prompt.askedForMs }, sent.grant);
+  const grant = grantFrom(askOf(prompt), sent.grant);
   if (grant === undefined) return false;
+  firstTicks.answered(tab.id, grant.writeNow ?? []);
   send({ event: 'pairAnswer', id: tab.id, code: tab.code, allow, grant });
   return true;
 }
@@ -1172,6 +1212,7 @@ async function cardAnswer(tab: PairTab, prompt: PagePrompt, sent: SentAnswer): P
     const entry = linkKeys.get(tab.id);
     if (entry !== undefined) entry.name = name;
   }
+  firstTicks.answered(tab.id, answer.grant?.writeNow ?? []);
   send({
     event: 'pairAnswer',
     id: tab.id,
@@ -1452,8 +1493,7 @@ async function openCard(url: string): Promise<number> {
 /** Opens the page for a local agent's ask, and waits for the person's click, or `LOCAL_ASK_MS`. */
 async function askPerson(agent: string, all: boolean): Promise<boolean> {
   const tabId = await openCard(PAIR_PAGE);
-  const profile = await profileName();
-  const browser = profile === '' ? browserName() : `${browserName()} (${profile})`;
+  const browser = await ownName();
   return new Promise<boolean>((resolve) => {
     let answered = false;
     const prompt: PairPrompt = { tabId, link: '', state: all ? 'local-all' : 'local', agent, browser, local: true };
@@ -1497,6 +1537,8 @@ let menuTurn: Promise<void> = Promise.resolve();
 let livePairings: readonly PairingItem[] = [];
 /** The check at Allow as the relay last said it (0.13.1): on, and whether the computer can ask. */
 let osCheck: OsCheck | undefined;
+/** Whether the relay was asked to turn that check on or off, and has not sent its list since. */
+let osAsking = false;
 
 /** Rebuilds the icon's menu from the relay's list of this profile's live pairings. */
 function showPairings(list: readonly PairingItem[]): Promise<void> {
@@ -1504,10 +1546,12 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
   return showMenu();
 }
 
-/** Rebuilds the icon's menu: the site access item while Tabrika lacks it, an End item per live pairing with its sites
- * and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per local agent the person allowed,
- * one per known agent (0.12.0), and the check at Allow's tick box while it shows (0.13.1), as the relay last said it. */
+/** Rebuilds the icon's menu: Open Tabrika on top (0.19.0), the site access item while Tabrika lacks it, an End item per
+ * live pairing with its sites and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per local
+ * agent the person allowed, one per known agent (0.12.0), and the check at Allow's tick box while it shows (0.13.1), as
+ * the relay last said it. */
 function showMenu(): Promise<void> {
+  home.moved(); // the home page and the badge show the same agents
   menuTurn = menuTurn.then(async () => {
     try {
       const local = await readLocal().catch((): LocalAgents => ({}));
@@ -1516,7 +1560,8 @@ function showMenu(): Promise<void> {
         fingerprint,
         name,
       }));
-      const state = { tabs, noAccess: hostAccess === false, known, ...(osCheck === undefined ? {} : { osCheck }) };
+      const noAccess = hostAccess === false;
+      const state = { home: true, tabs, noAccess, known, ...(osCheck === undefined ? {} : { osCheck }) };
       await chrome.contextMenus.removeAll();
       for (const { id, title, parentId, enabled, type, checked } of menuItems(livePairings, local, new Date(), state)) {
         chrome.contextMenus.create({
@@ -1548,14 +1593,17 @@ async function tabCounts(): Promise<Record<string, number>> {
 chrome.storage.onChanged.addListener((changes, area) => {
   // a new local or known agent, or a tab an agent got or lost (the End items count them)
   if (area === 'local' && (LOCAL_KEY in changes || OWNERS_KEY in changes || AGENTS_KEY in changes)) void showMenu();
+  // a first change's ask opened or ended: the home page and the badge show it
+  if (area === 'local' && GRANTS_KEY in changes) home.moved();
 });
 
 chrome.contextMenus.onClicked.addListener(({ menuItemId, checked }) => {
+  if (menuItemId === HOME_ITEM) {
+    home.openInTab().catch(notOpened);
+    return;
+  }
   if (menuItemId === OS_CHECK_ITEM) {
-    // Chrome ticks or unticks the box at once; it shows what the relay holds until the relay says it took the click
-    // (turning the check off asks the computer first, and a no keeps it on)
-    send({ event: 'osCheck', on: checked === true });
-    void showMenu();
+    switchCheck(checked === true);
     return;
   }
   if (menuItemId === ACCESS_ITEM) {
@@ -1573,6 +1621,15 @@ chrome.contextMenus.onClicked.addListener(({ menuItemId, checked }) => {
     void forgetKnown(fingerprint).catch((error: unknown) => console.warn('tabrika: Forget did not finish:', error));
   }
 });
+
+/** Asks the relay to turn the check at Allow on or off. Chrome ticks or unticks the menu's box at once: it shows what the
+ * relay holds until the relay says it took the click (turning the check off asks the computer first, and a no keeps it
+ * on), and the home page's switch the same. */
+function switchCheck(on: boolean): void {
+  osAsking = port !== undefined;
+  send({ event: 'osCheck', on });
+  void showMenu();
+}
 
 /** Forgets a local agent name: the relay ends its live connections to this profile, and its next connection asks the
  * person again. */
@@ -1673,10 +1730,12 @@ function startGrants(): Promise<void> {
 }
 
 /** The relay's list of this profile's live pairings and its own port: the rules follow them, then they are checked and
- * said held. */
+ * said held. A new pairing starts with the sites the person ticked in this profile's page for its link (`firstTicks`),
+ * kept with it before any rule is set; the relay's list says nothing of them. */
 function holdPairings(list: readonly PairingItem[], ownPort: number): Promise<void> {
   return inGrantsTurn(async () => {
-    await applyGrantSteps(pairingsPlan(grants, list, Date.now(), ownPort));
+    await applyGrantSteps(pairingsPlan(grants, list, Date.now(), ownPort, (link) => firstTicks.of(link)));
+    for (const { id } of list) if (grants.some((grant) => grant.id === id)) firstTicks.held(id);
     await holdAgain();
     void showMenu();
   });
@@ -2079,8 +2138,57 @@ const firstWrites = new FirstWrites({
   openCard,
   relay: () => ({ up: port !== undefined, listed: listedOnce, osCheck }),
   send,
+  changed: () => home.moved(),
 });
 firstWrites.listen();
+
+// ---- the home page and the badge (0.19.0): home.ts, home-door.ts -----------------------------------------------------
+
+/** How long a new worker waits for the relay's first list before the home page says it is not connected: the native host
+ * waits for a relay that does not run, and says nothing meanwhile. */
+const LINK_WAIT_MS = 5_000;
+const startedAt = Date.now();
+/** Whether the relay's link closed since this worker started. */
+let linkLost = false;
+
+function linkNow(): HomeState['link'] {
+  if (port !== undefined && listedOnce) return 'up';
+  return linkLost || Date.now() - startedAt >= LINK_WAIT_MS ? 'down' : 'starting';
+}
+
+/** What the home page and the badge are made of, as it stands now. */
+async function homeParts(): Promise<HomeParts> {
+  const [tabs, owners, local, saved, own] = await Promise.all([
+    chrome.tabs.query({}),
+    readOwners(),
+    readLocal().catch((): LocalAgents => ({})),
+    listAgents(agentStore).catch((): KnownAgent[] => []),
+    ownName(),
+  ]);
+  const atWork = tabs.flatMap((tab) => {
+    const agent = tab.id !== undefined && attached.has(tab.id) ? ownerOf(tab, owners) : undefined;
+    return agent === undefined ? [] : [agent];
+  });
+  const standing = (pairing: string, site: string) => firstWrites.standing(pairing, site);
+  return { link: linkNow(), pairings: livePairings, grants, standing, atWork, local, saved, own, osCheck, osAsking };
+}
+
+/** A step of a click on the home page: what the icon's menu or a first change's card does, by the same function. */
+async function homeStep(step: Exclude<HomeStep, { name: string }>): Promise<boolean> {
+  if ('answer' in step) {
+    const { pairing, site, until, allow } = step.answer;
+    return firstWrites.homeAnswer(pairing, site, until, allow);
+  }
+  if ('send' in step) send(step.send);
+  else if ('forgetKey' in step) await forgetKnown(step.forgetKey);
+  else if ('forgetLocal' in step) await forgetLocal(step.forgetLocal);
+  else switchCheck(step.check);
+  return true;
+}
+
+const home = new Home({ parts: homeParts, driven: attached, mayAnswerIn, openTab: openCard, run: homeStep });
+home.listen();
+setTimeout(() => home.moved(), LINK_WAIT_MS);
 
 // ---- start --------------------------------------------------------------------------------------------------------
 
@@ -2088,6 +2196,12 @@ function browserName(): string {
   type Brands = { userAgentData?: { brands: { brand: string }[] } };
   const brands = (navigator as WorkerNavigator & Brands).userAgentData?.brands ?? [];
   return brands.map(({ brand }) => brand).find((brand) => !/^(Chromium|Not.A.Brand)$/.test(brand)) ?? 'Chromium';
+}
+
+/** This browser as the person knows it: its name, and the account or the short name of the profile. */
+async function ownName(): Promise<string> {
+  const profile = await profileName();
+  return profile === '' ? browserName() : `${browserName()} (${profile})`;
 }
 
 async function rememberActiveTabs(): Promise<void> {

@@ -364,12 +364,15 @@ const holdable = (sites: unknown): sites is Site[] =>
 /** The relay's list of this profile's live pairings: a held pairing it omits closes its tabs, then drops its rules; a
  * new one that names its sites is kept, with the lowest free block and an alarm at its end. A pairing that names no
  * sites gets no rules. The relay's own port (`port`, 0.18.0) is kept with each, a pairing held before it was known
- * included, whose rules then no longer say what it needs, so the next check sets them again (`connectPlan`). */
+ * included, whose rules then no longer say what it needs, so the next check sets them again (`connectPlan`).
+ * `ticked` (0.19.0): the sites the person ticked in this profile's own page for a link, whose first change is allowed
+ * from the start on each that is a Write site of the pairing (first-ticks.ts); nothing the list itself says allows one. */
 export function pairingsPlan(
   grants: readonly HeldGrant[],
   list: readonly PairingItem[],
   now: number,
   port?: number,
+  ticked: (link: string) => readonly string[] = () => [],
 ): GrantStep[] {
   const listed = new Set(list.map(({ id }) => id));
   const steps: GrantStep[] = [];
@@ -384,6 +387,7 @@ export function pairingsPlan(
     if (grants.some((grant) => grant.id === id) || !holdable(sites)) continue;
     const when = Date.parse(until);
     if (!(when > now)) continue;
+    const ticks = ticked(id);
     const grant: HeldGrant = {
       id,
       agent,
@@ -391,8 +395,9 @@ export function pairingsPlan(
       until,
       firstId: nextFirstId(taken),
       tabIds: [],
-      // every Write site starts Read: only the person's Allow in this profile lifts it (firstWritePlan)
-      writeAllowed: [],
+      // every Write site starts Read: only the person's Allow in this profile lifts it, at its first change
+      // (firstWritePlan) or by its tick in the Allow of the link
+      writeAllowed: sortedHosts(sites.filter(({ host, write }) => write && ticks.includes(host))),
       writeAsks: [],
       ...(port === undefined ? {} : { port }),
     };

@@ -5,6 +5,25 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.19.0 (2026-12-21)
+
+- **Click the Tabrika icon to see who is using your browser.** The side panel opens with the agents at work, their sites
+  and until when, and **Stop** for each (**Stop all** from two on), the agents you allowed before, with **Forget**, and
+  the settings: a name for this browser, and the check at every Allow. Right-click the icon and choose **Open Tabrika**
+  for the same page in a tab. An agent on this computer shows there too; to stop it, forget it.
+- **Answer an agent's first change from that page too**: **Allow changes** or **Keep it at Read**, as on the
+  card its notification opens.
+- **The icon says when an agent waits for you**: its badge counts the asks, or shows a dot while an agent works.
+- **The Allow page has a new look.** Each site has one choice, **Off**, **Read** or **Change** (Write until now), and a
+  sentence beside Allow says what that click gives. Change says plainly that the agent can act as you there and read the
+  site's sign-in cookies.
+- **You can answer the second question in advance.** Under a site set to Change, tick "Skip the second question at its
+  first change on" it: the agent can then change things there from the start. It is off at first, one per site. With the
+  check at Allow on, that one check covers it, and its prompt names the site.
+- Tabrika's pages now draw with a design kit (`extension/kit`), in light and dark, and `pnpm check` refuses a page that
+  draws with anything else.
+- The extension asks the browser for one more permission, `sidePanel`, to show its own page there. It reads nothing.
+
 ## 0.18.1 (2026-12-21)
 
 - Nothing changes for you: every page, question and Allow works as it did in 0.18.0.

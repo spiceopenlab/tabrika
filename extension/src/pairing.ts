@@ -200,13 +200,17 @@ export interface MenuItem {
 
 /** The menu id of the item that opens Chrome's settings for Tabrika, shown while it lacks site access On all sites. */
 export const ACCESS_ITEM = 'tabrika-access';
+/** The menu id of the item that opens the home page in a tab (0.19.0). */
+export const HOME_ITEM = 'tabrika-home';
 /** The menu id of the greyed item shown while no agent is paired. */
 export const EMPTY_ITEM = 'tabrika-none';
 
 /** What the icon's menu says besides the pairings and the local agents: each pairing's open tabs, by pairing id,
  * whether the extension lacks site access On all sites (0.11.0), the known agents, each by its key's fingerprint and
- * the name the person saved it under (0.12.0), and the check at Allow as the relay last said it (0.13.1). */
+ * the name the person saved it under (0.12.0), and the check at Allow as the relay last said it (0.13.1). `home`: the
+ * item that opens the home page goes on top (0.19.0). */
 export interface MenuState {
+  home?: boolean;
   tabs?: Readonly<Record<string, number>>;
   noAccess?: boolean;
   known?: readonly { fingerprint: string; name: string }[];
@@ -267,10 +271,10 @@ export function localAllowed(local: LocalAgents, agent: string, all: boolean): b
   return kept !== undefined && (!all || kept.all);
 }
 
-/** The icon menu's items: the site access item while the extension lacks it, one End per pairing, soonest end first,
- * or a greyed "No agent is paired", then one Forget per local agent the person allowed, by name, and one per known
- * agent, by name (0.12.0), and last the check at Allow's tick box while it shows (0.13.1). Past Chrome's limit of 6 at
- * the top, a kind goes under one parent item. */
+/** The icon menu's items: the home page's (0.19.0), the site access item while the extension lacks it, one End per
+ * pairing, soonest end first, or a greyed "No agent is paired", then one Forget per local agent the person allowed, by
+ * name, and one per known agent, by name (0.12.0), and last the check at Allow's tick box while it shows (0.13.1). Past
+ * Chrome's limit of 6 at the top, a kind goes under one parent item. */
 export function menuItems(
   list: readonly PairingItem[],
   local: LocalAgents,
@@ -278,6 +282,7 @@ export function menuItems(
   state: MenuState = {},
 ): MenuItem[] {
   const fixed: MenuItem[] = [
+    ...(state.home === true ? [{ id: HOME_ITEM, title: 'Open Tabrika' }] : []),
     ...(state.noAccess === true
       ? [{ id: ACCESS_ITEM, title: 'Tabrika needs site access On all sites: open its settings' }]
       : []),
@@ -329,7 +334,7 @@ function pairingItems(
 }
 
 /** The End items, soonest end first, none under a parent: "End my-agent: crm.example.com (read), mail.example.com
- * (write) · until 10:45 · closes 2 tabs", each host whole, never cut, since a cut would hide which subdomain a site
+ * (change) · until 10:45 · closes 2 tabs", each host whole, never cut, since a cut would hide which subdomain a site
  * covers (Chrome's menu shortens a long item by itself). */
 function flatEnds(list: readonly PairingItem[], now: Date, tabs: Readonly<Record<string, number>>): MenuItem[] {
   return [...list]
@@ -341,7 +346,7 @@ function flatEnds(list: readonly PairingItem[], now: Date, tabs: Readonly<Record
           ? ''
           : `: ${[...sites]
               .sort(byHost)
-              .map(({ host, write }) => `${host} (${write ? 'write' : 'read'})`)
+              .map(({ host, write }) => `${host} (${write ? 'change' : 'read'})`)
               .join(', ')}`;
       return {
         id: `${END_ITEM}${id}`,
@@ -410,9 +415,10 @@ export function newInstallId(random: (bytes: Uint8Array<ArrayBuffer>) => Uint8Ar
 }
 
 // ---- the grant page ------------------------------------------------------------------------------------------------
-// The consent page of a link that names its sites (0.11.0): the sites as the agent asked, each ticked, a Write site
-// with a menu that lowers it to Read, and a menu of lengths. Whatever the person picks, the page sends the same or
-// fewer sites with the same or less access, and a length from the menu; the relay checks it again.
+// The consent page of a link that names its sites (0.11.0): the sites as the agent asked, each with one pick (Off, Read,
+// or Change on a site asked Write), and a menu of lengths. Whatever the person picks, the page sends the same or fewer
+// sites with the same or less access, and a length from the menu; the relay checks it again. Under each site set to
+// Change, a tick, off at first, skips the second question at the agent's first change there (0.19.0).
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -425,11 +431,13 @@ const ASKED_DEFAULT_MS = HOUR;
 /** Sites in host order (code point order, the same on every computer). */
 const byHost = (a: { host: string }, b: { host: string }): number => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0);
 
-/** What Read and Write give, in the page's words. */
-export const READ_WORDS = 'Opens and reads pages; forms and saves are blocked';
-export const WRITE_WORDS = 'Also sends forms, saves changes and reads sign-in cookies';
-/** What a site on this computer or a private network adds to them (0.18.0). */
+/** What Read and Change give, in the page's words. Write is Change in everything the person sees. */
+export const READ_WORDS = 'With Read, it opens and reads pages: forms and saves are blocked.';
+export const CHANGE_WORDS = "With Change, it can act as you there and read the site's sign-in cookies.";
+/** What the row of a site on this computer or a private network says (0.18.0). */
 export const OWN_NETWORK_WORDS = 'It is on this computer or your own network.';
+/** The tick under a site set to Change (0.19.0), before the site's name. */
+export const SKIP_WORDS = 'Skip the second question at its first change on';
 
 /** The hosts of this computer or a private network, by the name alone, as the browser's rules read them (grant-rules.ts
  * `LOCAL_ADDRESSES`): a name with no dot, one under a local suffix, a private IPv4 or IPv6 address. */
@@ -444,18 +452,28 @@ const OWN_NETWORK = new RegExp(
 );
 export const onOwnNetwork = (host: string): boolean => OWN_NETWORK.test(host);
 
-/** What the agent asked: its sites, and the length it asked (`askedForMs`, none from an older relay). */
+/** What the agent asked: its sites, and the length it asked (`askedForMs`, none from an older relay); and whether the
+ * relay takes the tick that skips the second question (`writeNow`, 0.19.0: never from an older relay). */
 export interface GrantAsk {
   sites: readonly Site[];
   askedForMs?: number | undefined;
+  writeNow?: boolean | undefined;
 }
 
-/** The person's pick for one asked site: ticked or not, and Write or Read. */
+/** The person's pick for one asked site: kept or not, and Write or Read; `writeNow` (0.19.0) once its tick skips the
+ * second question. */
 export interface SiteChoice {
   host: string;
   kept: boolean;
   write: boolean;
+  writeNow?: boolean;
 }
+
+/** One asked site's pick, as the page offers it. */
+export type SiteAccess = 'off' | 'read' | 'change';
+
+const accessOf = (choice: SiteChoice | undefined): SiteAccess =>
+  choice?.kept !== true ? 'off' : choice.write ? 'change' : 'read';
 
 /** The person's picks on the page: one per asked site, and the length picked from the menu. */
 export interface GrantChoice {
@@ -492,7 +510,7 @@ export function lengthMenu(askedForMs: number | undefined): LengthOption[] {
   return lengths.map((ms) => ({ ms, text: `${lengthText(ms)}${ms === asked ? ' (asked)' : ''}`, asked: ms === asked }));
 }
 
-/** The page's first picks: every site ticked with the access asked, and the agent's length. */
+/** The page's first picks: every site with the access asked and no tick, and the agent's length. */
 export function firstChoice(ask: GrantAsk): GrantChoice {
   return {
     sites: [...ask.sites].sort(byHost).map(({ host, write }) => ({ host, kept: true, write })),
@@ -500,26 +518,32 @@ export function firstChoice(ask: GrantAsk): GrantChoice {
   };
 }
 
-/** What Allow sends for the person's picks: the ticked sites the agent asked, Write only where it asked Write, and a
- * length on the menu; undefined (Allow off) when no site is ticked or the length is not on the menu. A site the agent
- * did not ask is never in it. */
+/** What Allow sends for the person's picks: the kept sites the agent asked, Write only where it asked Write, and a
+ * length on the menu; undefined (Allow off) when no site is kept or the length is not on the menu. A site the agent
+ * did not ask is never in it. The sites ticked to skip the second question go in `writeNow` (0.19.0), only those kept
+ * at Write, and only when the relay offered the tick. */
 export function narrow(ask: GrantAsk, choice: GrantChoice): PairGrant | undefined {
   if (!lengthMenu(ask.askedForMs).some(({ ms }) => ms === choice.forMs)) return undefined;
   const sites: Site[] = [];
+  const writeNow: string[] = [];
   for (const asked of [...ask.sites].sort(byHost)) {
     if (sites.some(({ host }) => host === asked.host)) continue;
     const picked = choice.sites.find(({ host }) => host === asked.host);
     if (picked?.kept !== true) continue;
-    sites.push({ host: asked.host, write: asked.write && picked.write === true });
+    const write = asked.write && picked.write === true;
+    sites.push({ host: asked.host, write });
+    if (write && ask.writeNow === true && picked.writeNow === true) writeNow.push(asked.host);
   }
-  return sites.length === 0 ? undefined : { sites, forMs: choice.forMs };
+  if (sites.length === 0) return undefined;
+  return { sites, forMs: choice.forMs, ...(writeNow.length === 0 ? {} : { writeNow }) };
 }
 
 /** What the background forwards of the grant a page sent: the grant itself, only when each of its sites was asked,
- * once, with Write only where asked Write, and its length is on the menu; else undefined, and nothing is sent. */
+ * once, with Write only where asked Write, its length is on the menu, and each site ticked to skip the second question
+ * is one it keeps at Write, of a relay that offered the tick; else undefined, and nothing is sent. */
 export function grantFrom(ask: GrantAsk, sent: unknown): PairGrant | undefined {
   if (typeof sent !== 'object' || sent === null) return undefined;
-  const { sites, forMs } = sent as { sites?: unknown; forMs?: unknown };
+  const { sites, forMs, writeNow } = sent as { sites?: unknown; forMs?: unknown; writeNow?: unknown };
   if (!Array.isArray(sites) || typeof forMs !== 'number') return undefined;
   const picked: SiteChoice[] = [];
   for (const site of sites as unknown[]) {
@@ -529,6 +553,14 @@ export function grantFrom(ask: GrantAsk, sent: unknown): PairGrant | undefined {
     if (picked.some((each) => each.host === host)) return undefined;
     picked.push({ host, kept: true, write });
   }
+  if (writeNow !== undefined) {
+    if (ask.writeNow !== true || !Array.isArray(writeNow)) return undefined;
+    for (const ticked of writeNow as unknown[]) {
+      const site = picked.find(({ host }) => host === ticked);
+      if (site?.write !== true || site.writeNow === true) return undefined;
+      site.writeNow = true;
+    }
+  }
   const grant = narrow(ask, { sites: picked, forMs });
   if (grant === undefined || grant.sites.length !== picked.length) return undefined;
   const same = grant.sites.every(({ host, write }) => picked.find((each) => each.host === host)?.write === write);
@@ -536,27 +568,72 @@ export function grantFrom(ask: GrantAsk, sent: unknown): PairGrant | undefined {
 }
 
 /** What the person changed from the agent's ask, said once anything changed: "You changed the agent's ask: 1 site
- * removed, 1 lowered to Read, 15 minutes instead of 1 hour"; undefined while the picks are the ask. */
+ * off, 1 lowered to Read, 15 minutes instead of 1 hour"; undefined while the picks are the ask. */
 export function changeText(ask: GrantAsk, choice: GrantChoice): string | undefined {
-  let removed = 0;
+  let off = 0;
   let lowered = 0;
   for (const asked of ask.sites) {
     const picked = choice.sites.find(({ host }) => host === asked.host);
-    if (picked?.kept !== true) removed += 1;
+    if (picked?.kept !== true) off += 1;
     else if (asked.write && !picked.write) lowered += 1;
   }
   const changes: string[] = [];
-  if (removed > 0) changes.push(`${removed} site${removed === 1 ? '' : 's'} removed`);
+  if (off > 0) changes.push(`${off} site${off === 1 ? '' : 's'} off`);
   if (lowered > 0) changes.push(`${lowered} lowered to Read`);
   const asked = askedLength(ask);
   if (choice.forMs !== asked) changes.push(`${lengthText(choice.forMs)} instead of ${lengthText(asked)}`);
   return changes.length === 0 ? undefined : `You changed the agent's ask: ${changes.join(', ')}`;
 }
 
-/** Sites in words: "crm.example.com (read) and mail.example.com (write)". */
-export function sitesWords(sites: readonly Site[]): string {
-  const each = [...sites].sort(byHost).map(({ host, write }) => `${host} (${write ? 'write' : 'read'})`);
-  return each.length <= 1 ? (each[0] ?? '') : `${each.slice(0, -1).join(', ')} and ${each.at(-1)}`;
+/** The longest host a sentence shows whole: a longer one shows its end, which says whose site it is, and its row above
+ * shows it all. */
+const HOST_SHOWN = 48;
+/** How many hosts a sentence names before it counts the rest. */
+const HOSTS_SHOWN = 3;
+
+/** Hosts in a sentence: "crm.example.com", "a.example and b.example", "a.example, b.example and 9 more". */
+export function hostsText(hosts: readonly string[]): string {
+  const named = hosts.map((host) => (host.length > HOST_SHOWN ? `…${host.slice(1 - HOST_SHOWN)}` : host));
+  if (named.length === 1) return named[0] ?? '';
+  const shown = named.length > HOSTS_SHOWN ? named.slice(0, HOSTS_SHOWN - 1) : named.slice(0, -1);
+  const last = named.length > HOSTS_SHOWN ? `${named.length - shown.length} more` : (named.at(-1) ?? '');
+  return `${shown.join(', ')} and ${last}`;
+}
+
+const hostsOf = (sites: readonly Site[], write: boolean): string[] =>
+  [...sites]
+    .sort(byHost)
+    .filter((site) => site.write === write)
+    .map(({ host }) => host);
+
+/** What an agent does on its sites, in a sentence's start: "Changes crm.example.com, reads docs.example.com"; its first
+ * word apart (`does`), which the page shows strong. */
+export function doesText(sites: readonly Site[]): { does: string; text: string } {
+  const changed = hostsOf(sites, true);
+  const read = hostsOf(sites, false);
+  if (changed.length === 0) return { does: 'Reads', text: hostsText(read) };
+  return { does: 'Changes', text: `${hostsText(changed)}${read.length === 0 ? '' : `, reads ${hostsText(read)}`}` };
+}
+
+/** The sentence beside Allow (0.19.0): what Allow gives for the picks as they stand, where and for how long, with the
+ * sites whose second question it skips; with the check at Allow on, that its one question covers them; and that the
+ * person is asked again on the others it may change. */
+function allowText(grant: PairGrant, prompt: PagePrompt): { does: string; text: string } {
+  const { does, text } = doesText(grant.sites);
+  const skipped = grant.writeNow ?? [];
+  const asked = hostsOf(grant.sites, true).filter((host) => !skipped.includes(host));
+  return {
+    does,
+    text: [
+      `${text}.`,
+      ...(skipped.length === 0 ? [] : [`No second question on ${hostsText(skipped)}.`]),
+      ...(skipped.length === 0 || prompt.osCheck !== true ? [] : ["Your computer's check at Allow covers that too."]),
+      ...(asked.length === 0
+        ? []
+        : [`You are asked once more at its first change${skipped.length === 0 ? '' : ` on ${hostsText(asked)}`}.`]),
+      `In ${profileText(prompt.browser)}, for ${lengthText(grant.forMs)}.`,
+    ].join(' '),
+  };
 }
 
 /** The states a relay before 0.12.0 sent for a remote link's number check: the page draws none of them, and says the
@@ -571,9 +648,11 @@ const RETIRED_WHY = 'This link was made by an older Tabrika. Ask the agent for a
  * nothing answers). */
 export type PageShown = Exclude<PairPrompt['state'], Retired> | 'loading' | 'sending' | 'relay-down';
 
-/** What the extension passes the page for its tab: the relay's prompt as the extension checked it (`vouchedPrompt`),
- * and, on a card with a name field, the names this profile saved already, whose look-alikes the field refuses. */
-export type PagePrompt = PairPrompt & { taken?: string[] };
+/** What the extension passes the page for its tab: the relay's prompt as the extension checked it (`vouchedPrompt`);
+ * on a card with a name field, the names this profile saved already, whose look-alikes the field refuses (`taken`);
+ * while the tick of 0.19.0 is offered, whether the check at Allow is on (`osCheck`); and once allowed, the sites whose
+ * second question the person's own tick skips (`skipped`). */
+export type PagePrompt = PairPrompt & { taken?: string[]; osCheck?: boolean; skipped?: string[] };
 
 /** The `why` of a remote link stopped because a sixth link waited at once in this profile. */
 export const TOO_MANY = 'too many links';
@@ -661,12 +740,14 @@ const CONFIRMING = 'Confirm on your computer with Touch ID or Windows Hello…';
 /** What a page says when the computer cannot ask now (0.13.1). */
 const UNAVAILABLE = "Your computer can't confirm right now.";
 
-const namesSites = (prompt: PairPrompt | undefined): prompt is PairPrompt & { sites: Site[] } =>
-  Array.isArray(prompt?.sites) && prompt.sites.length > 0;
+export const namesSites = <P extends PairPrompt>(prompt: P | undefined): prompt is P & { sites: Site[] } =>
+  prompt !== undefined && Array.isArray(prompt.sites) && prompt.sites.length > 0;
 
-const askOf = (prompt: PairPrompt & { sites: Site[] }): GrantAsk => ({
+/** The ask in a prompt that names its sites. */
+export const askOf = (prompt: PairPrompt & { sites: Site[] }): GrantAsk => ({
   sites: prompt.sites,
   askedForMs: prompt.askedForMs,
+  writeNow: prompt.writeNow,
 });
 
 const sameAsk = (before: PairPrompt | undefined, now: PairPrompt): boolean =>
@@ -754,16 +835,19 @@ export function pageState(
   };
 }
 
-/** A change the person makes on the page: a site, its access or the length; or the name a new agent is saved under,
- * with why it is refused (the page checks it with known-agents.ts, `nameFree`, against the saved names it was given). */
+/** A change the person makes on the page: a site's access, its tick that skips the second question (0.19.0) or the
+ * length; or the name a new agent is saved under, with why it is refused (the page checks it with known-agents.ts,
+ * `nameFree`, against the saved names it was given). */
 export type PageChange =
-  | { kind: 'kept'; host: string; kept: boolean }
-  | { kind: 'write'; host: string; write: boolean }
+  | { kind: 'access'; host: string; access: SiteAccess }
+  | { kind: 'skip'; host: string; skip: boolean }
   | { kind: 'length'; forMs: number }
   | { kind: 'name'; name: string; why?: string | undefined };
 
-/** The page after the person ticks or unticks a site, lowers or raises it back (Write only on a site asked Write), picks
- * a length on the menu, or types a new agent's name where its card has the field; anything else changes nothing. */
+/** The page after the person picks a site's access (Change only on a site asked Write), ticks or unticks its second
+ * question (only while it is set to Change and the relay offers the tick), picks a length on the menu, or types a new
+ * agent's name where its card has the field; anything else changes nothing. A site set to anything else loses its tick:
+ * set back to Change, it starts with none. */
 export function choose(model: PageModel, change: PageChange): PageModel {
   if (change.kind === 'name') {
     if (model.nameFor === undefined || !CARD_OPEN.includes(model.shown)) return model;
@@ -779,10 +863,18 @@ export function choose(model: PageModel, change: PageChange): PageModel {
   }
   const { host } = change;
   const asked = ask.sites.find((site) => site.host === host);
-  if (asked === undefined || (change.kind === 'write' && !asked.write)) return model;
-  const picked: Partial<SiteChoice> = change.kind === 'kept' ? { kept: change.kept } : { write: change.write };
-  const sites = choice.sites.map((site) => (site.host === host ? { ...site, ...picked } : site));
-  return { ...model, choice: { ...choice, sites } };
+  const now = accessOf(choice.sites.find((site) => site.host === host));
+  if (asked === undefined) return model;
+  let picked: SiteChoice;
+  if (change.kind === 'skip') {
+    if (ask.writeNow !== true || now !== 'change') return model;
+    picked = { host, kept: true, write: true, ...(change.skip ? { writeNow: true } : {}) };
+  } else {
+    const { access } = change;
+    if (access === now || (access === 'change' && !asked.write)) return model;
+    picked = { host, kept: access !== 'off', write: access === 'change' };
+  }
+  return { ...model, choice: { ...choice, sites: choice.sites.map((site) => (site.host === host ? picked : site)) } };
 }
 
 /** What the page sends the extension's background: the person's answer (Allow, on a remote link's card, with the code
@@ -833,7 +925,7 @@ function cardAllow(
 
 /** Allow: the answer goes once, with the sites and length kept on a link that names its sites (on a remote link's card,
  * the typed code and a new agent's name too), and the page is `sending`, so a second click sends nothing; nothing while
- * the state does not offer it, no site is ticked, or a new agent's name is refused. */
+ * the state does not offer it, no site is kept, or a new agent's name is refused. */
 export function onAllow(model: PageModel): PageStep {
   const { shown, prompt, choice } = model;
   if (shown === 'local' || shown === 'local-all' || shown === 'first-write') {
@@ -881,12 +973,14 @@ export function onDifferent(model: PageModel): PageStep {
 /** One asked site as the page shows it. */
 export interface SiteRow {
   host: string;
-  kept: boolean;
-  /** Write as picked; only a site asked Write (`askedWrite`) has the menu. */
-  write: boolean;
-  askedWrite: boolean;
-  /** What its access gives, in words. */
-  words: string;
+  access: SiteAccess;
+  /** Whether the row offers Change: only a site asked Write. */
+  askedChange: boolean;
+  /** Where the site is, when that is this computer or a private network. */
+  note?: string;
+  /** Under a site set to Change, while the relay takes it (0.19.0): the tick that skips the second question, its words
+   * before the host. */
+  skip?: { text: string; ticked: boolean };
 }
 
 /** Everything the page draws for its state. Absent parts and buttons are hidden. */
@@ -896,17 +990,28 @@ export interface PageView {
   lead?: string;
   /** The reason Tabrika gives, as it gives it. */
   why?: string;
-  /** A remote link's card (0.12.0): its colour (the warning of a new key, the red of a look-alike name); the name its
-   * link gives (`calls itself …`) beside the one saved; the code field (its label, what is typed, the line under it, and
-   * `locked` once it matched or while it is checked); the name field (what it holds, why it is refused, the saved
-   * names it is checked against, `unchecked` until the page checked what it holds); the sentence over the sites. */
-  tone?: 'card' | 'warning' | 'danger';
+  /** A coloured box under the title, with a strong first line when it has one: the warning of a new key and of a first
+   * change, the red of a look-alike name, the green of an Allow. */
+  notice?: { tone: 'success' | 'warning' | 'danger'; head?: string; text: string };
+  /** A remote link's card (0.12.0): the name its link gives (`calls itself …`) beside the one saved; the code field (its
+   * label, what is typed, the line under it, and `locked` once it matched or while it is checked); the name field (what
+   * it holds, why it is refused, the saved names it is checked against, `unchecked` until the page checked what it
+   * holds). */
   calls?: string;
   code?: { label: string; value: string; note?: string; matched: boolean; locked: boolean };
   name?: { value: string; why?: string; taken: string[]; unchecked: boolean };
-  grant?: string;
-  /** The sites, their access and the length, on a link that names its sites. */
-  choice?: { sites: SiteRow[]; lengths: LengthOption[]; forMs: number; summary?: string };
+  /** The sites, their access and the length, on a link that names its sites: `words`, what the picks on offer give;
+   * `length`, the length picked; `changed`, what the person changed from the ask; `summary`, the sentence beside Allow
+   * (0.19.0), what it gives as the picks stand, its first word apart; none while Allow would give nothing. */
+  choice?: {
+    sites: SiteRow[];
+    words: string;
+    lengths: LengthOption[];
+    forMs: number;
+    length: string;
+    changed?: string;
+    summary?: { does: string; text: string };
+  };
   detail: string;
   /** Why Allow is off. */
   hint?: string;
@@ -917,7 +1022,7 @@ export interface PageView {
   /** "This is a different agent", on a look-alike name's red card. */
   different?: string;
   cancel?: boolean;
-  /** Allow does nothing: the state does not offer it yet, it was offered under `ARM_MS` ago, no site is ticked. */
+  /** Allow does nothing: the state does not offer it yet, it was offered under `ARM_MS` ago, no site is kept. */
   allowOff: boolean;
   /** Refuse does nothing yet: a local agent's ask shown under `ARM_MS` ago. */
   refuseOff?: boolean;
@@ -966,8 +1071,8 @@ export type CardShown =
 
 /** What a remote link's card shows of its agent, and what it offers. `shows`: the card drawn (`code-wrong` is drawn as
  * the card the code was typed on); `tone`: its colour; `calls`: "calls itself …"; `code`: the code field, its label and
- * the line under it; `name`: the name field and the name it starts with; `grant`: who asks for the sites, which show
- * with the length; `allow`: Allow shows; `offers`: it can turn on (a known agent, or a code that matched); `different`:
+ * the line under it; `name`: the name field and the name it starts with; `choice`: the sites show, with the length;
+ * `allow`: Allow shows; `offers`: it can turn on (a known agent, or a code that matched); `different`:
  * the button that says the agent is another one. */
 export interface CardView {
   shows: CardShown;
@@ -977,7 +1082,7 @@ export interface CardView {
   lead?: string;
   code?: { label: string; matched: boolean; note?: string };
   name?: { first: string };
-  grant?: string;
+  choice?: true;
   detail: string;
   hint?: string;
   allow: boolean;
@@ -1028,7 +1133,7 @@ export function cardFor(prompt: PairPrompt, now = new Date()): CardView | undefi
         shows,
         tone: 'card',
         title: `Waiting for ${calls} to connect…`,
-        grant: calls,
+        choice: true,
         detail:
           `In ${browser}. ${calls} works from another computer, through ${through}. Keep this tab open: nothing is ` +
           'shared until you click Allow, and Refuse ends it.',
@@ -1037,19 +1142,22 @@ export function cardFor(prompt: PairPrompt, now = new Date()): CardView | undefi
         offers: false,
         refuse: true,
       };
-    case 'known':
+    case 'known': {
       if (saved === undefined) return failed();
+      const day = card?.since === undefined || card.since === '' ? '' : `, on ${sinceText(card.since, now)}`;
       return {
         shows,
         tone: 'card',
-        title: `${saved}, known since ${sinceText(card?.since ?? '', now)}`,
+        title: `${saved} wants to use your browser`,
         ...besides(saved),
-        grant: saved,
+        lead: `You allowed it before${day}.`,
+        choice: true,
         detail: remote(saved),
         allow: true,
         offers: true,
         refuse: true,
       };
+    }
     case 'known-code':
       if (saved === undefined) return failed();
       return {
@@ -1059,7 +1167,7 @@ export function cardFor(prompt: PairPrompt, now = new Date()): CardView | undefi
         ...besides(saved),
         lead: 'Type the code it shows.',
         code: code(saved),
-        grant: saved,
+        choice: true,
         detail: remote(saved),
         hint: codeHint,
         allow: true,
@@ -1075,7 +1183,7 @@ export function cardFor(prompt: PairPrompt, now = new Date()): CardView | undefi
         lead: `Allow only if you asked for this link and ${calls} showed you this code.`,
         code: code(calls),
         name: { first: card?.clashWith === undefined ? defaultName(calls) : '' },
-        grant: calls,
+        choice: true,
         detail: remote(calls),
         hint: codeHint,
         allow: true,
@@ -1089,7 +1197,7 @@ export function cardFor(prompt: PairPrompt, now = new Date()): CardView | undefi
         title: `${calls} did not show who it is.`,
         lead: 'It may be an older Tabrika: ask its owner to update it.',
         code: code(calls),
-        grant: calls,
+        choice: true,
         detail: remote(calls),
         hint: codeHint,
         allow: true,
@@ -1246,9 +1354,11 @@ export function pageView(model: PageModel, now = new Date()): PageView {
   const armed = (view: PageView): PageView =>
     arming && model.armsAt !== undefined ? { ...view, allowOff: true, refuseOff: true, wakeAt: model.armsAt } : view;
   // The card before an agent's first change on a site (0.13.0), and how it ended.
+  const change = (at: string): PageView | undefined =>
+    firstWriteView(model.shown, { agent, browser, site: at, until }, arming ? model.armsAt : undefined);
   const site = prompt?.site;
   if (site !== undefined) {
-    const written = firstWriteView(model.shown, agent, site, until, arming ? model.armsAt : undefined);
+    const written = change(site);
     if (written !== undefined) return written;
   }
   switch (model.shown) {
@@ -1280,25 +1390,18 @@ export function pageView(model: PageModel, now = new Date()): PageView {
     case 'signature-bad':
     case 'stopped':
       return cardPage(model, model.shown, now);
+    // a card with no site names none: it is drawn, and answered, as any first-write card; `holding` (0.13.1) is its
+    // Allow waiting for the relay
     case 'first-write':
-      // a card with no site names none: it is drawn, and answered, as any first-write card
-      return (
-        firstWriteView('first-write', agent, 'this site', until, arming ? model.armsAt : undefined) ??
-        said('Checking this link…', '')
-      );
     case 'holding':
-      // a first change's Allow waiting for the relay (0.13.1), drawn as any first-write card's
-      return firstWriteView('holding', agent, 'this site', until, undefined) ?? said('Checking this link…', '');
+      return change('this site') ?? said('Checking this link…', '');
     // The check at Allow (0.13.1), over a link's page.
     case 'confirming':
-      return { ...said(CONFIRMING, 'Nothing is shared until you do.'), tone: 'card' };
+      return said(CONFIRMING, 'Nothing is shared until you do.');
     case 'failed':
-      return { ...said('Not confirmed. Nothing was paired.', 'Ask the agent for a new link.'), tone: 'card' };
+      return said('Not confirmed. Nothing was paired.', 'Ask the agent for a new link.');
     case 'unavailable':
-      return {
-        ...said(UNAVAILABLE, `To pair without it: right-click the Tabrika icon and untick ${OS_CHECK_TITLE}.`),
-        tone: 'card',
-      };
+      return said(UNAVAILABLE, `To pair without it: right-click the Tabrika icon and untick ${OS_CHECK_TITLE}.`);
     case 'restarted':
       return local
         ? said(
@@ -1340,10 +1443,14 @@ export function pageView(model: PageModel, now = new Date()): PageView {
       }
       const who = prompt?.card?.name ?? agent;
       return namesSites(prompt)
-        ? said(
-            `${who} can use ${sitesWords(prompt.sites)} until ${until}.`,
-            'End it any time from the Tabrika icon: right-click it and choose End. You can close this tab.',
-          )
+        ? {
+            ...said(
+              `${who} can start`,
+              'End it any time from the Tabrika icon: right-click it and choose End. You can close this tab.',
+            ),
+            lead: `In ${browser}, until ${until}.`,
+            notice: { tone: 'success', head: 'Allowed', text: allowedText(prompt) },
+          }
         : said(
             `${who} can now use ${browser}`,
             `Until ${until}. To end it sooner, right-click the Tabrika icon and choose End. You can close this tab.`,
@@ -1393,15 +1500,29 @@ export function pageView(model: PageModel, now = new Date()): PageView {
   }
 }
 
+/** What an Allow gave (0.19.0): what the agent does on its sites, and the sites it is asked about once more, those at
+ * Change whose second question the person's own tick does not skip. */
+function allowedText(prompt: PagePrompt & { sites: Site[] }): string {
+  const { does, text } = doesText(prompt.sites);
+  const changed = hostsOf(prompt.sites, true);
+  const skipped = changed.filter((host) => prompt.skipped?.includes(host) === true);
+  const asked = changed.filter((host) => !skipped.includes(host));
+  return [
+    `${does} ${text}. It works in background tabs.`,
+    ...(skipped.length === 0 ? [] : [`No second question on ${hostsText(skipped)}.`]),
+    ...(asked.length === 0 ? [] : [`You are asked once more at its first change on ${hostsText(asked)}.`]),
+  ].join(' ');
+}
+
 /** A remote link's card, with what the person typed and picked: Allow turns on only once the card offers it, `ARM_MS`
- * after it first did, with a site ticked and a new agent's name the page checked. */
+ * after it first did, with a site kept and a new agent's name the page checked. */
 function cardPage(model: PageModel, state: CardShown | 'code-wrong', now: Date): PageView {
   const prompt: PagePrompt = { ...(model.prompt ?? { tabId: -1, link: '' }), state };
   const card = cardFor(prompt, now) ?? cardFor({ ...prompt, state: 'signature-bad' }, now);
   if (card === undefined) return said('Checking this link…', '');
   const checking = model.checking !== undefined;
   const chosen =
-    card.grant !== undefined && namesSites(prompt) && model.choice !== undefined
+    card.choice === true && namesSites(prompt) && model.choice !== undefined
       ? siteChoice(prompt, model.choice)
       : undefined;
   const answer = card.allow ? cardAllow(model, prompt) : undefined;
@@ -1413,15 +1534,18 @@ function cardPage(model: PageModel, state: CardShown | 'code-wrong', now: Date):
       : !card.offers
         ? card.hint
         : chosen?.allowed === false
-          ? 'Tick at least one site, or Refuse'
+          ? PICK_ONE
           : nameWrong
             ? 'Pick another name to turn on Allow'
             : card.hint;
   return {
     title: card.title,
-    tone: card.tone,
     ...(card.calls === undefined ? {} : { calls: card.calls }),
-    ...(card.lead === undefined ? {} : { lead: card.lead }),
+    ...(card.lead === undefined
+      ? {}
+      : card.tone === 'card'
+        ? { lead: card.lead }
+        : { notice: { tone: card.tone, text: card.lead } }),
     ...(card.code === undefined
       ? {}
       : {
@@ -1447,9 +1571,7 @@ function cardPage(model: PageModel, state: CardShown | 'code-wrong', now: Date):
             ...(model.nameWhy === undefined ? {} : { why: model.nameWhy }),
           },
         }),
-    ...(chosen === undefined
-      ? {}
-      : { grant: `${card.grant} asks to use your sign-ins on these sites`, choice: chosen.view }),
+    ...(chosen === undefined ? {} : { choice: chosen.view }),
     detail: card.detail,
     ...(hint === undefined ? {} : { hint }),
     ...(card.allow ? { allow: 'Allow' } : {}),
@@ -1466,54 +1588,52 @@ function cardPage(model: PageModel, state: CardShown | 'code-wrong', now: Date):
  * Allow turns on `ARM_MS` after the card shows (`armsAt` while it waits). Undefined for a state it does not draw. */
 function firstWriteView(
   shown: PageShown,
-  agent: string,
-  site: string,
-  until: string,
+  { agent, browser, site, until }: { agent: string; browser: string; site: string; until: string },
   armsAt: number | undefined,
 ): PageView | undefined {
-  const card = (title: string, detail: string): PageView => ({ ...said(title, detail), tone: 'card' });
   switch (shown) {
     case 'first-write':
       return {
-        ...card(
-          `${agent} wants to change things on ${site} (save, edit, delete).`,
-          `Allow lets it change things there until its access ends at ${until}. Refuse keeps it to looking. With no ` +
-            'answer in 5 minutes it stays as it is and asks again later.',
-        ),
-        lead: 'Until now it could only look.',
-        allow: 'Allow',
-        refuse: 'Refuse',
+        ...said(`${agent} wants to change ${site}`, ''),
+        lead: `In ${browser}. Until now it could only look.`,
+        notice: {
+          tone: 'warning',
+          head: `It could then act as you there until ${until}`,
+          text: 'It could save, edit and delete. Without an answer in 5 minutes, it stays at Read and asks again later.',
+        },
+        allow: 'Allow changes',
+        refuse: 'Keep it at Read',
         allowOff: armsAt !== undefined,
         ...(armsAt === undefined ? {} : { wakeAt: armsAt }),
       };
     case 'allowed':
-      return card(
+      return said(
         `${agent} can now change things on ${site}.`,
         `Until its access ends at ${until}. You can close this tab.`,
       );
     case 'refused':
-      return card(`${agent} can still only look at ${site}.`, 'It was told. You can close this tab.');
+      return said(`${agent} can still only look at ${site}.`, 'It was told. You can close this tab.');
     case 'expired':
-      return card(
+      return said(
         `No answer, so ${agent} can still only look at ${site}.`,
         'It was told, and asks again the next time it tries to change something there. You can close this tab.',
       );
     case 'unknown':
-      return card(`${agent}'s access has ended.`, 'Nothing changed. You can close this tab.');
+      return said(`${agent}'s access has ended.`, 'Nothing changed. You can close this tab.');
     case 'confirming':
-      return card(CONFIRMING, 'Nothing changes until you do.');
+      return said(CONFIRMING, 'Nothing changes until you do.');
     case 'failed':
-      return card(
+      return said(
         `Not confirmed, so ${agent} can still only look at ${site}.`,
         'Nothing changed. It can ask again the next time it tries to change something there. You can close this tab.',
       );
     case 'unavailable':
-      return card(
+      return said(
         UNAVAILABLE,
         `To allow it without that: right-click the Tabrika icon and untick ${OS_CHECK_TITLE}. This card then asks again.`,
       );
     case 'holding':
-      return card(
+      return said(
         'Waiting for Tabrika to answer…',
         'Your Allow goes once it does, and nothing changes until then. If this stays, check that Tabrika runs ' +
           '(tabrika status in a terminal).',
@@ -1536,52 +1656,60 @@ function said(title: string, detail: string): PageView {
   return { title, detail, allowOff: false, locked: false };
 }
 
-/** The sites with the person's picks, the length menu, and what changed; `allowed`: what Allow would send holds a site. */
+/** Why Allow is off while every site is off. */
+const PICK_ONE = 'Turn on at least one site, or Refuse';
+
+/** The sites with the person's picks, the length menu, what changed, and the sentence beside Allow; `allowed`: what
+ * Allow would send holds a site. */
 function siteChoice(
-  prompt: PairPrompt & { sites: Site[] },
+  prompt: PagePrompt & { sites: Site[] },
   choice: GrantChoice,
 ): { view: NonNullable<PageView['choice']>; allowed: boolean } {
   const ask = askOf(prompt);
-  const sites = [...ask.sites].sort(byHost).map((asked): SiteRow => {
-    const picked = choice.sites.find(({ host }) => host === asked.host);
-    const write = asked.write && picked?.write === true;
-    const words = write ? WRITE_WORDS : READ_WORDS;
+  const sites = [...ask.sites].sort(byHost).map(({ host, write }): SiteRow => {
+    const picked = choice.sites.find((each) => each.host === host);
+    const access = accessOf(picked);
     return {
-      host: asked.host,
-      kept: picked?.kept === true,
-      write,
-      askedWrite: asked.write,
-      words: onOwnNetwork(asked.host) ? `${words}. ${OWN_NETWORK_WORDS}` : words,
+      host,
+      access,
+      askedChange: write,
+      ...(onOwnNetwork(host) ? { note: OWN_NETWORK_WORDS } : {}),
+      ...(access === 'change' && ask.writeNow === true
+        ? { skip: { text: SKIP_WORDS, ticked: picked?.writeNow === true } }
+        : {}),
     };
   });
-  const summary = changeText(ask, choice);
+  const changed = changeText(ask, choice);
+  const grant = narrow(ask, choice);
   return {
     view: {
       sites,
+      words: ask.sites.some(({ write }) => write) ? `${CHANGE_WORDS} ${READ_WORDS}` : READ_WORDS,
       lengths: lengthMenu(ask.askedForMs),
       forMs: choice.forMs,
-      ...(summary === undefined ? {} : { summary }),
+      length: lengthText(choice.forMs),
+      ...(changed === undefined ? {} : { changed }),
+      ...(grant === undefined ? {} : { summary: allowText(grant, prompt) }),
     },
-    allowed: narrow(ask, choice) !== undefined,
+    allowed: grant !== undefined,
   };
 }
 
 /** The ask of a link that names its sites: the sites with the person's picks, the length menu, and what changed. */
-function siteAsk(prompt: PairPrompt & { sites: Site[] }, choice: GrantChoice): PageView {
+function siteAsk(prompt: PagePrompt & { sites: Site[] }, choice: GrantChoice): PageView {
   const agent = prompt.agent ?? 'The agent';
-  const browser = profileText(prompt.browser);
   const { view, allowed } = siteChoice(prompt, choice);
   const detail =
     prompt.host === undefined
-      ? `In ${browser}. It works in background tabs in the 🪟 group, which close when its pairing ends. Nothing ` +
-        'happens until you click Allow; Refuse, or closing this tab, gives it nothing.'
-      : `In ${browser}. ${agent} works from another computer, through ${prompt.host}. Nothing happens until you ` +
-        'click Allow; Refuse, or closing this tab, gives it nothing.';
+      ? 'It works in background tabs in the 🪟 group, which close when its pairing ends. Nothing happens until you ' +
+        'click Allow; Refuse, or closing this tab, gives it nothing.'
+      : `${agent} works from another computer, through ${prompt.host}. Nothing happens until you click Allow; Refuse, ` +
+        'or closing this tab, gives it nothing.';
   return {
-    title: `${agent} asks to use your sign-ins on these sites`,
+    title: `${agent} wants to use your browser`,
     choice: view,
     detail,
-    ...(allowed ? {} : { hint: 'Tick at least one site, or Refuse' }),
+    ...(allowed ? {} : { hint: PICK_ONE }),
     allow: 'Allow',
     refuse: 'Refuse',
     allowOff: !allowed,

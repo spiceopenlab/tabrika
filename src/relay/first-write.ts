@@ -1,7 +1,8 @@
 // The first change on each Write site of a pairing (0.13.0), as the relay hears it from the browser profile that holds
 // the pairing: its ask, its Allow (which the computer confirms first while the check at Allow is on, allow-check.ts) and
-// how it ended. The browser's rules hold the site Read or lift it (the extension's first-write.ts), whatever the relay
-// hears; the relay keeps an Allow with the pairing and tells its agent.
+// how it ended; or the Allow of the link itself, whose tick skips that question on a site (0.19.0). The browser's rules
+// hold the site Read or lift it (the extension's first-write.ts and first-ticks.ts), whatever the relay hears; the relay
+// keeps an Allow with the pairing and tells its agent.
 import { whenText } from '../../extension/src/pairing.ts';
 import type { Event } from '../../extension/src/protocol.ts';
 import { osAsk, osWriteText } from './allow-check.ts';
@@ -35,6 +36,9 @@ export function firstWriteEvent(
   if (event.event === 'firstWriteAsk') {
     // a new ask: whatever the computer confirmed for an earlier one of this site no longer counts
     writeEnded(allow, id, site);
+    // the browser holds the site Read: an Allow kept here that it lost (a tick, as its worker stopped) goes, so that a
+    // Refuse counts and the agent hears the next Allow
+    allow.host.pairings.heldAtRead(id, site);
     log(`${pairing.agent}: ${browser.name} asks the person before its first change on ${site}`);
     return;
   }
@@ -68,6 +72,39 @@ export function keepWriteAllowed(allow: AllowState, browser: Browser, pairing: P
   if (!allow.host.pairings.allowWrite(pairing.id, site)) return;
   log(`${pairing.agent}: the person allowed its first change on ${site} in ${browser.name}`);
   tellPaired(allow, pairing, 'Tabrika.firstWriteAllowed', { site });
+}
+
+/** An Allow just recorded skips the second question on some of its Write sites (0.19.0), kept with the pairing as their
+ * first change allowed (pairing.ts, `answer`): the agent, which takes its token after the Allow, hears
+ * `Tabrika.firstWriteAllowed {site}` for each at the first command it sends (`pairedCommand`). */
+export function secondsSkipped(allow: AllowState, browser: Browser, pairing: Pairing): void {
+  const sites = pairing.writeAllowed ?? [];
+  if (sites.length === 0) return;
+  log(`${pairing.agent}: the person allowed its first change with the pairing in ${browser.name}: ${sites.join(', ')}`);
+  allow.untold.add(pairing.id);
+}
+
+/** A connection of pairing `id` sent a command: the first one that comes while the browser holds the pairing's sites has
+ * it hear each site whose first change was allowed with the pairing, and that the browser lifted (`readAgain`). */
+export function pairedCommand(allow: AllowState, id: string): void {
+  if (!allow.untold.has(id)) return;
+  const pairing = allow.host.pairings.live(id);
+  if (pairing !== undefined && allow.host.notHeld(pairing) !== undefined) return;
+  allow.untold.delete(id);
+  if (pairing === undefined) return;
+  for (const site of pairing.writeAllowed ?? []) tellPaired(allow, pairing, 'Tabrika.firstWriteAllowed', { site });
+}
+
+/** The browser said which Write sites of a pairing it lifted (`grantHeld`), before any command of the agent's is taken:
+ * a site kept here as allowed that it holds at Read goes back to Read here too. A tick is lost so when its worker
+ * stopped just after the click, or when two tabs of one link were answered differently: the person is then asked at the
+ * first change, and until then the agent gets no sign-in cookie of that site either. */
+export function readAgain(allow: AllowState, pairing: Pairing, lifted: readonly string[]): void {
+  for (const site of [...(pairing.writeAllowed ?? [])]) {
+    if (lifted.includes(site)) continue;
+    allow.host.pairings.heldAtRead(pairing.id, site);
+    log(`${pairing.agent}: its browser holds ${site} at Read: the person is asked at its first change there`);
+  }
 }
 
 /** The person clicked Allow on the first-write card of `site` (0.13.1; the extension sends it at every such Allow):
@@ -125,6 +162,7 @@ function writeEnded(allow: AllowState, id: string, site: string): void {
 
 /** Pairing `id` ended: each of its first changes' asks ends with it. */
 export function writesEnded(allow: AllowState, id: string): void {
+  allow.untold.delete(id);
   for (const site of [...(allow.asks.get(id)?.writes.keys() ?? [])]) writeEnded(allow, id, site);
 }
 

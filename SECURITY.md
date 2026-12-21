@@ -25,7 +25,8 @@ public issue for it.
   this computer in a form but the ones it sent itself), until it lapses or you end it, and your computer shows a
   notification at every Allow and every end.
 - **A pairing names its sites (0.11.0).** The agent asks for sites, each Read or Write, and a length of at most 7 days;
-  you may keep fewer sites, lower Write to Read, or pick another length, never more than it asked. A link that names no
+  you may keep fewer sites, lower Write to Read (the page's words are Change and Read, from 0.19.0), or pick another
+  length, never more than it asked. A link that names no
   sites pairs nothing. The browser holds the rules, not the agent: while the pairing lives, the agent's tabs (and only
   those: not yours, not another profile's) cannot open or send a request to a site that was not kept, a Read site gets
   only GET, HEAD and OPTIONS requests and no live socket from them, other sites give them only scripts, styles, images,
@@ -231,7 +232,9 @@ The notification at every Allow is how you see a pairing you did not make; end i
 Allow**, off until you tick it; it shows while it is on or while your computer can ask (a Mac's owner check, Touch ID or
 the login password; Windows Hello), never on Linux. With it on, the relay asks your computer's own check before it
 records an Allow: a pairing link's (a remote one once its code matched) and an agent's first change on a Write site. The
-prompt names the agent, the browser profile and the end of the pairing, and the relay runs only `/usr/bin/osascript`
+prompt names the agent, the browser profile, the end of the pairing and, from 0.19.0, the sites whose second question
+the Allow skips (one check covers them; past three, it names two and says how many more), and the relay runs only
+`/usr/bin/osascript`
 (LocalAuthentication) or the system's own PowerShell (`UserConsentVerifier`) by full path, with no shell, the words as
 an argument on a Mac and in the helper's environment on Windows, never in its script. A no, 60 seconds with no answer,
 or a helper that fails or answers anything else is a failed check: nothing is recorded. Turning it on asks the same
@@ -249,6 +252,17 @@ too, and such a program is out of scope (below).
   is out of scope, as before: it is you, to Tabrika. The words of the prompt come from the relay, so a program that can
   change the relay, or a person who passes the check without reading, can still allow. On a Mac the prompt may name
   osascript as the app that asks.
+
+**Who may talk to the extension as the Tabrika page.** From 0.19.0 the page the icon opens (`page/home.html`) can allow an
+agent's first change, end a pairing, forget an agent and switch the check at Allow, as the icon's menu and the cards
+do: by the same functions, with your computer's check where it is on, and with nothing they cannot do. The extension
+takes these messages only from that page of its own, at the top level, in the side panel (which no agent's debugger
+drives) or in a tab that no agent has, had or opened, and that no debugger drives; each message from a tab is checked
+again. The same message from a web page, a frame, another page or tab, or another extension does nothing. The page
+answers only a trusted click, once each, and Allow changes only 1.5 seconds after the ask shows. What a click does is
+read against how things stand at that moment: an ask answered elsewhere or a pairing that has ended gives nothing to
+do, and an answer names the ask you saw, so it never lands on a later one of the same agent and site. Names and sites are shown as text, cut to a bounded length, with characters that hide or reorder words taken out. A
+program that can click for you can click here too, as on every page of Tabrika; the check at Allow is what stops it.
 
 **A remote link is a secret until its agent connects.** Anyone who reads it first can pose as your browser to the agent
 (never as the agent to your browser, which needs the agent's own secret): the agent would then talk to them. Your page
@@ -307,8 +321,8 @@ extension can use its key, never read it (it is not extractable).
 
 **The first change on a Write site (0.13.0).** A Write site starts with the Read rules and is lifted only after you
 allow the agent's first change there: a blocked save, edit or delete raises a notification, whose click opens the ask in
-a new tab (never by itself, never in one of your own tabs). Allow lifts the Read rules on that site for the rest of the
-pairing; Refuse, or no answer in 5 minutes, keeps them, and the agent is told which. What it guards: a Write grant is not
+a new tab (never by itself, never in one of your own tabs). Allow changes lifts the Read rules on that site for the rest
+of the pairing; Keep it at Read, or no answer in 5 minutes, keeps them, and the agent is told which. What it guards: a Write grant is not
 used until you have seen the first change the agent tries on that site, so a pairing you allowed for another reason does
 not write on a site you did not look at. What it cannot do:
 
@@ -322,6 +336,28 @@ not write on a site you did not look at. What it cannot do:
   `api.example.com`. A request a Read site's page or another site's page starts, or one from your tabs, asks nothing.
 - _It does not tell you what the change is:_ the notification names the agent and the site, not the form or the data.
 
+**The tick that skips that question (0.19.0).** Under each site set to Change, the Allow page has a tick, off at first:
+"Skip the second question at its first change on" the site. With it, Allow counts as that site's first change allowed: it
+takes changes, and gives the agent its sign-in cookies, from the start. You give up the guard above on that site: nothing
+shows you the agent's first try there.
+
+- _Only your click lifts a site._ The tick travels in your own answer, and the extension lifts the Read rules on a site
+  only when it saw that tick in its own page's trusted click. The relay's list of pairings says nothing of it, and a
+  relay that says a site is allowed lifts nothing. The relay takes a tick only for a site the answer sets to Change, and
+  refuses the whole answer otherwise. It offers the tick itself: with an older relay the page never shows it.
+- _When in doubt, it asks._ The tick is kept in the extension's memory alone until the pairing is saved. If the extension
+  or the browser stops in between, or two tabs of the same link were answered differently, the site starts at Read and
+  you are asked at the first change. The relay keeps its own record of the sites you allowed, which decides about the
+  sign-in cookies: before the agent's first command it drops each site that the browser says it holds at Read.
+- _What a program running as you could do with it._ One that can click for you could tick and Allow in one go, where it
+  had to click twice before: the check at Allow stops it as it stops any Allow, and its prompt names the ticked sites,
+  in the relay's words. One that can change Tabrika's files on your disk could write in the relay's records that a site's
+  first change is allowed: the relay would then give the agent that site's sign-in cookies and take its cookie changes,
+  while your browser would still block the forms and saves. Both are out of scope, as below: such a program is you, to
+  Tabrika.
+- _What it could not do._ An agent reaches neither the page nor the tick: the page never shows in a tab an agent had, and
+  a script's click on it does nothing.
+
 **The meeting point's page never loads (0.13.0).** The extension sends a tab that is about to open a link of your
 meeting point (`/pair/…`) to its own page before the meeting point's page comes, carrying the link in the address, so no
 script of the meeting point runs there. What stays: the meeting point's server may still see the request for the link
@@ -333,7 +369,8 @@ page's load and its `history.replaceState`, the link's code sits in the page's a
 history may keep it, as it kept the meeting point's `#code` address before 0.13.0; a used or ended link's code opens
 nothing.
 
-**What the permissions read.** Tabrika asks for what it uses. 0.13.0 adds the first two, and 0.18.0 the third:
+**What the permissions read.** Tabrika asks for what it uses. 0.13.0 adds the first two, 0.18.0 the third, and 0.19.0 the
+fourth:
 
 - `notifications` shows the system notification of the first change on a Write site, and hears its click. It reads
   nothing from your computer.
@@ -344,6 +381,8 @@ nothing.
 - `contentSettings` reads and sets the browser's site settings, for the location, notifications, camera, microphone and
   clipboard of a paired agent's own sites alone, when the agent asks. Chrome gives the debugger that an extension uses
   none of its commands for that. It reads nothing until then, and no other setting.
+- `sidePanel` shows Tabrika's own page in the browser's side panel when you click its icon. It reads nothing, of the
+  browser or of a page.
 
 **A command-line agent reaches what you reach.** Through the `tabrika` command an agent may open local `file:` pages
 (the extension's "Allow access to file URLs") and upload any file you can read: an agent with a shell on your computer can
