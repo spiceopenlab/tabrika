@@ -204,6 +204,8 @@ export interface RelayOptions {
   meetingPoint?: MeetingPointSource;
   /** The hub at each host, as its devices reach this computer (0.21.0; tests pass one in memory). */
   homeHub?: (host: string) => HomeHub;
+  /** What sends a device's notification to its push service (0.24.0; push.ts): tests pass one that sends nothing. */
+  push?: typeof fetch;
   /** How long the relay waits for the browser's answer to an ask about a new local agent name (`LOCAL_ANSWER_MS`). */
   localAskMs?: number;
   /** How long a local agent's connection waits for the browser's answer before it is answered 503 (`LOCAL_HOLD_MS`). */
@@ -386,6 +388,7 @@ export class Relay {
       sendPairings: (browser) => this.sendPairings(browser),
       now: () => (options.clock ?? Date.now)(),
       allow: () => this.allow,
+      push: options.push ?? fetch,
     });
     const hubs = this.hubs.saved();
     this.pairings = new Pairings(

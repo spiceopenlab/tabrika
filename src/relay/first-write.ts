@@ -40,6 +40,7 @@ export function firstWriteEvent(
     // the browser holds the site Read: an Allow kept here that it lost (a tick, as its worker stopped) goes, so that a
     // Refuse counts and the agent hears the next Allow
     allow.host.pairings.heldAtRead(id, site);
+    askOf(allow, id).changes.set(site, { at: (allow.host.options.clock ?? Date.now)() });
     log(`${pairing.agent}: ${browser.name} asks the person before its first change on ${site}`);
     allow.host.writeMoved(browser, id, site);
     return;
@@ -55,6 +56,7 @@ export function firstWriteEvent(
   }
   // its ask ended with no Allow: a prompt still asking stops, and a confirmation not used goes
   writeEnded(allow, id, site);
+  allow.asks.get(id)?.changes.delete(site);
   const reason = event.reason === 'no answer' ? 'no answer' : 'refused';
   log(`${pairing.agent}: its first change on ${site} was not allowed in ${browser.name} (${reason})`);
   tellPaired(allow, pairing, 'Tabrika.firstWriteRefused', { site, reason });
@@ -75,6 +77,8 @@ export function keepWriteAllowed(
   by?: 'computer' | 'device',
 ): void {
   const ask = allow.asks.get(pairing.id);
+  // the browser opened the site, so its ask is over, whether or not the Allow is kept below
+  ask?.changes.delete(site);
   const check = ask?.writes.get(site);
   const signed = ask?.signed.has(site) === true || (typeof check === 'object' && 'signed' in check);
   const confirmed = (by !== 'device' && check === 'confirmed') || (by !== 'computer' && signed);

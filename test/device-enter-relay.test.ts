@@ -56,9 +56,10 @@ describe('a device that signs in', () => {
     const page = await phone.here();
     assert.deepEqual(page.heard, [{ t: 'sign' }]);
     await page.say(await phone.signs());
-    const { t, browsers, devices, ...rest } = await phone.home();
+    const { t, browsers, devices, push, ...rest } = await phone.home();
     // `writes` is there with none in it: the page knows it may answer a first change
     assert.deepEqual(rest, { device: 'iPhone', waiting: [], working: [], writes: [] });
+    assert.deepEqual(push, { key: rig.kept()?.[0]?.vapid?.key }, 'its notifications are off, and it may turn them on');
     assert.deepEqual(
       browsers.map(({ name, open }) => ({ name, open })),
       [{ name: 'Work laptop', open: true }],
@@ -85,6 +86,8 @@ describe('a device that signs in', () => {
       { t: 'refuse', link: link.id },
       { t: 'numbers' },
       { t: 'keep', pairing: link.id, site: 'crm.example.com' },
+      { t: 'seen' },
+      { t: 'push' },
       { t: 'hello', proof: randomSecret() },
       { t: 'nothing' },
     ]) {

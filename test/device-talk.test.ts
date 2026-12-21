@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { toBase64url } from '../extension/src/bytes.ts';
-import { type FromDevice, fromDevice, said, TALK_MAX, type ToDevice, toDevice } from '../src/relay/device-talk.ts';
+import {
+  ENDPOINT_MAX,
+  type FromDevice,
+  fromDevice,
+  pushId,
+  said,
+  TALK_MAX,
+  type ToDevice,
+  toDevice,
+} from '../src/relay/device-talk.ts';
 
 const filled = (size: number, byte: number): string => toBase64url(new Uint8Array(size).fill(byte));
 const raw = (value: unknown): Uint8Array =>
@@ -121,6 +130,9 @@ const HOME: ToDevice = {
 const WRITE = { pairing: ID, agent: 'research-bot', name: 'My bot', browser: OTHER, site: 'crm.example.com', until: T };
 const WAITS = { ...WRITE, state: 'open', ends: T, nonce: filled(16, 11) };
 
+/** Where a browser takes notifications, by its shape: whether it is an address of a push service is push.ts's to say. */
+const PUSH = { endpoint: 'https://push.example.com/x', p256dh: filled(65, 4), auth: filled(16, 5) };
+
 describe('what a device that was added and the relay say to each other', () => {
   it('is read as it was said', () => {
     for (const message of [
@@ -136,6 +148,10 @@ describe('what a device that was added and the relay say to each other', () => {
       { t: 'write', pairing: ID, site: 'crm.example.com', assertion: ASSERTION },
       { t: 'keep', pairing: ID, site: '[fd00::1]' },
       { t: 'numbers' },
+      { t: 'push', to: PUSH },
+      { t: 'push', to: { ...PUSH, endpoint: 'x'.repeat(ENDPOINT_MAX) } },
+      { t: 'push' },
+      { t: 'seen' },
       ALLOW,
     ] as FromDevice[]) {
       assert.deepEqual(fromDevice(said(message)), message);
@@ -145,6 +161,9 @@ describe('what a device that was added and the relay say to each other', () => {
       { t: 'no' },
       HOME,
       { ...HOME, writes: [] },
+      { ...HOME, push: { key: PUSH.p256dh } },
+      { ...HOME, push: { key: PUSH.p256dh, id: ID } },
+      { ...HOME, push: { key: PUSH.p256dh, id: ID, refused: true } },
       {
         ...HOME,
         writes: [
@@ -181,8 +200,17 @@ describe('what a device that was added and the relay say to each other', () => {
   });
 
   it('is read without a part it does not know, so that a page of an earlier version goes on with a later relay', () => {
-    const later = { ...HOME, later: [1], writes: [{ ...WAITS, later: { of: 1 } }] };
-    assert.deepEqual(toDevice(said(later as unknown as ToDevice)), { ...HOME, writes: [WAITS] });
+    const push = { key: PUSH.p256dh };
+    const later = { ...HOME, later: [1], writes: [{ ...WAITS, later: { of: 1 } }], push: { ...push, later: 1 } };
+    assert.deepEqual(toDevice(said(later as unknown as ToDevice)), { ...HOME, writes: [WAITS], push });
+    const more = { t: 'push', to: { ...PUSH, expirationTime: null }, email: 'me@example.com' };
+    assert.deepEqual(fromDevice(raw(more)), { t: 'push', to: PUSH });
+  });
+
+  it('names a push address by 16 bytes that say nothing of it', async () => {
+    assert.equal(await pushId('https://web.push.apple.com/x'), await pushId('https://web.push.apple.com/x'));
+    assert.match(await pushId('https://web.push.apple.com/x'), /^[\w-]{22}$/);
+    assert.notEqual(await pushId('https://web.push.apple.com/x'), await pushId('https://web.push.apple.com/y'));
   });
 
   it('fits one message with the longest sites a link may ask', () => {
@@ -209,6 +237,15 @@ describe('what a device that was added and the relay say to each other', () => {
       { t: 'write', pairing: 'all', site: 'crm.example.com', assertion: ASSERTION },
       { t: 'write', pairing: ID, site: 'A b', assertion: ASSERTION },
       { t: 'keep', pairing: ID },
+      { t: 'push', to: null },
+      { t: 'push', to: PUSH.endpoint },
+      { t: 'push', to: { ...PUSH, endpoint: '' } },
+      { t: 'push', to: { ...PUSH, endpoint: 7 } },
+      { t: 'push', to: { ...PUSH, endpoint: 'x'.repeat(ENDPOINT_MAX + 1) } },
+      { t: 'push', to: { ...PUSH, p256dh: filled(64, 4) } },
+      { t: 'push', to: { ...PUSH, p256dh: `${PUSH.p256dh}=` } },
+      { t: 'push', to: { ...PUSH, auth: filled(17, 5) } },
+      { t: 'push', to: { endpoint: PUSH.endpoint, p256dh: PUSH.p256dh } },
       { ...ALLOW, browser: undefined },
       { ...ALLOW, assertion: undefined },
       { ...ALLOW, name: 'a\nb' },
@@ -225,6 +262,11 @@ describe('what a device that was added and the relay say to each other', () => {
       { ...HOME, browsers: [{ id: OTHER, name: 'a\u202eb', open: true }] },
       { ...HOME, waiting: Array.from({ length: 101 }, () => ({ link: ID, agent: 'a', until: T })) },
       { ...HOME, working: [{ pairing: ID }] },
+      { ...HOME, push: null },
+      { ...HOME, push: {} },
+      { ...HOME, push: { key: filled(64, 4) } },
+      { ...HOME, push: { key: PUSH.p256dh, id: PUSH.endpoint } },
+      { ...HOME, push: { key: PUSH.p256dh, refused: false } },
       { ...HOME, writes: 'none' },
       { ...HOME, writes: [{ ...WAITS, nonce: 'x' }] },
       { ...HOME, writes: [{ ...WAITS, ends: undefined }] },

@@ -5,6 +5,19 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.24.0 (2026-12-22)
+
+- **Your phone can tell you when an agent waits.** On a phone or another device you added, open its page and turn on
+  **Tell me when an agent is waiting**. When an agent waits for an answer that device may give, and nobody answered in 10
+  seconds, it shows "An agent is waiting for your answer", whether or not the page is open. An iPhone or iPad needs the
+  page on its Home Screen first, and the page says how.
+- The message never names the agent or the site. It comes at most once each 30 seconds, once for each question, and not
+  for what you have in front of you on the page.
+- Your computer sends it itself, sealed for that device's browser, through that browser's own push service: Apple,
+  Google, Mozilla or Microsoft, and no other address. The hub never sees it (SECURITY.md).
+- Turn it off on the page, or remove the device. A phone that unsubscribed is turned off by itself.
+- Both the hub and your computer need 0.24.0 for it. With an older one, the page shows no such switch.
+
 ## 0.23.0 (2026-12-22)
 
 - **An agent's first change on a site can be answered on your phone.** When an agent you allowed from a phone or another

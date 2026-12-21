@@ -8,6 +8,7 @@ import { enterChallenge, type Signing } from '../../extension/src/device-allow.t
 import type { FromDevice, ToDevice } from '../../src/relay/device-talk.ts';
 import { AWAY, BROKEN, type Browser, Connection, EMAIL, MANY, NO_ROOM } from './connection.ts';
 import type { Home, Kept } from './kept.ts';
+import type { NoticesBrowser } from './notices-browser.ts';
 import { answerOf, answerOptions, computerIn, type OldPasskey, type PasskeyAnswer } from './passkey.ts';
 
 /** The waits before each new try, the last one for every later try; and those while the computer is away. */
@@ -27,6 +28,8 @@ export interface World extends Browser {
   kept: Kept;
   /** Whether the person looks at the page now. */
   seen(): boolean;
+  /** Its notifications (0.24.0), which notices.ts switches on and off. */
+  notices?: NoticesBrowser | undefined;
 }
 
 /** Why the last passkey did not count: the person, or the device, gave none; or it is none of Tabrika's. */
@@ -236,6 +239,12 @@ export class Entry {
     if (own === undefined) return;
     own.limit();
     void own.take(() => own.say(message));
+  }
+
+  /** Says one thing the computer may give no answer to: a connection is not ended for want of one. */
+  tell(message: FromDevice): void {
+    const own = this.#connection;
+    if (own !== undefined && this.in) void own.take(() => own.say(message));
   }
 
   async #heard(own: Connection, message: ToDevice): Promise<void> {

@@ -10,7 +10,7 @@ import type { Pairing } from './pairing.ts';
 /** The most sites a pairing names there, and the most entries of one list. */
 const SITES_SHOWN = 6;
 const LIST_MAX = 100;
-/** Room beside the lists, for the rest of the message. */
+/** Room beside the lists, for the rest of the message: what kind it is, and the device's notifications (0.24.0). */
 const SPARE = 256;
 /** The longest name, in characters: a number may follow it, and device-talk.ts reads 200 units at most. */
 const NAME_MAX = 80;
@@ -41,6 +41,10 @@ export const workingFor = ({ home, device }: Placed, { host }: AllowState): Pair
   host.pairings
     .allowed()
     .filter(({ remote, install }) => remote?.host === home.host && device.installs.includes(install ?? ''));
+
+/** Those of them this very device's passkey allowed: their first changes are its to answer (0.23.0). */
+export const allowedBy = (placed: Placed, allow: AllowState): Pairing[] =>
+  workingFor(placed, allow).filter(({ device }) => device?.credential === placed.device.credential);
 
 /** All of it, whole. `writes`: the first changes that wait, the most pressing first, then the last that ended, the
  * newest first. They are there even when there are none: that says the page may answer one. What is too long for one

@@ -2,7 +2,7 @@
 // object a message, each read whole by one of the two functions here. A message neither side knows, or one with a part
 // missing or of another shape, is undefined, and whoever read it closes the connection. One module for Node and the
 // page: nothing of `node:`.
-import { fromBase64url } from '../../extension/src/bytes.ts';
+import { fromBase64url, toBase64url } from '../../extension/src/bytes.ts';
 import { isNonce } from '../../extension/src/device-allow.ts';
 import { type DeviceFacts, goodName, isCredential } from '../../extension/src/device-knock.ts';
 import type { PairGrant, Site } from '../../extension/src/protocol.ts';
@@ -31,7 +31,9 @@ export interface TalkLink {
  * of a link: `open` (one it was given, or by its id alone one that waits already), `code` (the agent's code, typed),
  * `fresh` (new numbers for its Allow), `allow` (what the person kept, in which browser, signed: device-allow.ts) and
  * `refuse`; `stop`, a pairing; and `remove`, another device, signed. Of the first change on a site (0.23.0), and only
- * once a `home` told of some: `write`, allowed, signed; `keep`, it stays at Read; `numbers`, new ones for all of them. */
+ * once a `home` told of some: `write`, allowed, signed; `keep`, it stays at Read; `numbers`, new ones for all of them.
+ * Of the notifications (0.24.0), and only once a `home` said `push`: `push`, where to send them, or with no `to` that
+ * they are off; and `seen`, the person has the last `home` in front of them. */
 export type FromDevice =
   | { t: 'hello'; proof: string }
   | ({ t: 'knock'; proof: string } & DeviceFacts)
@@ -46,7 +48,36 @@ export type FromDevice =
   | { t: 'remove'; credential: string; assertion: Assertion }
   | { t: 'write'; pairing: string; site: string; assertion: Assertion }
   | { t: 'keep'; pairing: string; site: string }
-  | { t: 'numbers' };
+  | { t: 'numbers' }
+  | { t: 'push'; to?: PushTo }
+  | { t: 'seen' };
+
+/** Where a device's browser takes notifications (0.24.0), as its own push service gave it: the address, the browser's
+ * public key (P-256, 65 bytes) and its secret (16 bytes), both in base64url. Read here by its shape alone: which
+ * addresses are taken is push.ts's. */
+export interface PushTo {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+/** The longest address of a push service that is read. */
+export const ENDPOINT_MAX = 1024;
+
+/** The name of a push address, which says nothing of it: 16 bytes of its SHA-256, as both sides make it. */
+export async function pushId(endpoint: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+  return toBase64url(new Uint8Array(hash).slice(0, 16));
+}
+
+/** The notifications of this device, as the computer has them. `key`: the public key (P-256, 65 bytes in base64url) the
+ * browser is to subscribe with; `id`: the `pushId` of the address held, none while they are off; `refused`: the address
+ * the page just gave is not one of the push services Tabrika sends to. */
+export interface TalkPush {
+  key: string;
+  id?: string;
+  refused?: true;
+}
 
 /** A browser of this computer that holds the device. `id`: this connection's own name for it. */
 export interface TalkBrowser {
@@ -94,6 +125,8 @@ export interface TalkHome {
   devices: { credential: string; name: string; added: string; used: string; own: boolean }[];
   /** The first changes that wait for this device, and the last that ended: none from a relay older than 0.23.0. */
   writes?: TalkWrite[];
+  /** Notifications on this device: none from a relay older than 0.24.0, nor while it cannot make a key. */
+  push?: TalkPush;
 }
 
 /** A browser that may take a link's Allow: what it holds of the agent's key (`known`, or nothing for a new agent), and
@@ -159,6 +192,9 @@ export type ToDevice =
 
 const PROOF_BYTES = 32;
 const SALT_BYTES = 16;
+/** A P-256 public key as one point, and the secret a browser gives with its push address. */
+const POINT_BYTES = 65;
+const PUSH_SECRET_BYTES = 16;
 /** The longest public key, SPKI DER in base64url: device-knock.ts reads it whole. */
 const KEY_TEXT_MAX = 1366;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
@@ -292,10 +328,30 @@ export function fromDevice(message: Uint8Array): FromDevice | undefined {
     case 'keep':
       return isId(pairing) && isHost(said.site) ? { t, pairing, site: said.site } : undefined;
     case 'numbers':
+    case 'seen':
       return { t };
+    case 'push': {
+      if (said.to === undefined) return { t };
+      const to = pushToIn(said.to);
+      return to === undefined ? undefined : { t, to };
+    }
     default:
       return undefined;
   }
+}
+
+/** Where notifications go, by its shape: an address of a bounded length, and keys of the right size. */
+export function pushToIn(value: unknown): PushTo | undefined {
+  const { endpoint, p256dh, auth } = partsOf(value);
+  if (typeof endpoint !== 'string' || endpoint === '' || endpoint.length > ENDPOINT_MAX) return undefined;
+  return isBytes(p256dh, POINT_BYTES) && isBytes(auth, PUSH_SECRET_BYTES) ? { endpoint, p256dh, auth } : undefined;
+}
+
+function pushIn(value: unknown): TalkPush | undefined {
+  const { key, id, refused } = partsOf(value);
+  if (!isBytes(key, POINT_BYTES) || (id !== undefined && !isId(id))) return undefined;
+  if (refused !== undefined && refused !== true) return undefined;
+  return { key, ...(id === undefined ? {} : { id }), ...(refused === undefined ? {} : { refused }) };
 }
 
 function knockIn({ name, credential, alg, key, shared }: Parts, proof: string): FromDevice | undefined {
@@ -366,10 +422,17 @@ function homeIn({ device, ...lists }: Parts): TalkHome | undefined {
   );
   if (!goodName(device) || browsers === undefined || waiting === undefined) return undefined;
   if (working === undefined || devices === undefined) return undefined;
-  const home = { device, browsers, waiting, working, devices };
-  if (lists.writes === undefined) return home;
-  const writes = listOf(lists.writes, writeIn);
-  return writes === undefined ? undefined : { ...home, writes };
+  const [writes, push] = [
+    lists.writes === undefined ? undefined : listOf(lists.writes, writeIn),
+    lists.push === undefined ? undefined : pushIn(lists.push),
+  ];
+  if ((lists.writes !== undefined && writes === undefined) || (lists.push !== undefined && push === undefined))
+    return undefined;
+  return {
+    ...{ device, browsers, waiting, working, devices },
+    ...(writes === undefined ? {} : { writes }),
+    ...(push === undefined ? {} : { push }),
+  };
 }
 
 function writeIn({ pairing, agent, name, browser, site, until, state, ...more }: Parts): TalkWrite | undefined {

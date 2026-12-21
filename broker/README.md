@@ -11,10 +11,11 @@ browser, or wants to add a phone, deploys this on their own Cloudflare account, 
   10 minutes after it was made.
 - **For a phone or another browser**, it serves the page that device opens, checks the email it signs in with, and
   passes sealed bytes between that page and the person's computer. From 0.22.0 an agent's link opened there has a
-  button, **Allow from this device**. One Durable Object holds each computer that adds devices: it keeps the hash of a
-  secret and the hash of an email, never the email. It deletes itself with the last device, 10 minutes after it was made
-  when none was added, or 90 days after the computer was last there. Until its owner sets the sign-in below, it answers
-  no device, and pairs as before.
+  button, **Allow from this device**. From 0.24.0 that page can switch on notifications: the hub serves the files they
+  need, and the person's computer sends each one itself, so none passes here. One Durable Object holds each computer
+  that adds devices: it keeps the hash of a secret and the hash of an email, never the email. It deletes itself with the
+  last device, 10 minutes after it was made when none was added, or 90 days after the computer was last there. Until its
+  owner sets the sign-in below, it answers no device, and pairs as before.
 
 The files:
 
@@ -48,6 +49,12 @@ The files:
 - Every address of a device (`/device`) needs a sign-in by email, and the Worker checks it itself: the token Cloudflare
   Access signs, its signature, its team, its application and its end. No header that only names an email is read. So the
   Worker's second address (`workers.dev`) opens nothing either.
+- What it answers with no sign-in, beside `/v1/`, is the same for everyone and says nothing of anyone: an invite's page
+  (`/add`, `/add.js`), a link's two pages (`/pair/<id>`, `/here.js`), the kit's files (`/kit/`), and from 0.24.0 what a
+  phone's browser asks for by itself. That is the manifest and the icons of the Home Screen (`/app.webmanifest`,
+  `/icons/`), and the script that shows a notification with the page closed (`/push.js`), which says one constant
+  sentence whatever comes to it, and may fetch nothing. When the phone's browser ends its address by itself, that script
+  asks the browser for another, and the page gives it to the person's computer the next time it is opened.
 - A device's socket opens for this server's own page alone, for the email the first device came with, at most 32 at once
   and 10 minutes each. A signed-in device that reaches a room is still a stranger to the computer until its person types
   its code there, and each time after that until its passkey answered.
@@ -73,23 +80,28 @@ From a terminal instead of the button, in this folder: `pnpm dlx wrangler@4.175.
 `pnpm dlx wrangler@4.175.0 delete --name tabrika-pair`; every pairing made through it then ends, and
 `tabrika meeting-point --off <its address>` stops your browsers waiting for its links.
 
-## Update a hub you deployed before (0.23.0)
+## Update a hub you deployed before (0.24.0)
 
 A hub updates by itself only where someone set that up (below, "A hub that updates itself"). One from before 0.22.0 works as it did, and has no **Allow from this device**; one from
-before 0.23.0 does not show an agent's first change on the phone:
+before 0.23.0 does not show an agent's first change on the phone; one from before 0.24.0 cannot switch on notifications:
 
 1. In this folder of a newer clone of this repository: `pnpm dlx wrangler@4.175.0 login`, then
    `pnpm dlx wrangler@4.175.0 deploy`. It asks nothing. A hub from before 0.21.0 gets its second Durable Object by
    itself.
 2. Change nothing in Cloudflare. The two settings of the sign-in stay, the application in Access covers what it did (the
    new pages, `/pair/<id>?here=1` and `/here.js`, come before the sign-in), your devices stay added, and pairings go on.
-   Never add `/pair` to that application: agents' links would ask everyone for an email.
+   Never add `/pair` to that application: agents' links would ask everyone for an email. Nor `/push.js`,
+   `/app.webmanifest` or `/icons` (0.24.0): a phone's browser asks for them with no sign-in, and would then show no
+   notification, and no icon on the Home Screen.
 3. Deployed with the button? It made a Git repository of yours, and Cloudflare deploys that one again at each push to
    it. Put the newer files there too, or the next push brings the older hub back.
 4. Check it: `pnpm smoke-broker <its address>` from the clone's root. Every line says `ok`; on an older hub, `its button
-   allows from a device` says `FAIL`.
+   allows from a device` says `FAIL`, and on one from before 0.24.0, `the script of the notifications comes with no
+   sign-in` does.
 5. On a phone you added, open an agent's link: the page has the button **Allow from this device**. The first time, it
    asks for the passkey you made as you added the phone, to find your computer. Nothing is added again.
+6. The page a phone has open is the older one until it is loaded again. From 0.24.0 its list at `/device` has
+   **Notifications** at the end.
 
 The hub and the computer need not be updated together. Nothing is lost while they differ:
 
@@ -99,6 +111,8 @@ The hub and the computer need not be updated together. Nothing is lost while the
 | 0.22.0        | 0.21.0        | The same in the browser with Tabrika, and for adding and removing. On a phone the button is there, but after the sign-in the page says that the computer did not let it in, and to update its Tabrika: run `tabrika update` there, then ask the agent for a new link. |
 | before 0.23.0 | 0.23.0        | An agent's first change is asked on the computer alone, as before: the phone says nothing of it. Everything else works. Update the hub.                                                                                                                               |
 | 0.23.0        | before 0.23.0 | The same: the phone shows no question, and your computer asks. Run `tabrika update` there.                                                                                                                                                                            |
+| before 0.24.0 | 0.24.0        | No **Notifications** on the phone's page. Everything else works. Update the hub.                                                                                                                                                                                      |
+| 0.24.0        | before 0.24.0 | The same: the page shows no switch for a computer that cannot send any. Run `tabrika update` there.                                                                                                                                                                   |
 
 ## A hub that updates itself
 

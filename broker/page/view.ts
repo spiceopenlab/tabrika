@@ -9,7 +9,8 @@ export type Act =
   | { does: 'open'; link: string }
   | { does: 'stop'; pairings: readonly string[] }
   | { does: 'ask-removal'; credential: string }
-  | { does: 'allow-write' | 'keep-write'; pairing: string; site: string };
+  | { does: 'allow-write' | 'keep-write'; pairing: string; site: string }
+  | { does: 'notices'; on: boolean };
 
 /** A button. `key`: what it means; `about`: what of, for a screen reader; `off`: it answers nothing now; `busy`: it was
  * pressed, and waits. */
@@ -43,6 +44,18 @@ export interface Lists {
   working: Row[];
   stopAll?: Press | undefined;
   devices: Row[];
+  notices?: NoticesCard | undefined;
+}
+
+/** The card of this device's notifications (0.24.0). `toggle`: its switch, not there where they need the page on the
+ * Home Screen first; `blocked`: it cannot be turned here; `text`: what to do first; `status`: what is on its way, or,
+ * `wrong`, why it was not done and what to do. */
+export interface NoticesCard {
+  key: string;
+  toggle?: { on: boolean; blocked: boolean; hint: string; press: Press } | undefined;
+  text?: string | undefined;
+  status?: string | undefined;
+  wrong: boolean;
 }
 
 /** The browsers of the computer: those that may take this Allow, then the others, with why not. */

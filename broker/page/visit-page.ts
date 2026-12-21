@@ -2,9 +2,11 @@
 // visit-words.ts says with the design kit's parts, and passes the person's clicks on. It takes in text alone, as text,
 // and only a trusted click counts: a press does what its button said, and nothing the person did not see.
 import { byId, element, List, type Part, say, sayOrHide, setButton } from '../../extension/page/parts.ts';
-import { browser, drawBox, drawTitle, HOME, onReturn, passkeys, SIGN_OUT, toTitle } from './browser.ts';
+import { browser, drawBox, drawTitle, HOME, noticesParts, onReturn, passkeys, SIGN_OUT, toTitle } from './browser.ts';
 import { ChoicePart } from './choice-part.ts';
 import type { Kept } from './kept.ts';
+import { noticesBrowser } from './notices-browser.ts';
+import { noticesCards } from './notices-part.ts';
 import type { Act, Press, Row, VisitView } from './view.ts';
 import { Visit, type Visited } from './visit.ts';
 import { visitView } from './visit-words.ts';
@@ -35,6 +37,7 @@ export function startVisit(kind: Kind, kept: Kept): void {
       passkeys,
       kept,
       seen: () => document.visibilityState === 'visible',
+      notices: noticesBrowser(noticesParts, kind.noun),
     },
     (visited) => {
       last = visited;
@@ -56,6 +59,7 @@ export function startVisit(kind: Kind, kept: Kept): void {
   const inDialog = new List(byId('dialog-buttons'), (first: Press) => button(first, false));
   const stopAll = new List(byId('stop-all'), (first: Press) => button(first, true));
   const writes = writeCards(byId('writes'), (first) => button(first, false));
+  const notices = noticesCards(byId('notices'), act);
   const [waiting, working, devices] = ['waiting', 'working', 'devices'].map((id) => new List(byId(id), () => row()));
 
   // ---- what a press does -------------------------------------------------------------------------------------------
@@ -94,6 +98,7 @@ export function startVisit(kind: Kind, kept: Kept): void {
     else if (to.does === 'keep-device') visit.keepDevice();
     else if (to.does === 'allow-write') void visit.allowChange(to.pairing, to.site);
     else if (to.does === 'keep-write') visit.keepChange(to.pairing, to.site);
+    else if (to.does === 'notices') visit.notices(to.on);
     else if (to.does === 'copy') void copy();
     else if (to.does === 'sign-in') location.assign(HOME);
     else if (to.does === 'other-email') location.assign(SIGN_OUT);
@@ -196,6 +201,7 @@ export function startVisit(kind: Kind, kept: Kept): void {
     working?.draw(lists?.working ?? []);
     devices?.draw(lists?.devices ?? []);
     stopAll.draw(lists?.stopAll === undefined ? [] : [lists.stopAll]);
+    notices.draw(lists?.notices === undefined ? [] : [lists.notices]);
     byId('waiting-none').hidden = lists === undefined || lists.waiting.length > 0;
     byId('working-none').hidden = lists === undefined || lists.working.length > 0;
   }

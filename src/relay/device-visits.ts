@@ -1,8 +1,9 @@
 // A device the person added that comes back (0.22.0): its page opens a connection through the hub (home-room.ts), says it
 // is there, and signs in with its passkey. Then it sees what waits on the person and which agents work in its browsers
-// (device-home.ts), stops one, takes another device off the list, allows an agent (device-links.ts), and answers the first
-// change of one it allowed (device-writes.ts, 0.23.0). A connection that has not signed in hears `sign` or `no`, and
-// nothing else. Entering is no Allow: each has a signature of its own.
+// (device-home.ts), stops one, takes another device off the list, allows an agent (device-links.ts), answers the first
+// change of one it allowed (device-writes.ts, 0.23.0), and says where it takes a notification when an agent waits
+// (device-notices.ts, 0.24.0). A connection that has not signed in hears `sign` or `no`, and nothing else. Entering is no
+// Allow: each has a signature of its own.
 //
 // Nothing here keeps a timer: `sweep`, every second, says what changed, closes what took too long and drops the devices
 // nobody used for 90 days. No log holds an answer of a passkey, a channel's hash, a number or a browser's account.
@@ -14,7 +15,8 @@ import type { AllowState, DeviceHolder, DeviceKey, WriteEnd } from './allow-stat
 import type { Browser } from './browser.ts';
 import { homeView, shownName, workingFor } from './device-home.ts';
 import { DeviceLinks } from './device-links.ts';
-import { isLater, keyOf, type Placed, partsOf, signingOf, takesDevices, Visit } from './device-visit.ts';
+import { DeviceNotices } from './device-notices.ts';
+import { type Facts, isLater, keyOf, type Placed, partsOf, signingOf, takesDevices, Visit } from './device-visit.ts';
 import { DEVICE_REMOVED, stoppedFrom } from './device-words.ts';
 import { DeviceWrites } from './device-writes.ts';
 import { type HeldDevice, type Home, type HomeList, isHomeOf, namesHeld } from './devices.ts';
@@ -49,12 +51,15 @@ export interface VisitsHost {
   /** Every browser hears the list of devices. */
   tellAll(): void;
   now(): number;
+  /** What sends a notification to a push service (0.24.0). */
+  readonly push: typeof fetch;
 }
 
 export class DeviceVisits {
   private readonly host: VisitsHost;
   private readonly links: DeviceLinks;
   private readonly writes: DeviceWrites;
+  private readonly notices: DeviceNotices;
   /** The connections that have not signed in, by their room. */
   private readonly unsigned = new Map<DeviceConnection, string>();
   /** Those that did, the oldest first. */
@@ -84,6 +89,14 @@ export class DeviceVisits {
       sayAgain: (visit) => this.sayAgain(visit),
       wrong: (visit) => this.wrong(visit),
       count: (visit, count) => this.count(visit, count),
+    });
+    this.notices = new DeviceNotices({
+      ...{ inside: this.inside, links: this.links, homes: host.homes, browsers: host.browsers, push: host.push },
+      allow: () => host.allow(),
+      now: () => host.now(),
+      placed: (device) => this.placed(device),
+      learn: (placed, facts) => this.ask(placed, facts, host.browsers),
+      sayAgain: (visit) => this.sayAgain(visit),
     });
   }
 
@@ -176,6 +189,7 @@ export class DeviceVisits {
       this.change(visit, { used: new Date(this.host.now()).toISOString() });
       this.host.tellAll();
     }
+    this.notices.entered(visit);
     this.learn(visit)
       .then(() => this.writes.look([visit]))
       .then(() => {
@@ -193,7 +207,8 @@ export class DeviceVisits {
       visit.connection.close();
       return;
     }
-    if (request.t === 'stop') this.stopOne(visit, request.pairing);
+    if (request.t === 'push' || request.t === 'seen') this.notices.asked(visit, request);
+    else if (request.t === 'stop') this.stopOne(visit, request.pairing);
     else if (request.t === 'remove') await this.remove(visit, request);
     else if (request.t === 'write' || request.t === 'keep' || request.t === 'numbers')
       await this.writes.asked(visit, request);
@@ -260,6 +275,7 @@ export class DeviceVisits {
       if (this.writes.over(visit)) visit.dirty = true;
       if (visit.dirty) this.say(visit);
     }
+    this.notices.sweep();
     const now = this.host.now();
     const since = ago(now, this.lookedAt);
     if (since < USED_MS) return;
@@ -293,7 +309,7 @@ export class DeviceVisits {
     if (dropped) this.host.tellAll();
   }
 
-  /** Whether a device has a link or a first change open now: newer code waits for its person. */
+  /** Whether a device has a link or a first change open now: newer code waits for its person, and for no notification. */
   get busy(): boolean {
     return [...this.inside].some(
       (visit) => [...visit.looks.values()].some(({ live }) => live) || this.writes.waits(visit),
@@ -326,6 +342,7 @@ export class DeviceVisits {
 
   /** The relay closes: settles once every connection is closed. */
   async stop(): Promise<void> {
+    this.notices.stop();
     const all = [...this.unsigned.keys(), ...[...this.inside].map(({ connection }) => connection)];
     for (const connection of all) connection.close();
     await Promise.all(all.map(({ ended }) => ended));
@@ -404,7 +421,11 @@ export class DeviceVisits {
     const placed = this.placed(visit);
     if (!visit.ready || placed === undefined || ago(now, visit.toldAt) < HOME_MS) return;
     visit.dirty = false;
-    const home = homeView(placed, visit, this.host.allow(), this.links.waiting(visit), this.writes.told(visit));
+    const push = this.notices.told(visit);
+    const home = {
+      ...homeView(placed, visit, this.host.allow(), this.links.waiting(visit), this.writes.told(visit)),
+      ...(push === undefined ? {} : { push }),
+    };
     const told = JSON.stringify(home);
     if (told === visit.told) return;
     Object.assign(visit, { told, toldAt: now });
@@ -416,8 +437,11 @@ export class DeviceVisits {
    * not answer, or whose hub is off, takes nothing from it. */
   private async learn(visit: Visit, browsers: readonly Browser[] = this.host.browsers): Promise<void> {
     const placed = this.placed(visit);
-    if (placed === undefined) return;
-    const { home, device } = placed;
+    if (placed !== undefined) await this.ask(placed, visit.facts, browsers);
+  }
+
+  /** The same for a device, whether or not it has a connection: `facts` is what is known of its browsers. */
+  private async ask({ home, device }: Placed, facts: Map<Browser, Facts>, browsers: readonly Browser[]): Promise<void> {
     const its = browsers.filter((browser) => takesDevices(browser) && device.installs.includes(browser.install));
     const args = { hub: home.hub, credential: device.credential };
     await Promise.all(
@@ -425,10 +449,10 @@ export class DeviceVisits {
         const answer: unknown = await browser.link.request('deviceEntered', args, FACTS_MS).catch(() => undefined);
         const { name, newAgents } = partsOf(answer);
         if (typeof name !== 'string' || typeof newAgents !== 'boolean' || !this.host.browsers.includes(browser)) {
-          visit.facts.delete(browser);
+          facts.delete(browser);
           return;
         }
-        visit.facts.set(browser, { name: shownName(name), newAgents });
+        facts.set(browser, { name: shownName(name), newAgents });
         this.keepName(home.room, browser.install, shownName(name));
       }),
     );
@@ -438,7 +462,7 @@ export class DeviceVisits {
 
   /** Its device and home as they are now: none once it was removed, or its hub is not saved, or knows this computer no
    * more. */
-  private placed({ room, credential }: Pick<Visit, 'room' | 'credential'>): Placed | undefined {
+  private placed({ room, credential }: DeviceKey): Placed | undefined {
     const home = this.host.homes.byRoom(room);
     const device = home?.devices.find((each) => each.credential === credential && each.pending === undefined);
     if (home === undefined || device === undefined || home.lost) return undefined;

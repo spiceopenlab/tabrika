@@ -13,7 +13,7 @@ import { assertionHolds } from '../../extension/src/webauthn.ts';
 import { KEY_ASK_MS } from './allow.ts';
 import type { AllowState, WriteEnd } from './allow-state.ts';
 import type { Browser } from './browser.ts';
-import { shownName, workingFor } from './device-home.ts';
+import { allowedBy, shownName } from './device-home.ts';
 import type { Drawn } from './device-look.ts';
 import { type TalkWrite, WRITE_FAILED } from './device-talk.ts';
 import { answersWrites, isLater, keyOf, type Placed, partsOf, signingOf, type Visit } from './device-visit.ts';
@@ -117,8 +117,7 @@ export class DeviceWrites {
   /** The live pairings this device's own passkey allowed: no other is shown there, or answered from there. */
   private its(visit: Visit): Pairing[] {
     const placed = this.host.placed(visit);
-    if (placed === undefined) return [];
-    return workingFor(placed, this.host.allow()).filter(({ device }) => device?.credential === visit.credential);
+    return placed === undefined ? [] : allowedBy(placed, this.host.allow());
   }
 
   private one(visit: Visit, id: unknown): Pairing | undefined {

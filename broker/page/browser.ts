@@ -3,6 +3,7 @@
 import { byId, say } from '../../extension/page/parts.ts';
 import { newKeyPair } from '../../src/relay/noise.ts';
 import type { Browser, Hears, Line, Who } from './connection.ts';
+import type { NoticesParts } from './notices-browser.ts';
 import type { MadePasskey, NewPasskey, OldPasskey, PasskeyAnswer } from './passkey.ts';
 
 export const HOME = '/device';
@@ -65,6 +66,16 @@ export const passkeys =
         create: async (ask: NewPasskey) => (await credentials.create(ask)) as unknown as MadePasskey | null,
         get: async (ask: OldPasskey) => (await credentials.get(ask)) as unknown as PasskeyAnswer | null,
       };
+
+/** What the browser has for notifications. An iPhone says in a word of its own that a page came from its Home Screen. */
+export const noticesParts: NoticesParts = {
+  workers: 'serviceWorker' in navigator ? navigator.serviceWorker : undefined,
+  asks: 'Notification' in globalThis ? Notification : undefined,
+  pushes: 'PushManager' in globalThis,
+  home:
+    matchMedia('(display-mode: standalone)').matches ||
+    (navigator as Navigator & { standalone?: unknown }).standalone === true,
+};
 
 /** The classes of a coloured box, by its tone. */
 export const BOX_LOOKS = {

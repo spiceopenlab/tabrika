@@ -81,11 +81,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.23.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.24.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `node scripts/smoke.ts chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.23.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.24.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -190,7 +190,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.23.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.24.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -490,8 +490,8 @@ there until you have seen its first try:
 - **Keep it read-only**, or **no answer in 5 minutes**, keeps the site at Read, and the agent is told which. After no
   answer, a later try may ask you again, but never sooner than 10 minutes after the ask; after **Keep it read-only**, the
   site stays at Read for the rest of the pairing.
-- **From your phone (0.23.0):** an agent you allowed on a phone or another browser asks there too, while that page is
-  open (below). The first answer counts, wherever you give it.
+- **From your phone (0.23.0):** an agent you allowed on a phone or another browser asks there too, on that device's page
+  (below), and from 0.24.0 the device can tell you with that page closed. The first answer counts, wherever you give it.
 - **To answer it in advance (0.19.0)**, tick **Skip the second question at its first change on (the site)**, under that
   site on the Allow page. It is off at first, one per site set to Change, and Allow then counts for that site's first
   change too: the agent can save, edit and delete there, and read the site's sign-in cookies, from the start, with no
@@ -640,7 +640,8 @@ and answers no device.
 
 **Deployed before 0.22.0?** A link opened on a phone has no **Allow from this device** there until whoever runs the
 meeting point deploys it once more: two commands, no setting to change, and the phones you added stay
-([broker/README.md](broker/README.md#update-a-hub-you-deployed-before-0220)). Until then everything else works as before.
+([broker/README.md](broker/README.md#update-a-hub-you-deployed-before-0240)). Until then everything else works as before.
+One from before 0.24.0 needs the same for the notifications on a phone (below).
 
 **Adding a phone or another browser (0.21.0).** You add it to a hub once, and it can then allow an agent from where you
 are (0.22.0, below). Tabrika's page lists them under **Phones and other browsers**, for the hubs that are on in this
@@ -698,12 +699,38 @@ until when it could then act as you there.
 - **Allow changes** asks for your face, your finger or your code, and opens that one site to that agent, as the same
   button on the computer does. **Keep it read-only** asks for nothing. Your computer's own check at Allow is not asked too:
   the phone's stands for it.
-- The page has to be open, at the meeting point's `/device` address: the phone does not notify you yet. The question waits
-  5 minutes, and the agent is told how it ended.
+- It is on the page at the meeting point's `/device` address. The question waits 5 minutes, and the agent is told how it
+  ended. From 0.24.0 the phone can tell you that it is there (next part).
 - It is on your computer at the same time. Answered there first, the card on the phone says so, and the other way round.
 - Only the device that allowed the agent shows it. An agent you allowed on the computer asks there alone.
 - It needs 0.23.0 on the computer and at the meeting point. With an older one the phone shows no card, and your computer
   asks as before.
+
+**A notification on the phone when an agent waits (0.24.0).** Open `/device` at the meeting point's address on the
+phone, and under **Notifications** switch on **Tell me when an agent is waiting**. The phone then tells you when a link
+it may answer, or the first change of an agent it allowed, waits for you and you are not looking at that page. Tap it:
+the page opens, and you confirm it is you as always.
+
+- It says "An agent is waiting for your answer", and never which agent or which site: whoever sees the phone's lock
+  screen reads no more than that, beside Tabrika's name or the meeting point's address.
+- **On an iPhone or an iPad**, it needs iOS or iPadOS 16.4 or later, and the page on your Home Screen: tap **Share**,
+  then **Add to Home Screen**. Open Tabrika from there: the Home Screen keeps its own sign-in, so the first time it has
+  you sign in and confirm it is you again, and the switch is there. The page in Safari says so in place of the switch,
+  and one opened from the Home Screen of an older system says to update it.
+- It comes once an agent has waited 10 seconds with no answer. A phone gets one every 30 seconds at most, for all that
+  waits, and none for what you had in front of you on that page.
+- It is off at first, on every device. A device in the lists of two of your computers has it once for each: the page
+  turns it on for the computer it opened with.
+- The same switch turns it off, and it stays off: no page of that browser turns it on again by itself, after a reload
+  or in another tab. If you blocked the notifications of that page, it says so: allow them in the phone's own settings
+  first; while they are blocked, the switch still turns off an address the phone kept. A device you remove gets none.
+- When the phone's browser replaces its address by itself, your computer has the new one the next time you open the
+  page. None comes until then.
+- Your computer sends it, so it has to be awake, with the browser that has Tabrika open. It goes encrypted through the
+  service that the phone's browser uses for notifications: Apple's, Google's, Mozilla's or Microsoft's, and no other.
+  The meeting point is not on the way ([SECURITY.md](SECURITY.md)).
+- It needs 0.24.0 on the computer and at the meeting point. With an older one the page has no **Notifications**, and the
+  rest works as before.
 
 **Several, kept apart (0.20.0).** Tabrika's own page calls a meeting point a **hub**: they are the same thing. Save one
 for work and one for yourself, each deployed on its own account, up to 20, each with a name of 1 to 40 characters:

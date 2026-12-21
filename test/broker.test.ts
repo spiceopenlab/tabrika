@@ -747,7 +747,8 @@ describe('the hub’s addresses for devices', () => {
     assert.ok(Object.keys(PAGE_FILES).some(own));
     // a pairing link's own address shows these two, and their names are no address
     const ofLink = ['/pair', '/here'];
-    assert.ok(['/add', '/add.js', '/here.js', ...ofLink].every((path) => Object.hasOwn(PAGE_FILES, path)));
+    const open = ['/add', '/add.js', '/here.js', '/push.js', '/app.webmanifest', '/icons/180.png'];
+    assert.ok([...open, ...ofLink].every((path) => Object.hasOwn(PAGE_FILES, path)));
     for (const [path, { type, body, base64 }] of Object.entries(PAGE_FILES)) {
       if (ofLink.includes(path)) continue;
       const plain = await ask(path);
@@ -757,21 +758,59 @@ describe('the hub’s addresses for devices', () => {
       assert.equal(given.headers.get('content-type'), type);
       const bytesOf = Buffer.from(body, base64 === true ? 'base64' : 'utf8');
       assert.ok(Buffer.from(await given.arrayBuffer()).equals(bytesOf), path);
+      // the device's page alone has an icon, a manifest and a worker; that worker asks nothing of any server (0.24.0)
+      const more = own(path)
+        ? "img-src 'self'; manifest-src 'self'; worker-src 'self'; "
+        : path === '/push.js'
+          ? "img-src 'self'; "
+          : '';
       assert.equal(
         given.headers.get('content-security-policy'),
-        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; " +
-          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src ${path === '/push.js' ? "'none'" : "'self'"}; ` +
+          `${more}base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        path,
       );
       for (const [name, value] of Object.entries({
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
         'cross-origin-opener-policy': 'same-origin',
         'permissions-policy': 'publickey-credentials-create=(self), publickey-credentials-get=(self)',
-        'cache-control': path.startsWith('/kit/') ? 'public, max-age=3600' : 'no-store',
+        'cache-control':
+          path.startsWith('/kit/') || path.startsWith('/icons/') || path === '/app.webmanifest'
+            ? 'public, max-age=3600'
+            : 'no-store',
       })) {
         assert.equal(given.headers.get(name), value, `${path} ${name}`);
       }
       assert.equal(given.headers.get('access-control-allow-origin'), null, path);
+    }
+  });
+
+  it('answers a phone’s browser with no sign-in at the files it asks for by itself, on a hub with none set too', async () => {
+    const files = {
+      '/push.js': 'text/javascript; charset=utf-8',
+      '/app.webmanifest': 'application/manifest+json',
+      '/icons/180.png': 'image/png',
+      '/icons/192.png': 'image/png',
+      '/icons/512.png': 'image/png',
+    };
+    for (const { ask, team } of [hub(), hub({ ACCESS_TEAM: '', ACCESS_AUD: '' })]) {
+      for (const [path, type] of Object.entries(files)) {
+        const answer = await ask(path);
+        assert.deepEqual([answer.status, answer.headers.get('content-type')], [200, type], path);
+        for (const name of ['set-cookie', 'location', 'service-worker-allowed', 'access-control-allow-origin'])
+          assert.equal(answer.headers.get(name), null, `${path} ${name}`);
+        for (const method of ['HEAD', 'POST', 'PUT', 'DELETE'])
+          assert.equal((await ask(path, {}, { method })).status, 404, `${method} ${path}`);
+      }
+      assert.equal(team.asked.length, 0, 'nobody is asked who they are');
+    }
+    // the page's own modules, those of the notifications among them, stay behind the sign-in
+    const { ask } = hub();
+    for (const name of ['notices', 'notices-part', 'notices-words', 'notices-browser']) {
+      assert.ok(Object.hasOwn(PAGE_FILES, `/device/${name}.js`), name);
+      assert.equal((await ask(`/device/${name}.js`)).status, 401, name);
+      assert.equal((await ask(`/${name}.js`)).status, 404, name);
     }
   });
 
@@ -902,6 +941,13 @@ describe('the hub’s addresses for devices', () => {
       '/add.html',
       '/kit/',
       '/kit/missing.css',
+      '/icons/',
+      '/icons/64.png',
+      '/icons/192.png/',
+      '/push',
+      `/push/${ROOM}/`,
+      '/push.ts',
+      '/manifest.json',
       '/devices',
       '/Device',
       '//device',

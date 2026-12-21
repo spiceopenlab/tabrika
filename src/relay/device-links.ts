@@ -28,8 +28,9 @@ import {
 import type { Browser } from './browser.ts';
 import { browserNames, shownName, workingFor } from './device-home.ts';
 import { type Drawn, endedWhy, type FailedWhy, LinkLook, type Told } from './device-look.ts';
+import type { NoticeRequest } from './device-notices.ts';
 import { FAILED_WHY, type TalkHome, type TalkLink, type TalkTaker } from './device-talk.ts';
-import { isLater, keyOf, type Placed, partsOf, signingOf, type Visit } from './device-visit.ts';
+import { isLater, keyOf, type Placed, partsOf, type Said, signingOf, type Visit } from './device-visit.ts';
 import type { WriteRequest } from './device-writes.ts';
 import { askAgain } from './first-contact.ts';
 import { ago, type Request } from './home-room.ts';
@@ -63,7 +64,14 @@ interface Waits extends Placed {
   takers: RemoteCard[];
 }
 
-type LinkRequest = Exclude<Request, WriteRequest | { t: 'stop' | 'remove' }>;
+/** A link that waits for a device; `known`: the name a browser that may take it knows its agent by. */
+interface LinkWait {
+  pairing: Pairing;
+  remote: RemoteAsk;
+  known?: string;
+}
+
+type LinkRequest = Exclude<Request, WriteRequest | NoticeRequest | { t: 'stop' | 'remove' }>;
 type Allowed = Extract<Request, { t: 'allow' }>;
 
 export class DeviceLinks {
@@ -100,16 +108,31 @@ export class DeviceLinks {
   /** The links through this hub that nobody answered and this device may, as its page lists them. */
   waiting(visit: Visit): TalkHome['waiting'] {
     const placed = this.host.placed(visit);
-    const allow = this.host.allow();
     if (placed === undefined) return [];
-    return [...allow.asks].flatMap(([link, { remote }]) => {
-      const pairing = allow.host.pairings.waitingOne(link);
-      if (remote === undefined || pairing === undefined || pairing.remote?.host !== placed.home.host) return [];
-      const takers = this.takersOf(placed, visit, remote, pairing);
+    return this.waitingFor(placed, visit).map(({ pairing: { id, agent, codeUntil }, known }) => {
+      return { link: id, agent: shownName(known ?? agent), until: codeUntil };
+    });
+  }
+
+  /** The same for a device whose browsers said that of themselves to it, whether or not it has a connection now: what its
+   * page lists, and what it is sent a notification of (device-notices.ts), is one rule. */
+  waitingFor(placed: Placed, said: Said): LinkWait[] {
+    return this.through(placed).flatMap(({ pairing, remote }): LinkWait[] => {
+      const takers = this.takersOf(placed, said, remote, pairing);
       // before its agent came: a browser of this device's may take it, whatever the agent turns out to be
-      const may = remote.met ? takers.length > 0 : this.maybe(visit, remote);
+      const may = remote.met ? takers.length > 0 : this.maybe(said, remote);
       const known = takers.find(({ card }) => card.name !== undefined)?.card.name;
-      return may ? [{ link, agent: shownName(known ?? pairing.agent), until: pairing.codeUntil }] : [];
+      return may ? [{ pairing, remote, ...(known === undefined ? {} : { known }) }] : [];
+    });
+  }
+
+  /** The links through a device's hub that nobody answered, whoever may take them. */
+  through({ home }: Placed): Pick<LinkWait, 'pairing' | 'remote'>[] {
+    const { asks, host } = this.host.allow();
+    return [...asks].flatMap(([link, { remote }]) => {
+      const pairing = host.pairings.waitingOne(link);
+      if (remote === undefined || pairing === undefined || pairing.remote?.host !== home.host) return [];
+      return [{ pairing, remote }];
     });
   }
 
@@ -322,13 +345,13 @@ export class DeviceLinks {
   }
 
   /** Whether a browser of this device's may take a link whose agent has not come yet. */
-  private maybe({ facts }: Visit, { shared, takers }: RemoteAsk): boolean {
+  private maybe({ facts }: Said, { shared, takers }: RemoteAsk): boolean {
     return shared ? facts.size > 0 : takers.some(({ browser }) => facts.has(browser));
   }
 
   /** The browsers that may take a link's Allow from this device: connected, holding it, its hub on there; and each knows
    * the agent, or lets a device allow a new one whose name is like no saved agent's. */
-  private takersOf({ device }: Placed, { facts }: Visit, { takers }: RemoteAsk, { sites }: Pairing): RemoteCard[] {
+  private takersOf({ device }: Placed, { facts }: Said, { takers }: RemoteAsk, { sites }: Pairing): RemoteCard[] {
     if (sites === undefined) return [];
     return takers.filter(({ browser, card }) => {
       const said = facts.get(browser);

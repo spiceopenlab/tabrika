@@ -20,7 +20,9 @@ import {
   shownDevice,
   writeHomes,
 } from '../src/relay/devices.ts';
+import { newVapid } from '../src/relay/push.ts';
 import { facts } from './home-hub.ts';
+import { REFUSED, Subscription } from './push-side.ts';
 
 const folders: string[] = [];
 after(() => {
@@ -160,12 +162,43 @@ describe('the devices file', () => {
     assert.equal(loadHomes(folder, quiet)?.length, 1);
   });
 
+  it('keeps where a notification goes, and what signs it; one that is wrong is left out, and costs nothing else', async () => {
+    const home = await withDevice();
+    const [held] = home.devices;
+    assert.ok(held !== undefined);
+    const [vapid, { to }] = [newVapid(), new Subscription()];
+    const on: Home = { ...home, vapid, devices: [{ ...held, push: to }] };
+    const read = (kept: object): Home | undefined => {
+      const folder = newFolder();
+      writeFileSync(devicesPath(folder), JSON.stringify({ v: 1, homes: [kept] }));
+      const homes = loadHomes(folder, quiet);
+      assert.deepEqual(readdirSync(folder), ['devices.json'], 'not set aside');
+      return homes?.[0];
+    };
+    assert.deepEqual(read(on), on);
+    // an address no message may go to, whoever wrote it in the file, or one no message can be sealed for
+    for (const push of [
+      ...Object.values(REFUSED).map((endpoint) => ({ ...to, endpoint })),
+      { ...to, p256dh: `${'A'.repeat(86)}A` },
+      { ...to, auth: 'x' },
+      to.endpoint,
+      null,
+    ])
+      assert.deepEqual(read({ ...on, devices: [{ ...held, push }] }), { ...home, vapid }, JSON.stringify(push));
+    // a browser takes messages for its address from the key it was made with alone: with none, it is over too
+    for (const wrong of [undefined, null, 'x', { ...vapid, secret: newVapid().secret }, { key: vapid.key }])
+      assert.deepEqual(read({ ...on, vapid: wrong }), home, JSON.stringify(wrong));
+  });
+
   it('gives a browser nothing that opens a room, and takes a hub at another address for another hub', async () => {
     const home = await withDevice();
     const [held] = home.devices;
     assert.ok(held !== undefined);
-    const shown = JSON.stringify(shownDevice(home, held, 'B'.repeat(22)));
-    for (const secret of [home.seat, home.secret, home.owner ?? '', 'B'.repeat(22)]) assert.ok(!shown.includes(secret));
+    const [vapid, { to }] = [newVapid(), new Subscription()];
+    const shown = JSON.stringify(shownDevice({ ...home, vapid }, { ...held, push: to }, 'B'.repeat(22)));
+    for (const secret of [home.seat, home.secret, home.owner ?? '', 'B'.repeat(22), vapid.key, vapid.secret])
+      assert.ok(!shown.includes(secret));
+    for (const secret of [to.endpoint, to.p256dh, to.auth]) assert.ok(!shown.includes(secret));
     assert.equal(isHomeOf(home, HUB), true);
     assert.equal(isHomeOf(home, { ...HUB, host: 'other.example.com' }), false);
     assert.equal(isHomeOf(home, { ...HUB, id: 'C'.repeat(22) }), false);

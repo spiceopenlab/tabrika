@@ -9,6 +9,7 @@ import { type PageChange, type RemoteLink, remoteLinkText } from '../../extensio
 import type { TalkAsk, TalkHome, TalkLink } from '../../src/relay/device-talk.ts';
 import { type Asked, allowed, changed, changedAll, cutOff, heard, isStale, lookedAt, picked, typed } from './ask.ts';
 import { Entry, type Place, type Told, type World } from './entry.ts';
+import { type Noticed, Notices } from './notices.ts';
 import { answerOf } from './passkey.ts';
 import { type Waiting, Writes } from './writes.ts';
 
@@ -31,7 +32,7 @@ export interface Removing {
  * agent gives and, once known, when it ends; `copy`: that link is there to copy; `asked`: it is open; `ask`: how it
  * stands in any other state; `mine`: the person refused it here; `over`: the agent it allowed works no more, stopped
  * here or not; `stopping`: the pairings asked to stop; `armsAt`: when the lists answer a press; `writes`: the first changes
- * the page asks about, or says how they ended. */
+ * the page asks about, or says how they ended; `notices`: how this device's notifications stand. */
 export interface Visited {
   place: Place;
   link: Entry['link'];
@@ -48,6 +49,7 @@ export interface Visited {
   removing?: Removing;
   armsAt: number;
   writes: Waiting;
+  notices?: Noticed;
 }
 
 const untilOf = ({ until }: { until?: string }): { until?: string } => (until === undefined ? {} : { until });
@@ -57,6 +59,7 @@ export class Visit {
   readonly #draw: (visited: Visited) => void;
   readonly #entry: Entry;
   readonly #writes: Writes;
+  readonly #notices: Notices;
   /** The link this page was opened with, and the one it is about now: `open` is what to say of it. */
   #given: RemoteLink | undefined;
   #current: { id: string; open: TalkLink | { id: string }; agent: string; until?: string } | undefined;
@@ -101,6 +104,17 @@ export class Visit {
       say: (message) => this.#entry.say(message),
       show: () => this.show(),
     });
+    this.#notices = new Notices({
+      browser: world.notices,
+      later: (ms, work) => world.later(ms, work),
+      seen: () => world.seen(),
+      signing: () => this.#entry.signing,
+      touch: () => this.#entry.touch(),
+      unwanted: (room) => world.kept.noticesOff(room),
+      wanted: (room, on) => world.kept.wantNotices(room, on),
+      tell: (message) => this.#entry.tell(message),
+      show: () => this.show(),
+    });
   }
 
   // ---- the way in --------------------------------------------------------------------------------------------------
@@ -131,6 +145,7 @@ export class Visit {
     const [asked, now] = [this.#asked, this.#world.now()];
     if (!this.#entry.in) return;
     this.#writes.wake();
+    this.#notices.wake();
     if (asked === undefined) return this.show();
     if (this.#unseen && asked.doing === undefined) this.#asked = lookedAt(asked, now);
     this.#unseen = false;
@@ -212,6 +227,9 @@ export class Visit {
   /** The person's click about an agent's first change on a site: their passkey allows it, or it stays at Read. */
   allowChange = (pairing: string, site: string): Promise<void> => this.#writes.allow(pairing, site);
   keepChange = (pairing: string, site: string): void => this.#writes.keep(pairing, site);
+
+  /** The person's click on the switch of the notifications. */
+  notices = (on: boolean): void => this.#notices.turn(on);
 
   /** The person's click on a link that waits: the page shows it. */
   open(link: string): void {
@@ -328,6 +346,7 @@ export class Visit {
     if (home.devices.every(({ credential }) => credential !== this.#removing?.credential)) this.#removing = undefined;
     // an open ask is drawn with the browsers' names, which are this list's
     if (this.#asked !== undefined) this.#open(this.#asked.ask);
+    this.#notices.heard(home);
     this.show();
   }
 
@@ -394,6 +413,7 @@ export class Visit {
     if (this.#ask?.state !== 'refused') this.#mine = false;
     this.#noFresh();
     this.#writes.cut();
+    this.#notices.cut();
     if (this.#asked !== undefined) this.#before = cutOff(this.#asked);
     this.#asked = undefined;
   }
@@ -434,6 +454,7 @@ export class Visit {
     const [asked, ask, current, { place, link, email }] = [this.#asked, this.#ask, this.#current, this.#entry];
     if (asked !== undefined && isStale(asked, this.#world.now()) && !this.#asksNumbers) this.#fresh(0);
     const writes = this.#writes.stand(this.#free);
+    const notices = this.#notices.stands;
     this.#draw({
       ...{ place, link, host: this.#world.host, copy: this.#given !== undefined, mine: this.#mine, writes },
       // a card above the lists moves them
@@ -445,6 +466,7 @@ export class Visit {
       ...(ask === undefined ? {} : { ask }),
       ...(this.#over === undefined ? {} : { over: this.#over }),
       ...(this.#removing === undefined ? {} : { removing: this.#removing }),
+      ...(notices === undefined ? {} : { notices }),
     });
   }
 }

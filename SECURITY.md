@@ -525,7 +525,8 @@ once that browser says it holds its key.
 
 - _What is kept._ `devices.json` in Tabrika's folder, which only you can read: for each hub, this computer's room there,
   the secret and the private key that open it, and each device's name, email, public key and the browsers that hold it;
-  since 0.22.0 also how often its passkey says it was used, and the name each of those browsers goes by on your devices.
+  since 0.22.0 also how often its passkey says it was used, and the name each of those browsers goes by on your devices;
+  since 0.24.0 what a device's notifications need (below).
   The secret and the key are new for each hub and each room, so two hubs cannot compare them. Remove deletes a device
   from the file; the last one of a hub deletes the room, its secret and its key, there and here. A file that does not
   read as Tabrika writes it is set aside and said, never repaired by a guess: add the devices again.
@@ -611,6 +612,45 @@ and only it opens them. The device that allowed the agent may answer, and nobody
   passkey stands for the device's alone, and the computer's own check for the click.
 - _What the device hears of it:_ the agent, the site, which of your browsers and until when, once you came in with your
   passkey. The hub passes it encrypted, and the relay's log says who answered, never the number or the passkey's answer.
+
+**Notifications on a device (0.24.0).** A device you added may switch them on, on its page. When an agent then waits for
+an answer that device may give and nobody gave it in 10 seconds, your computer sends it one message, by itself, through the
+push service of that device's browser. The hub is not on its way.
+
+- _What is sent._ The same words each time: "An agent is waiting for your answer", from Tabrika, which opens the device's
+  page at a tap. Nothing in it names the agent, the site, the browser or the computer. It is sealed for that browser alone
+  (RFC 8291), with a key used once, and signed with a key your computer made for that hub (RFC 8292).
+- _When._ For what that device's page would list: the first change of an agent its own passkey allowed, while that agent's
+  browser is there and for 5 minutes at most, and a link that device may answer. An ask is told once (three tries at most,
+  when a message does not go), never once it ended, and never once the page said you had it in front of you. One message
+  each 30 seconds a device at most, whether or not it went, holds all that is due.
+- _To whom._ Over https, at port 443, to the push services of Apple, Google, Mozilla and Microsoft, and nowhere else. The
+  address the page gives is taken only in its one form, its host compared whole or, for the services that have one for each
+  region, by its last labels after a dot. One on another host, with a name or a port before or after the host, a dot at
+  its end, a number for a host, or a key that is no point of the curve, is refused when the page gives it and kept nowhere.
+  No redirect is followed, no word of an answer is read, and a service that says nothing in 10 seconds is given up.
+- _What each push service learns._ That a browser took messages from this hub's page, when each comes and how long it is:
+  never its words. The signature names the sender `https://<hub host>`, and the service sees your computer's internet
+  address, as any site you open does. One key signs for all the devices of a hub, so a service can tell which of its
+  browsers take messages from the same hub and the same computer. Beside the sealed words each message says, in plain
+  text, how long to keep it, that it is urgent, and the topic `tabrika-waits` (the same for every message of Tabrika,
+  so that a newer one replaces one that waits): never which agent, site or device. A message waits there for a device
+  that is off for as long as its ask has left, from 30 seconds to 10 minutes.
+- _What the hub learns._ Nothing of a message, which never passes it. The page it serves gives the address over the
+  encrypted channel, and hears whether it was taken by a name that says nothing of it (16 bytes of its hash). What the
+  notification shows is that page's, which shows the same words whatever a message holds. A page that was changed could
+  give an address of its own on one of those four services and so learn that an agent waits, and when: never which, nor on
+  what, nor make your computer send anything else or anywhere else.
+- _A lost phone's lock screen_ shows "An agent is waiting for your answer" and no name or site; a tap opens the page, which
+  shows nothing until your passkey answered.
+- _What is kept._ In `devices.json`: for each hub, the key pair its notifications are signed with, made as its first device
+  signs in; for each device that switched them on, its address and its browser's key and secret for it. An address the file
+  holds that does not hold now, or one without the key it was made with, is dropped as the file is read, and the page
+  switches them on again by itself. However often a page gives an address, the file changes once each 5 seconds a device
+  at most: the last word of those seconds is kept at their end. The log says which device was told, or why it could not
+  be (a status or a short code), and never the address, a key, the agent or the site.
+- _How it ends._ Switch them off on the page, or remove the device. An address its service says is over (404 or 410) is
+  dropped, and the page shows them off. A device nobody used for 90 days is removed, its address with it.
 
 **What an invite is, and what each browser profile keeps of a device (0.21.0).** Add a device opens an invite in the
 browser profile where you clicked, one at a time. That profile's extension decides which device is added, and nothing else

@@ -1,7 +1,7 @@
 // What the hub's page keeps in its browser (0.22.0): in the tab, an agent's link the person opened, until the computer
-// took it; and for good, where the person's computers are, so that a device that was added finds its own. Nothing of an
-// agent, a browser or a person is kept. Everything read back is checked again: another page of this hub may have
-// written there.
+// took it; and for good, where the person's computers are, so that a device that was added finds its own, and which of
+// them the person switched its notifications off for (0.24.0). Nothing of an agent, a browser or a person is kept.
+// Everything read back is checked again: another page of this hub may have written there.
 import { fromBase64url } from '../../extension/src/bytes.ts';
 import { isCredential } from '../../extension/src/device-knock.ts';
 import { type RemoteLink, remoteFragment } from '../../extension/src/pairing.ts';
@@ -9,6 +9,8 @@ import { type RemoteLink, remoteFragment } from '../../extension/src/pairing.ts'
 /** Where the tab keeps a link, `<id>#<part>`: here.ts, which imports nothing, writes it under this name. */
 export const LINK_KEPT = 'tabrika-link';
 export const HOMES_KEPT = 'tabrika-homes';
+/** The rooms of the computers whose notifications the person switched off in this browser, the last one first. */
+export const NOTICES_OFF_KEPT = 'tabrika-notices-off';
 const HOMES_MAX = 10;
 
 /** One of the person's computers on this hub: its room, its key there, and the passkey this device was added with. */
@@ -79,6 +81,32 @@ export class Kept {
 
   forget({ room }: Home): void {
     this.#write(this.homes().filter((each) => each.room !== room));
+  }
+
+  /** Whether the person switched off the notifications of that computer in this browser, on this page or another. */
+  noticesOff(room: string): boolean {
+    return this.#offs().includes(room);
+  }
+
+  /** Keeps what the person switched them to: no page makes them anew by itself for a computer they switched off. */
+  wantNotices(room: string, on: boolean): void {
+    const others = this.#offs().filter((each) => each !== room);
+    const offs = on ? others : [room, ...others].slice(0, HOMES_MAX);
+    try {
+      if (offs.length === 0) this.#browser.removeItem(NOTICES_OFF_KEPT);
+      else this.#browser.setItem(NOTICES_OFF_KEPT, JSON.stringify(offs));
+    } catch {}
+  }
+
+  #offs(): string[] {
+    let all: unknown;
+    try {
+      all = JSON.parse(this.#read(this.#browser, NOTICES_OFF_KEPT));
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(all)) return [];
+    return all.filter((room): room is string => fromBase64url(room)?.length === ROOM_BYTES).slice(0, HOMES_MAX);
   }
 
   #read(from: Shelf, name: string): string {

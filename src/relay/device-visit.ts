@@ -27,6 +27,11 @@ export interface Facts {
   newAgents: boolean;
 }
 
+/** What the browsers of a device said of themselves to it: on a connection of its, or asked for one that has none. */
+export interface Said {
+  readonly facts: ReadonlyMap<Browser, Facts>;
+}
+
 /** A device as the list holds it now, with its home. */
 export interface Placed {
   home: Home;
@@ -51,6 +56,8 @@ export class Visit {
   ready = false;
   /** How many answers of its passkey did not hold. */
   wrong = 0;
+  /** The address it last gave for its notifications was not taken (0.24.0, device-notices.ts). */
+  refused = false;
   private readonly ids = new Map<string, string>();
 
   constructor(connection: DeviceConnection, room: string) {

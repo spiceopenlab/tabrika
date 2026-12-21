@@ -10,7 +10,9 @@ import { fromBase64url, toBase64url } from '../../extension/src/bytes.ts';
 import { ES256, goodName, isCredential, RS256 } from '../../extension/src/device-knock.ts';
 import type { Device, Hub } from '../../extension/src/protocol.ts';
 import { meetingPointHost } from './config.ts';
+import type { PushTo } from './device-talk.ts';
 import { newKeyPair } from './noise.ts';
+import { pushTaken, type Vapid, vapidIn } from './push.ts';
 import { randomId, randomSecret } from './remote.ts';
 import { codeOf, messageOf, patiently, type Say, setAside, writeWhole } from './whole-file.ts';
 
@@ -28,7 +30,7 @@ const KEY_TEXT_MAX = 1366;
 /** A device as the file keeps it. `credential`, `alg` and `key`: its passkey's id, kind and public key; `installs`: the
  * browser profiles whose extension said it holds that key; `pending`: its saving is not done yet, so it is in no list,
  * and it is dropped unless the browser that saves it says so in time; `count`: the last count its passkey answered with
- * (0.22.0), none for one that counts nothing. */
+ * (0.22.0), none for one that counts nothing; `push`: where its notifications go (0.24.0), none while they are off. */
 export interface HeldDevice {
   credential: string;
   alg: number;
@@ -42,13 +44,15 @@ export interface HeldDevice {
   installs: string[];
   pending?: true;
   count?: number;
+  push?: PushTo;
 }
 
 /** This computer's room on one hub. `hub` and `host`: the hub's id and its address, and it is that hub's only while both
  * are; `seat`: the secret that opens the room as this computer; `key` and `secret`: this computer's X25519 key pair for
  * that hub alone; `owner`: the hash of the email its first device signed in with (`ownerOf`), once one was added;
  * `lost`: the hub said it has no such room, and it is never asked for it again; `names`: what each browser profile that
- * holds a device is called on the devices (0.22.0), as its extension last said it, for one that is not open. */
+ * holds a device is called on the devices (0.22.0), as its extension last said it, for one that is not open; `vapid`: what
+ * its devices' notifications are signed with (0.24.0), made as the first of them signs in. */
 export interface Home {
   hub: string;
   host: string;
@@ -59,6 +63,7 @@ export interface Home {
   owner?: string;
   lost?: true;
   names?: Record<string, string>;
+  vapid?: Vapid;
   devices: HeldDevice[];
 }
 
@@ -199,7 +204,7 @@ const isId = (text: unknown): text is string => typeof text === 'string' && /^[A
 /** An entry of the file as a home, built of the parts named here alone; undefined when one is missing or of another
  * shape. */
 function homeIn(entry: unknown): Home | undefined {
-  const { hub, host, room, seat, key, secret, owner, lost, names, devices } = partsOf(entry);
+  const { hub, host, room, seat, key, secret, owner, lost, names, vapid, devices } = partsOf(entry);
   if (!isId(hub) || !isBytes(room, 16)) return undefined;
   if (typeof host !== 'string' || meetingPointHost(host) !== host) return undefined;
   if (!isBytes(seat, 32) || !isBytes(key, 32) || !isBytes(secret, 32)) return undefined;
@@ -208,7 +213,10 @@ function homeIn(entry: unknown): Home | undefined {
   const called = names === undefined ? undefined : namesIn(names);
   if (names !== undefined && called === undefined) return undefined;
   if (!Array.isArray(devices)) return undefined;
-  const read = devices.map(deviceIn).filter((each) => each !== undefined);
+  // what only the notifications need never sets the file aside: without it they are off, and the device's page turns them
+  // on again
+  const signs = vapidIn(vapid);
+  const read = devices.map((each) => deviceIn(each, signs !== undefined)).filter((each) => each !== undefined);
   if (read.length !== devices.length || !allOnce(read.map(({ credential }) => credential))) return undefined;
   // a device is kept in the same write as its room's owner
   if (owner === undefined && read.some(({ pending }) => pending === undefined)) return undefined;
@@ -222,6 +230,7 @@ function homeIn(entry: unknown): Home | undefined {
     ...(owner === undefined ? {} : { owner }),
     ...(lost === undefined ? {} : { lost }),
     ...(called === undefined ? {} : { names: called }),
+    ...(signs === undefined ? {} : { vapid: signs }),
     devices: read,
   };
 }
@@ -233,8 +242,10 @@ function namesIn(names: unknown): Record<string, string> | undefined {
   return good && !Array.isArray(names) ? (Object.fromEntries(all) as Record<string, string>) : undefined;
 }
 
-function deviceIn(entry: unknown): HeldDevice | undefined {
-  const { credential, alg, key, shared, name, email, added, used, addedIn, installs, pending, count } = partsOf(entry);
+/** `signs`: its home has the key its notifications were turned on with: an address is worth nothing without it. */
+function deviceIn(entry: unknown, signs: boolean): HeldDevice | undefined {
+  const { credential, alg, key, shared, name, email, added, used, addedIn, installs, pending, count, push } =
+    partsOf(entry);
   if (!isCredential(credential) || (alg !== ES256 && alg !== RS256)) return undefined;
   if (typeof key !== 'string' || key === '' || fromBase64url(key, KEY_TEXT_MAX) === undefined) return undefined;
   if (typeof shared !== 'boolean' || !goodName(name) || !goodEmail(email)) return undefined;
@@ -246,10 +257,13 @@ function deviceIn(entry: unknown): HeldDevice | undefined {
   if (pending !== undefined && pending !== true) return undefined;
   if (count !== undefined && !(typeof count === 'number' && Number.isInteger(count) && count > 0)) return undefined;
   const device = { credential, alg, key, shared, name, email, added, used, addedIn, installs: held };
+  // checked again as it is read: the file may hold what an earlier rule took
+  const to = signs ? pushTaken(push) : undefined;
   return {
     ...device,
     ...(pending === undefined ? {} : { pending }),
     ...(count === undefined ? {} : { count }),
+    ...(to === undefined ? {} : { push: to }),
   };
 }
 

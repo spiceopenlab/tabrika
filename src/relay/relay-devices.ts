@@ -93,6 +93,8 @@ export interface DevicesHost {
   now(): number;
   /** What waits on the person's Allow, which a device may answer too (0.22.0). */
   allow(): AllowState;
+  /** What sends a notification to a push service (0.24.0). */
+  readonly push: typeof fetch;
 }
 
 /** A change that was made: its answer but its `ask`, what the log says, and whether the list of devices is another. */

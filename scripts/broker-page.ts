@@ -1,9 +1,9 @@
 // What a hub serves a device (broker/page) as one committed module, broker/src/page.generated.ts, so that a hub deploys
 // with no build step and no dependency. Each script is its TypeScript with the types taken out by Node itself, each
 // import of `./x.ts` or `../../src/relay/x.ts` pointed at the `./x.js` served beside it, and the kit's style files and
-// font come from extension/kit as they are. `node scripts/broker-page.ts` writes the module; with `--check`
-// (`pnpm check` runs it) it exits 1 when the committed one is not what the sources make. The module is the same on every
-// computer: sorted, with one form of line ending.
+// font come from extension/kit as they are, as do the manifest and the icons a phone keeps on its Home Screen (0.24.0).
+// `node scripts/broker-page.ts` writes the module; with `--check` (`pnpm check` runs it) it exits 1 when the committed
+// one is not what the sources make. The module is the same on every computer: sorted, with one form of line ending.
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, dirname, join, posix } from 'node:path';
@@ -26,11 +26,17 @@ const PAGES: Readonly<Record<string, string>> = {
   '/pair': 'broker/page/pair.html',
   '/here': 'broker/page/here.html',
 };
-/** The scripts of the pages anybody may open. They import nothing: every module is served to a signed-in person alone. */
+/** The scripts of the pages anybody may open, and the one that shows a notification with no page open. They import
+ * nothing: every module is served to a signed-in person alone. */
 const PUBLIC_SCRIPTS: Readonly<Record<string, string>> = {
   '/add.js': 'broker/page/add.ts',
   '/here.js': 'broker/page/here.ts',
+  '/push.js': 'broker/page/push.ts',
 };
+/** What a phone reads to keep the page on its Home Screen, with no sign-in: its browser asks for it without one. */
+const MANIFEST = '/app.webmanifest';
+const MANIFEST_FILE = 'broker/page/app.webmanifest';
+const ICONS = 'broker/page/icons';
 /** Where the device's page has its modules served, and the first of them. */
 const MODULES = '/device/';
 const FIRST_MODULE = 'broker/page/device.ts';
@@ -39,6 +45,8 @@ const HTML = 'text/html; charset=utf-8';
 const SCRIPT = 'text/javascript; charset=utf-8';
 const CSS = 'text/css; charset=utf-8';
 const FONT = 'font/woff2';
+const PNG = 'image/png';
+const APP = 'application/manifest+json';
 
 /** What this script refuses: one plain line for the person who runs it. */
 export class PageError extends Error {}
@@ -114,9 +122,35 @@ function kit(root: string): PageFiles {
   return files;
 }
 
+/** The page's icons, each named by its size. */
+function icons(root: string): PageFiles {
+  const files: PageFiles = {};
+  for (const file of readdirSync(join(root, ICONS))) {
+    if (!file.endsWith('.png')) continue;
+    files[`/icons/${file}`] = {
+      type: PNG,
+      body: readFileSync(join(root, ICONS, file)).toString('base64'),
+      base64: true,
+    };
+  }
+  return files;
+}
+
+/** The addresses a manifest names: the page it opens, and its icons. */
+function namedIn(text: string): string[] {
+  try {
+    const { start_url: start, icons: drawn } = JSON.parse(text) as { start_url: string; icons: { src: string }[] };
+    return [start, ...drawn.map(({ src }) => src)];
+  } catch {
+    throw new PageError(`${MANIFEST_FILE} is not a manifest with a page and icons`);
+  }
+}
+
 /** All a hub serves a device, by address, sorted. */
 export function pageFiles(root: string): PageFiles {
-  const files: PageFiles = { ...modules(root), ...kit(root) };
+  const files: PageFiles = { ...modules(root), ...kit(root), ...icons(root) };
+  const manifest = textOf(root, MANIFEST_FILE);
+  files[MANIFEST] = { type: APP, body: manifest };
   for (const [at, file] of Object.entries(PUBLIC_SCRIPTS)) {
     const { body, imports } = scriptOf(root, file);
     if (imports.length > 0)
@@ -127,6 +161,11 @@ export function pageFiles(root: string): PageFiles {
   for (const [at, file] of Object.entries(PAGES)) {
     for (const [, asked = ''] of (files[at]?.body ?? '').matchAll(/<(?:link|script)\b[^>]*\b(?:href|src)="([^"]*)"/g)) {
       if (!Object.hasOwn(files, asked)) throw new PageError(`${file} loads ${asked}, which the hub does not serve`);
+    }
+  }
+  for (const asked of namedIn(manifest)) {
+    if (!Object.hasOwn(files, asked)) {
+      throw new PageError(`${MANIFEST_FILE} names ${asked}, which the hub does not serve`);
     }
   }
   const sorted = Object.keys(files).sort();

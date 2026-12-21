@@ -138,6 +138,9 @@ export interface PairingAsk {
    * not say in time what it made of that (0.23.0): it may have opened the site, and says so later. That passkey stands
    * for that answer alone, until the ask ends, whatever is clicked meanwhile. */
   readonly signed: Set<string>;
+  /** The first changes its browser asks the person about now, by Write site, each with when that began (0.24.0): from
+   * its ask to its own word on how it ended (first-write.ts). */
+  readonly changes: Map<string, { readonly at: number }>;
 }
 
 /** A remote link as it was read where the person opened it. */
@@ -240,7 +243,7 @@ export function allowState(host: AllowHost): AllowState {
 export function askOf(allow: AllowState, id: string): PairingAsk {
   const known = allow.asks.get(id);
   if (known !== undefined) return known;
-  const ask: PairingAsk = { surfaces: [], writes: new Map(), signed: new Set() };
+  const ask: PairingAsk = { surfaces: [], writes: new Map(), signed: new Set(), changes: new Map() };
   allow.asks.set(id, ask);
   return ask;
 }

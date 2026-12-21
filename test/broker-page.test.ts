@@ -1,6 +1,7 @@
 // What a hub serves a device (broker/src/page.generated.ts), which scripts/broker-page.ts makes: it is what the sources
-// give, on every computer; it loads nothing the hub does not serve; and the public pages' two scripts keep a link's
-// secret out of the address, run here as they are served.
+// give, on every computer; it loads nothing the hub does not serve; the public pages' two scripts keep a link's secret
+// out of the address; and the script of the notifications (0.24.0) says one constant sentence. The scripts are run here
+// as they are served.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -48,7 +49,8 @@ describe('what a hub serves a device', () => {
     for (const part of PARTS) cpSync(join(repo, part), join(root, part), { recursive: true });
     for (const part of PARTS) {
       for (const file of readdirSync(join(root, part))) {
-        if (/\.(ts|html|css)$/.test(file)) write(`${part}/${file}`, read(`${part}/${file}`).replace(/\r?\n/g, '\r\n'));
+        if (/\.(ts|html|css|webmanifest)$/.test(file))
+          write(`${part}/${file}`, read(`${part}/${file}`).replace(/\r?\n/g, '\r\n'));
       }
     }
     const made = pageModule(pageFiles(root));
@@ -75,7 +77,7 @@ describe('what a hub serves a device', () => {
   });
 
   it('holds scripts that import only what the hub serves them, and nothing of Node', () => {
-    for (const at of ['/add.js', '/here.js']) {
+    for (const at of ['/add.js', '/here.js', '/push.js']) {
       assert.deepEqual(importsOf(PAGE_FILES[at]?.body ?? assert.fail(at)), [], 'a public script stands alone');
     }
     let imports = 0;
@@ -148,6 +150,42 @@ describe('what a hub serves a device', () => {
     );
   });
 
+  it('holds what a phone needs to keep the page on its Home Screen', () => {
+    const { type, body } = PAGE_FILES['/app.webmanifest'] ?? assert.fail('no manifest');
+    assert.equal(type, 'application/manifest+json');
+    const { icons, background_color: background, theme_color: theme, ...app } = JSON.parse(body);
+    assert.deepEqual(app, {
+      ...{ name: 'Tabrika', short_name: 'Tabrika', id: '/device', start_url: '/device', scope: '/' },
+      display: 'standalone',
+    });
+    assert.deepEqual(
+      icons,
+      [192, 512].map((size) => ({
+        ...{ src: `/icons/${size}.png`, sizes: `${size}x${size}`, type: 'image/png', purpose: 'any' },
+      })),
+    );
+    // the page's own background, in light
+    const light = /@supports not[\s\S]*?\[data-sp-theme="tabrika-indigo"\] \{[\s\S]*?--sp-bg: (#[0-9a-f]{6});/;
+    const [, page] = light.exec(PAGE_FILES['/kit/theme.css']?.body ?? '') ?? [];
+    assert.ok(page !== undefined);
+    assert.deepEqual([background, theme], [page, page]);
+    for (const size of [180, 192, 512]) {
+      const icon = PAGE_FILES[`/icons/${size}.png`];
+      assert.deepEqual([icon?.type, icon?.base64], ['image/png', true]);
+      const bytes = Buffer.from(icon?.body ?? '', 'base64');
+      assert.deepEqual(bytes, readFileSync(join(repo, 'broker', 'page', 'icons', `${size}.png`)));
+      assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [size, size]);
+    }
+    const links = [...(PAGE_FILES['/device']?.body ?? '').matchAll(/<link rel="([^"]+)" href="([^"]+)"/g)];
+    assert.deepEqual(
+      links.filter(([, rel]) => rel !== 'stylesheet').map(([, rel, href]) => [rel, href]),
+      [
+        ['manifest', '/app.webmanifest'],
+        ['apple-touch-icon', '/icons/180.png'],
+      ],
+    );
+  });
+
   it('leaves the page of a pairing link with no script', async () => {
     const answer = await worker.fetch(new Request(`https://hub.example.com/pair/${'A'.repeat(22)}`), {} as Env);
     assert.equal(answer.status, 200);
@@ -177,13 +215,143 @@ describe('what the page may not be made of', () => {
     refuses(device, "import { x } from './nowhere.ts';", /there is no such file/);
     refuses(device, "import { x } from '../../../../x.ts';", /there is no such file/);
     refuses(device, "const x = await import('./words.ts');", /as it runs/);
-    for (const file of ['broker/page/add.ts', 'broker/page/here.ts']) {
+    for (const file of ['broker/page/add.ts', 'broker/page/here.ts', 'broker/page/push.ts']) {
       refuses(file, "import { utf8 } from '../../extension/src/bytes.ts';", /it is public/);
     }
     write('broker/page/noise.ts', 'export const x = 1;');
     refuses(device, "import { x } from './noise.ts';", /rename one/);
     rmSync(join(root, 'broker', 'page', 'noise.ts'));
     refuses('broker/page/add.html', '<script src="/other.js"></script>', /loads \/other\.js, which the hub/);
+  });
+
+  it('refuses a manifest that is none, or that names what a hub does not serve', () => {
+    const manifest = 'broker/page/app.webmanifest';
+    for (const part of PARTS) cpSync(join(repo, part), join(root, part), { recursive: true });
+    const good = read(manifest);
+    for (const [text, said] of [
+      ['{', /is not a manifest/],
+      ['{}', /is not a manifest/],
+      [good.replace('/icons/512.png', '/icons/511.png'), /names \/icons\/511\.png, which the hub does not serve/],
+      [good.replace('"start_url": "/device"', '"start_url": "/"'), /names \/, which the hub does not serve/],
+    ] as const) {
+      write(manifest, text);
+      assert.throws(
+        () => pageFiles(root),
+        (error) => error instanceof PageError && said.test(error.message),
+        text,
+      );
+    }
+    write(manifest, good);
+    assert.deepEqual(pageFiles(root), PAGE_FILES);
+  });
+});
+
+// ---- the script of the notifications, run as it is served -----------------------------------------------------------
+
+describe('the script that shows a notification', () => {
+  const HUB = 'https://tabrika.example.com';
+  type Heard = (event: Record<string, unknown>) => void;
+
+  /** Starts it in a worker of the test's own; what it does is in `done`, in its order. */
+  function started(windows: string[] = [], makes: () => Promise<unknown> = async () => ({})) {
+    const done: string[] = [];
+    const heard = new Map<string, Heard>();
+    const shown: { title: string; look: Record<string, unknown> }[] = [];
+    const does =
+      <T>(what: string, value?: T) =>
+      async () => {
+        done.push(what);
+        return value;
+      };
+    const self = {
+      registration: {
+        showNotification: async (title: string, look: object) => void shown.push({ title, look: { ...look } }),
+        pushManager: {
+          subscribe: (how: { userVisibleOnly: boolean; applicationServerKey: ArrayBuffer }) => {
+            done.push(
+              `subscribes ${how.userVisibleOnly} ${Buffer.from(how.applicationServerKey).toString('base64url')}`,
+            );
+            return makes();
+          },
+        },
+      },
+      clients: {
+        claim: does('claims'),
+        matchAll: async (of: object) => {
+          done.push(`looks for ${JSON.stringify(of)}`);
+          return windows.map((url) => ({ url, focus: does(`goes to ${url}`) }));
+        },
+        openWindow: async (at: string) => void done.push(`opens ${at}`),
+      },
+      skipWaiting: does('skips'),
+      addEventListener: (kind: string, on: Heard) => heard.set(kind, on),
+    };
+    // nothing else of a browser is there: a script that asked a server, kept anything or loaded another would fail
+    runInContext(PAGE_FILES['/push.js']?.body ?? assert.fail('no script'), createContext({ self, URL }));
+    const tells = async (kind: string, event: Record<string, unknown> = {}): Promise<void> => {
+      const waits: Promise<unknown>[] = [];
+      (heard.get(kind) ?? assert.fail(kind))({ waitUntil: (work: Promise<unknown>) => waits.push(work), ...event });
+      assert.equal(waits.length, 1, `the browser waits for the work of ${kind}`);
+      await Promise.all(waits);
+    };
+    return { done, heard, shown, tells };
+  }
+
+  it('hears five things alone, and nothing of what a page asks', async () => {
+    const { done, heard, tells } = started();
+    const kinds = ['activate', 'install', 'notificationclick', 'push', 'pushsubscriptionchange'];
+    assert.deepEqual([...heard.keys()].sort(), kinds);
+    await tells('install');
+    await tells('activate');
+    assert.deepEqual(done, ['skips', 'claims'], 'it takes over at once');
+  });
+
+  it('shows one notification with constant words, whatever the message holds, or with none', async () => {
+    const says = {
+      title: 'An agent is waiting for your answer',
+      look: { body: 'Open Tabrika to answer.', tag: 'tabrika-waits', renotify: true, icon: '/icons/192.png' },
+    };
+    assert.ok(Object.hasOwn(PAGE_FILES, says.look.icon));
+    const text = '{"title":"research-bot on crm.example.com"}';
+    for (const data of [undefined, null, { text: () => text, json: () => JSON.parse(text) }]) {
+      const { shown, tells } = started();
+      await tells('push', data === undefined ? {} : { data });
+      assert.deepEqual(shown, [says]);
+    }
+  });
+
+  it('makes an address with the same key when the browser ends one by itself, for the page to give', async () => {
+    const key = new Uint8Array([4, ...Array.from({ length: 64 }, (_, n) => n)]);
+    const old = { options: { applicationServerKey: key.buffer } };
+    const subscribes = `subscribes true ${Buffer.from(key).toString('base64url')}`;
+    for (const makes of [async () => ({}), () => Promise.reject(new Error('AbortError'))]) {
+      const { done, tells } = started([], makes);
+      await tells('pushsubscriptionchange', { oldSubscription: old, newSubscription: null });
+      assert.deepEqual(done, [subscribes], 'a failure ends there');
+    }
+    // the browser made one already, or there is no key to make one with
+    for (const event of [{ oldSubscription: old, newSubscription: {} }, { oldSubscription: null }, {}]) {
+      const { done, heard } = started();
+      const waits: unknown[] = [];
+      (heard.get('pushsubscriptionchange') ?? assert.fail('not heard'))({
+        waitUntil: (work: unknown) => waits.push(work),
+        ...event,
+      });
+      assert.deepEqual([done, waits], [[], []]);
+    }
+  });
+
+  it('goes to the page of this hub at a tap: a window that has it, else a new one', async () => {
+    const looks = 'looks for {"type":"window","includeUncontrolled":true}';
+    for (const [windows, goes] of [
+      [[], 'opens /device'],
+      [[`${HUB}/add`, `${HUB}/pair/x`, `${HUB}/devices`], 'opens /device'],
+      [[`${HUB}/add`, `${HUB}/device?x=1#y`, `${HUB}/device`], `goes to ${HUB}/device?x=1#y`],
+    ] as const) {
+      const { done, tells } = started([...windows]);
+      await tells('notificationclick', { notification: { close: () => done.push('closes') } });
+      assert.deepEqual(done, ['closes', looks, goes]);
+    }
   });
 });
 

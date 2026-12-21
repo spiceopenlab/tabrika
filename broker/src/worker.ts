@@ -5,6 +5,8 @@
 //   GET  /pair/<id>?here=1                   the page its button opens, which goes on to /device (0.22.0)
 //   GET  /add, /add.js, /here.js             an invite's page before the sign-in, and the two public pages' scripts
 //   GET  /kit/<file>                         the kit's files
+//   GET  /app.webmanifest, /icons/<file>     what a phone keeps of the page on its Home Screen (0.24.0)
+//   GET  /push.js                            the script that shows a notification with the page closed (0.24.0)
 //   GET  /device, /device/<module>.js        the device's page, for a request that signed in by email (access.ts)
 //   GET  /device/me                          that email
 //   GET  /device/socket/<room>               the device's end of a connection, from the hub's own page alone

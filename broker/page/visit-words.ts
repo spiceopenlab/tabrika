@@ -5,6 +5,7 @@ import type { Site } from '../../extension/src/protocol.ts';
 import type { TalkAsk, TalkHome } from '../../src/relay/device-talk.ts';
 import { askView, secondAsk } from './ask-words.ts';
 import type { Note, Stop } from './entry.ts';
+import { noticesCard } from './notices-words.ts';
 import { type Box, type Dialog, type Press, page, press, type Row, type VisitView } from './view.ts';
 import type { Visited } from './visit.ts';
 import { writesView } from './writes-words.ts';
@@ -308,7 +309,12 @@ const asItIs = (pairing: string, sites: readonly Site[], { cards }: Visited['wri
       !cards.some(({ write: asks }) => asks.pairing === pairing && asks.site === host && asks.state !== 'allowed'),
   }));
 
-function lists(home: TalkHome, { stopping, armsAt, host, writes }: Visited, it: string, now: number): VisitView {
+function lists(
+  home: TalkHome,
+  { stopping, armsAt, host, writes, notices }: Visited,
+  it: string,
+  now: number,
+): VisitView {
   const [time, off] = [new Date(now), now < armsAt];
   const waiting = home.waiting.map(
     ({ link: key, agent: name, until }): Row => ({
@@ -350,6 +356,7 @@ function lists(home: TalkHome, { stopping, armsAt, host, writes }: Visited, it: 
         pairings.length < 2
           ? undefined
           : press({ does: 'stop', pairings }, 'Stop all', 'secondary', { key: 'stop-all', about: 'agents', off, busy }),
+      notices: notices === undefined ? undefined : noticesCard(notices, it, off),
     },
     wakeAt: off ? armsAt : undefined,
   });

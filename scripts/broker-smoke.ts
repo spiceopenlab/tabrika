@@ -3,9 +3,10 @@
 // It reads the two pages of a pairing link's address (0.22.0). It makes one throwaway pairing on the live Worker, joins
 // a control socket and one connection, passes bytes both ways, re-registers both seats, confirms and ends it. Then, for
 // devices (0.21.0), it reads whether the hub is ready for them, checks that nothing of a device opens without a
-// sign-in, and makes, opens and ends one home room. Each step passes or says why; it prints no secret, and the rooms it
-// makes are gone at the end (or by themselves 10 minutes later if a step fails). It signs in nowhere, so a device that
-// joins is checked by hand: README.md beside the Worker.
+// sign-in, and makes, opens and ends one home room. Last, it reads the files a phone's browser asks for by itself,
+// with no sign-in (0.24.0). Each step passes or says why; it prints no secret, and the rooms it makes are gone at the
+// end (or by themselves 10 minutes later if a step fails). It signs in nowhere, so a device that joins is checked by
+// hand: README.md beside the Worker.
 import { createHash, randomBytes } from 'node:crypto';
 
 const host = process.argv[2] ?? '';
@@ -191,6 +192,36 @@ async function devices(): Promise<void> {
   result(code === 4404, 'its control socket closes', `${code}`);
 }
 
+/** The script that shows a notification, which may fetch nothing, and what puts the page on a Home Screen (0.24.0).
+ * Each comes with no sign-in: a phone's browser asks for them with none. */
+async function phoneFiles(): Promise<void> {
+  const read = (path: string) => fetch(`${HTTP}${path}`, { redirect: 'manual' });
+  const push = await read('/push.js');
+  const policy = push.headers.get('content-security-policy')?.split('; ') ?? [];
+  const isScript = /^text\/javascript\b/.test(push.headers.get('content-type') ?? '');
+  const shows = push.status === 200 && isScript && policy.includes("connect-src 'none'") && (await push.text()) !== '';
+  const why = shows ? '' : `${push.status}: a hub from before 0.24.0 has none, deploy it again`;
+  result(shows, 'the script of the notifications comes with no sign-in', why);
+  const app = await read('/app.webmanifest');
+  const manifest = (await app.json().catch(() => ({}))) as { start_url?: unknown; icons?: unknown };
+  const isManifest = /^application\/manifest\+json\b/.test(app.headers.get('content-type') ?? '');
+  result(app.status === 200 && isManifest && manifest.start_url === '/device', 'so does its manifest', `${app.status}`);
+  const named = Array.isArray(manifest.icons)
+    ? manifest.icons.map((icon: unknown) => String((icon as { src?: unknown } | null)?.src ?? ''))
+    : [];
+  const icons = await Promise.all(
+    ['/icons/180.png', ...named].map(async (path) => {
+      const icon = await read(path);
+      await icon.arrayBuffer();
+      return icon.status === 200 && /^image\/png\b/.test(icon.headers.get('content-type') ?? '')
+        ? ''
+        : `${path} ${icon.status}`;
+    }),
+  );
+  const missing = icons.filter((each) => each !== '');
+  result(named.length > 0 && missing.length === 0, 'and its icons', missing.join(', '));
+}
+
 const timer = setTimeout(() => {
   result(false, 'the smoke test', 'took over 60 s');
   process.exit(1);
@@ -198,6 +229,7 @@ const timer = setTimeout(() => {
 linkPages()
   .then(main)
   .then(devices)
+  .then(phoneFiles)
   .catch((error: unknown) => result(false, 'the smoke test', error instanceof Error ? error.message : String(error)))
   .finally(() => {
     clearTimeout(timer);
