@@ -71,3 +71,143 @@ describe('what a device and the relay say to each other', () => {
     assert.equal(fromDevice(Uint8Array.from([0xff, 0xfe])), undefined);
   });
 });
+
+const ID = filled(16, 5);
+const OTHER = filled(16, 6);
+const T = '2026-12-21T15:20:00.000Z';
+const ASSERTION = { client: filled(120, 1), auth: filled(37, 2), sig: filled(70, 3) };
+const CRM = { host: 'crm.example.com', write: true };
+const DOCS = { host: 'docs.example.com', write: false };
+const LINK = { id: ID, code: filled(32, 7), agent: 'research-bot', forMs: 3_600_000, sites: 'w:crm.example.com' };
+const ALLOW: FromDevice = {
+  t: 'allow',
+  link: ID,
+  browser: OTHER,
+  grant: { sites: [CRM, DOCS], forMs: 3_600_000, writeNow: ['crm.example.com'] },
+  name: 'Research bot',
+  assertion: ASSERTION,
+};
+const OPEN: ToDevice = {
+  t: 'ask',
+  ask: {
+    link: ID,
+    state: 'open',
+    agent: 'research-bot',
+    agentKey: filled(32, 8),
+    until: T,
+    sites: [CRM, DOCS],
+    forMs: 3_600_000,
+    takers: [
+      { browser: OTHER, known: { name: 'research-bot', since: T }, nonce: filled(16, 9) },
+      { browser: ID, nonce: filled(16, 10) },
+    ],
+    code: 'wrong',
+    triesLeft: 2,
+    failed: 'late',
+  },
+};
+const HOME: ToDevice = {
+  t: 'home',
+  device: 'iPhone',
+  browsers: [{ id: OTHER, name: 'Work laptop', open: true }],
+  waiting: [{ link: ID, agent: 'research-bot', until: T }],
+  working: [
+    { pairing: ID, agent: 'invoice-helper', until: T, browser: OTHER, sites: [DOCS], more: 3, from: 'iPhone' },
+    { pairing: OTHER, agent: 'research-bot', until: T, browser: OTHER, sites: [] },
+  ],
+  devices: [{ credential: filled(20, 2), name: 'iPhone', added: T, used: T, own: true }],
+};
+
+describe('what a device that was added and the relay say to each other', () => {
+  it('is read as it was said', () => {
+    for (const message of [
+      { t: 'here' },
+      { t: 'enter', credential: filled(20, 2), assertion: ASSERTION },
+      { t: 'remove', credential: filled(20, 3), assertion: ASSERTION },
+      { t: 'open', link: LINK },
+      { t: 'open', link: { id: ID } },
+      { t: 'code', link: ID, typed: '482915' },
+      { t: 'fresh', link: ID },
+      { t: 'refuse', link: ID },
+      { t: 'stop', pairing: ID },
+      ALLOW,
+    ] as FromDevice[]) {
+      assert.deepEqual(fromDevice(said(message)), message);
+    }
+    for (const message of [
+      { t: 'sign' },
+      { t: 'no' },
+      HOME,
+      OPEN,
+      { t: 'ask', ask: { link: ID, state: 'checking' } },
+      { t: 'ask', ask: { link: ID, state: 'refused', by: 'iPad' } },
+      { t: 'ask', ask: { link: ID, state: 'ended', why: 'left' } },
+      { t: 'ask', ask: { link: ID, state: 'computer', agent: 'helper-bot', until: T, strangers: ['Work laptop'] } },
+      { t: 'ask', ask: { link: ID, state: 'answered', agent: 'research-bot' } },
+      {
+        t: 'ask',
+        ask: {
+          link: ID,
+          state: 'allowed',
+          agent: 'research-bot',
+          by: 'iPhone',
+          browser: 'Work laptop',
+          pairing: ID,
+          until: T,
+          sites: [CRM],
+          writeNow: ['crm.example.com'],
+        },
+      },
+    ] as ToDevice[]) {
+      assert.deepEqual(toDevice(said(message)), message);
+    }
+  });
+
+  it('fits one message with the longest sites a link may ask', () => {
+    const long = (at: number): string => `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.s${at}.example`;
+    const sites = Array.from({ length: 20 }, (_, at) => ({ host: long(at), write: true }));
+    const open = OPEN as Extract<ToDevice, { t: 'ask' }>;
+    const message = { ...open, ask: { ...open.ask, sites } } as ToDevice;
+    assert.ok(said(message).length < TALK_MAX);
+    assert.deepEqual(toDevice(said(message)), message);
+  });
+
+  it('is nothing with a part missing or of another shape', () => {
+    const { ask } = OPEN as Extract<ToDevice, { t: 'ask' }>;
+    for (const bad of [
+      { t: 'enter', credential: filled(20, 2) },
+      { t: 'enter', credential: 'x', assertion: ASSERTION },
+      { t: 'open', link: { ...LINK, code: undefined } },
+      { t: 'open', link: { ...LINK, forMs: 1 } },
+      { t: 'open', link: { ...LINK, agent: 'a b' } },
+      { t: 'open', link: { ...LINK, sites: '' } },
+      { t: 'code', link: ID, typed: '482 915' },
+      { t: 'stop', pairing: 'all' },
+      { ...ALLOW, browser: undefined },
+      { ...ALLOW, assertion: undefined },
+      { ...ALLOW, name: 'a\nb' },
+      { ...ALLOW, grant: { sites: [], forMs: 3_600_000 } },
+      { ...ALLOW, grant: { sites: [CRM, CRM], forMs: 3_600_000 } },
+      { ...ALLOW, grant: { sites: [{ host: 'A b', write: true }], forMs: 3_600_000 } },
+      { ...ALLOW, grant: { sites: [CRM], forMs: 3_600_000, writeNow: 'all' } },
+      { ...ALLOW, grant: { sites: [CRM], forMs: 8 * 24 * 3_600_000 } },
+    ]) {
+      assert.equal(fromDevice(raw(bad)), undefined, JSON.stringify(bad));
+    }
+    for (const bad of [
+      { ...HOME, device: undefined },
+      { ...HOME, browsers: [{ id: OTHER, name: 'a\u202eb', open: true }] },
+      { ...HOME, waiting: Array.from({ length: 101 }, () => ({ link: ID, agent: 'a', until: T })) },
+      { ...HOME, working: [{ pairing: ID }] },
+      { t: 'ask', ask: { ...ask, takers: [] } },
+      { t: 'ask', ask: { ...ask, takers: [{ browser: OTHER, nonce: 'x' }] } },
+      { t: 'ask', ask: { ...ask, code: 'maybe' } },
+      { t: 'ask', ask: { ...ask, failed: 'because' } },
+      { t: 'ask', ask: { ...ask, state: 'done' } },
+      { t: 'ask', ask: { link: ID, state: 'ended', why: 'because' } },
+      { t: 'ask' },
+    ]) {
+      assert.equal(toDevice(raw(bad)), undefined, JSON.stringify(bad).slice(0, 200));
+    }
+  });
+});

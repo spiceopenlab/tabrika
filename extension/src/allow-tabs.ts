@@ -93,6 +93,8 @@ export function watchCardTabs(host: CardTabsHost): void {
   /** The tabs the swap sent to the consent page (0.13.0), each with the hub's address its link stood for,
    * until the consent page's address shows: the swap after the load skips that address, so a link opens once. */
   const swapped = new Map<number, string>();
+  /** The address each tab showed last, without its part after the `#`, until the consent page shows there. */
+  const shown = new Map<number, string>();
 
   /** Sends a tab about to load a remote link of a saved hub to the consent page, which carries the link; never a
    * tab an agent owns, had or debugs, where the link stays as it is and pairs nothing. When the update fails, the link
@@ -127,8 +129,15 @@ export function watchCardTabs(host: CardTabsHost): void {
 
   chrome.tabs.onUpdated.addListener((tabId, change) => {
     if (change.url === undefined) return;
-    const address = change.url.split('#')[0];
-    if (address === PAIR_PAGE) return;
+    const address = change.url.split('#')[0] ?? '';
+    if (address === PAIR_PAGE) {
+      shown.delete(tabId);
+      return;
+    }
+    // The hub's second page (`?here=1`, 0.22.0) takes the link's part out of its own address: the tab went nowhere, and
+    // may be on its way to the consent page.
+    if (change.url === shown.get(tabId)) return;
+    shown.set(tabId, address);
     writeTabs.delete(tabId);
     // the hub's page of a link the swap is sending to the consent page: it opens from there, once
     if (swapped.get(tabId) === address) return;
@@ -144,6 +153,7 @@ export function watchCardTabs(host: CardTabsHost): void {
   chrome.tabs.onRemoved.addListener((tabId) => {
     pairTabs.delete(tabId);
     swapped.delete(tabId);
+    shown.delete(tabId);
     writeTabs.delete(tabId);
     localTabs.get(tabId)?.answer(false); // closing the tab gives nothing
     localTabs.delete(tabId);

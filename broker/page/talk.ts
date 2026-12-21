@@ -5,31 +5,27 @@
 // over; then the ask to be added, the code both screens show, and the end. A connection that is lost is made again, with
 // the same passkey: this page makes one for an invite, and never a second. It draws nothing: the socket, the clock, the
 // passkeys and what the tab keeps are given to it, so Node runs every rule (test/device-page.test.ts).
-import { type Bytes, fromBase64url, joined, toBase64url } from '../../extension/src/bytes.ts';
+import type { Bytes } from '../../extension/src/bytes.ts';
 import {
   type DeviceFacts,
   deviceCode,
-  ES256,
-  goodKey,
   goodName,
   helloProof,
   INVITE_MS,
   type Invite,
-  isCredential,
   knockProof,
   passkeyChallenge,
-  RS256,
   readInvite,
   shownCode,
 } from '../../extension/src/device-knock.ts';
-import { type FromDevice, type OverWhy, said, toDevice } from '../../src/relay/device-talk.ts';
-import { type Channel, homePrologue, startChannel } from '../../src/relay/noise.ts';
+import type { OverWhy, ToDevice } from '../../src/relay/device-talk.ts';
+import { AWAY, BROKEN, type Browser, Connection, EMAIL, MANY, NO_ROOM } from './connection.ts';
+import type { Home } from './kept.ts';
+import { type MadePasskey, type NewPasskey, type PasskeyFacts, passkeyFacts, passkeyOptions } from './passkey.ts';
 
 /** Where the tab keeps the part of the link after its `#`: add.ts, which imports nothing, writes it under this name. */
 export const KEPT = 'tabrika-invite';
 
-/** How long a step of a connection may take: the channel and its first word, then the answer to the ask. */
-const STEP_MS = 20_000;
 /** The page was opened after the invite was made, so by then the invite is over, whatever the phone's clock says. */
 const GRACE_MS = 10_000;
 /** The waits before each new try, the last one for every later try; and the one while the computer is away. */
@@ -41,58 +37,13 @@ const TURNED_AWAY = 2;
 const HUB_MAX = 40;
 const EMAIL_MAX = 254;
 
-/** What a hub says as it closes a device's socket (broker/src/home.ts), and what a browser says of a broken one. */
-const EMAIL = 4403;
-const NO_ROOM = 4404;
-const MANY = 4429;
-const AWAY = 4503;
-const BROKEN = 1006;
-
-/** One end of a connection: a WebSocket, as this page uses it. */
-export interface Line {
-  send(frame: Bytes): void;
-  close(): void;
-}
-export interface Hears {
-  text(text: string): void;
-  frame(frame: Uint8Array): void;
-  closed(code: number): void;
-}
-
-/** What a browser made as a passkey, as far as this page reads it. */
-export interface MadePasskey {
-  rawId: ArrayBuffer;
-  response: {
-    getPublicKey(): ArrayBuffer | null;
-    getPublicKeyAlgorithm(): number;
-    getAuthenticatorData(): ArrayBuffer;
-  };
-}
-
-/** What is asked of the browser for a passkey. `signal` takes the ask back when the invite is over. */
-export interface PasskeyAsk {
-  publicKey: PublicKeyCredentialCreationOptions;
-  signal: AbortSignal;
-}
-
-/** Who is signed in to the hub; else why nobody is, or `offline` when the hub did not answer. */
-export type Who = { email: string } | 'sign-in' | 'not-ready' | 'offline';
-
-/** All this page takes from its browser. */
-export interface World {
-  /** The hub's own address: its host, with no port. */
-  host: string;
-  signedIn(): Promise<Who>;
-  /** Opens the socket of a room of this hub. */
-  open(room: string, hears: Hears): Line;
+/** All this part of the page takes from its browser. */
+export interface World extends Browser {
   /** Undefined in a browser that makes no passkey. */
-  passkeys: { create(ask: PasskeyAsk): Promise<MadePasskey | null> } | undefined;
-  /** Whether this browser has X25519, which the channel needs. */
-  canTalk(): Promise<boolean>;
+  passkeys: { create(ask: NewPasskey): Promise<MadePasskey | null> } | undefined;
   kept: { getItem(key: string): string | null; removeItem(key: string): void };
-  now(): number;
-  /** Does `work` after `ms`, unless what it gives back is called first. */
-  later(ms: number, work: () => void): () => void;
+  /** Keeps where the computer is, once it added this device. */
+  added(home: Home): void;
 }
 
 /** Why this device was not added, or not surely. `no-invite`: the tab holds no part of a link; `old-browser`: no X25519;
@@ -141,65 +92,9 @@ export interface Shown {
   until?: string;
 }
 
-type PasskeyFacts = Omit<DeviceFacts, 'name'>;
-
-/** One connection. `stage` is what it waits for: the hub's word that the computer is there, the channel, the answer to
- * the first word, the person, the answer to the ask, the end. */
-interface Connection {
-  line?: Line;
-  stage: 'joined' | 'channel' | 'ready' | 'person' | 'code' | 'end';
-  finish?: (answer: Uint8Array) => Promise<Channel>;
-  channel?: Channel;
-  h: string;
-  challenge?: Bytes;
-  /** What was heard, one after the other: a last word is read before the close that follows it. */
-  turn: Promise<void>;
-  /** Takes the time limit of its step away. */
-  inTime: () => void;
-}
-
-/** The flags of a passkey's authenticator data (WebAuthn, 6.1): the person was checked; it may be on other devices. */
-const FLAGS_AT = 32;
-const VERIFIED = 0x04;
-const SHARED = 0x08;
-
-const day = (now: number): string =>
-  new Date(now).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-
-/** What is asked of the browser: a passkey this device keeps and checks its person for, tied to this channel. */
-export function passkeyOptions(
-  invite: Invite,
-  hub: string,
-  challenge: Bytes,
-  now: number,
-): PublicKeyCredentialCreationOptions {
-  const [room, key] = [fromBase64url(invite.room), fromBase64url(invite.key)];
-  if (room === undefined || key === undefined) throw new Error('not an invite');
-  const name = `${hub}, ${day(now)}`;
-  return {
-    rp: { id: invite.host, name: 'Tabrika' },
-    // the 16 random bytes keep a second device of the same person from writing over the first one's passkey
-    user: { id: joined(room, key, crypto.getRandomValues(new Uint8Array(16))), name, displayName: name },
-    challenge,
-    pubKeyCredParams: [
-      { type: 'public-key', alg: ES256 },
-      { type: 'public-key', alg: RS256 },
-    ],
-    authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
-    attestation: 'none',
-  };
-}
-
-/** What the computer needs of a passkey, or why it is not one this page may use. */
-async function passkeyFacts({ rawId, response }: MadePasskey): Promise<PasskeyFacts | 'unverified' | 'other-key'> {
-  const flags = new Uint8Array(response.getAuthenticatorData())[FLAGS_AT] ?? 0;
-  if ((flags & VERIFIED) === 0) return 'unverified';
-  const credential = toBase64url(new Uint8Array(rawId));
-  const [alg, der] = [response.getPublicKeyAlgorithm(), response.getPublicKey()];
-  const key = der === null ? '' : toBase64url(new Uint8Array(der));
-  if (!isCredential(credential) || !(await goodKey(alg, key))) return 'other-key';
-  return { credential, alg, key, shared: (flags & SHARED) !== 0 };
-}
+/** What the page's connection waits for: the channel, the answer to the first word, the person, the answer to the ask,
+ * the end. */
+type Stage = 'channel' | 'ready' | 'person' | 'code' | 'end';
 
 export class Talk {
   readonly #world: World;
@@ -212,6 +107,8 @@ export class Talk {
   #email: string | undefined;
   #until: string | undefined;
   #connection: Connection | undefined;
+  #stage: Stage = 'channel';
+  #challenge: Bytes | undefined;
   #passkey: PasskeyFacts | undefined;
   /** A passkey was made: whatever comes next, this page makes no other. */
   #made = false;
@@ -250,7 +147,7 @@ export class Talk {
   /** The person's click: makes the one passkey, under the name they gave. The browser is asked before anything else
    * happens, since some ask for a passkey only in the click itself. */
   async create(name: string): Promise<void> {
-    const challenge = this.#connection?.challenge;
+    const challenge = this.#challenge;
     const passkeys = this.#world.passkeys;
     if (this.#step.at !== 'name' || this.#made || this.#over || !goodName(name)) return;
     if (passkeys === undefined || challenge === undefined || this.#invite === undefined) return;
@@ -316,101 +213,52 @@ export class Talk {
     this.#step = { at: 'asking' };
     this.#show();
     const own = this.#connection;
-    if (own !== undefined) await this.#take(own, () => this.#knock(own));
+    if (own !== undefined) await own.take(() => this.#knock(own));
   }
 
   // ---- a connection ------------------------------------------------------------------------------------------------
 
   async #connect(): Promise<void> {
     this.#noRetry = undefined;
-    const own: Connection = { stage: 'joined', h: '', turn: Promise.resolve(), inTime: () => undefined };
+    const invite = this.#invite;
+    if (invite === undefined) return;
+    const own: Connection = new Connection(this.#world, invite, {
+      up: async () => {
+        this.#stage = 'ready';
+        await own.say({ t: 'hello', proof: await helloProof(invite, own.h) });
+      },
+      heard: (message) => this.#heard(own, message),
+      gone: (code) => this.#closed(code),
+    });
     this.#connection = own;
+    this.#stage = 'channel';
+    this.#challenge = undefined;
     const who = await this.#world.signedIn().catch(() => 'offline' as const);
-    if (this.#connection !== own || this.#invite === undefined) return;
+    if (own.over) return;
     if (who === 'offline') return this.#retry('lost');
     // signed out after the passkey was made, the tab has no link left to come back with
     if (who === 'sign-in' && this.#made) return this.#gone();
     if (typeof who === 'string') return this.#stop(who);
     this.#email = who.email.slice(0, EMAIL_MAX);
-    this.#limit(own);
-    own.line = this.#world.open(this.#invite.room, {
-      text: (text) => void this.#take(own, () => this.#joined(own, text)),
-      frame: (frame) => void this.#take(own, () => this.#heard(own, frame)),
-      closed: (code) => void this.#take(own, () => this.#closed(own, code)),
-    });
+    own.open();
     this.#show();
   }
 
-  /** Does one thing of a connection after the ones before it, while it is still the page's. Whatever fails ends the
-   * connection and says nothing to the other end: a frame changed on its way, an answer out of its place. */
-  #take(own: Connection, work: () => void | Promise<void>): Promise<void> {
-    own.turn = own.turn.then(async () => {
-      if (this.#connection !== own) return;
-      try {
-        await work();
-      } catch {
-        if (this.#connection !== own) return;
-        own.line?.close();
-        this.#closed(own, undefined);
-      }
-    });
-    return own.turn;
-  }
-
-  /** Gives a connection its time for the step it is at. */
-  #limit(own: Connection): void {
-    own.inTime();
-    own.inTime = this.#world.later(STEP_MS, () => {
-      if (this.#connection !== own) return;
-      own.line?.close();
-      this.#closed(own, BROKEN);
-    });
-  }
-
-  /** The hub's one word: the computer's end is there too. */
-  async #joined(own: Connection, text: string): Promise<void> {
-    const invite = this.#invite;
-    const relay = fromBase64url(invite?.key);
-    if (own.stage !== 'joined' || invite === undefined || relay === undefined) throw new Error('out of its place');
-    if ((JSON.parse(text) as { joined?: unknown } | null)?.joined !== true) throw new Error('not that word');
-    own.stage = 'channel';
-    const { message, finish } = await startChannel(homePrologue(invite.host, invite.room), relay);
-    own.finish = finish;
-    this.#send(own, message);
-  }
-
-  #send(own: Connection, frame: Bytes): void {
-    if (this.#connection === own) own.line?.send(frame);
-  }
-
-  async #say(own: Connection, message: FromDevice): Promise<void> {
-    if (own.channel !== undefined) this.#send(own, await own.channel.seal(said(message)));
-  }
-
-  async #heard(own: Connection, frame: Uint8Array): Promise<void> {
-    if (this.#invite === undefined) return;
-    if (own.channel === undefined) {
-      if (own.finish === undefined) throw new Error('out of its place');
-      own.channel = await own.finish(frame);
-      own.h = toBase64url(own.channel.h);
-      own.stage = 'ready';
-      return this.#say(own, { t: 'hello', proof: await helloProof(this.#invite, own.h) });
-    }
-    const message = toDevice(await own.channel.open(frame));
-    if (this.#connection !== own) return;
-    if (message?.t === 'over') return this.#stop(message.why);
-    if (message?.t === 'ready' && own.stage === 'ready') return this.#ready(own, message.until);
-    if (message?.t === 'code' && own.stage === 'code') return this.#code(own, message.salt);
-    if (message?.t === 'added' && own.stage === 'end') return this.#added();
+  #heard(own: Connection, message: ToDevice): void | Promise<void> {
+    if (message.t === 'over') return this.#stop(message.why);
+    if (message.t === 'ready' && this.#stage === 'ready') return this.#ready(own, message.until);
+    if (message.t === 'code' && this.#stage === 'code') return this.#code(own, message.salt);
+    if (message.t === 'added' && this.#stage === 'end') return this.#added();
     throw new Error('not a word of this place');
   }
 
   /** The invite stands: a passkey may be made, or the one made already asks. */
   async #ready(own: Connection, until: string): Promise<void> {
-    own.challenge = await passkeyChallenge(own.h);
-    if (this.#connection !== own) return;
+    const challenge = await passkeyChallenge(own.h);
+    if (own.over) return;
     own.inTime();
-    own.stage = 'person';
+    this.#challenge = challenge;
+    this.#stage = 'person';
     this.#until = until;
     this.#link = 'up';
     this.#tries = 0;
@@ -421,18 +269,18 @@ export class Talk {
 
   /** Asks to be added, once a connection, when there is a passkey and the computer took the first word. */
   async #knock(own: Connection): Promise<void> {
-    if (this.#passkey === undefined || own.stage !== 'person' || this.#invite === undefined) return;
-    own.stage = 'code';
-    this.#limit(own);
+    if (this.#passkey === undefined || this.#stage !== 'person' || this.#invite === undefined) return;
+    this.#stage = 'code';
+    own.limit();
     const facts: DeviceFacts = { ...this.#passkey, name: this.#name };
-    await this.#say(own, { t: 'knock', ...facts, proof: await knockProof(this.#invite, own.h, facts) });
+    await own.say({ t: 'knock', ...facts, proof: await knockProof(this.#invite, own.h, facts) });
   }
 
   async #code(own: Connection, salt: string): Promise<void> {
     const code = shownCode(await deviceCode(own.h, salt));
-    if (this.#connection !== own) return;
+    if (own.over) return;
     own.inTime();
-    own.stage = 'end';
+    this.#stage = 'end';
     this.#step = { at: 'code', code, again: this.#coded };
     this.#coded = true;
     this.#turnedAway = 0;
@@ -440,6 +288,10 @@ export class Talk {
   }
 
   #added(): void {
+    const { room, key } = this.#invite ?? {};
+    const credential = this.#passkey?.credential;
+    if (room !== undefined && key !== undefined && credential !== undefined)
+      this.#world.added({ room, key, credential });
     this.#step = { at: 'added' };
     this.#finish();
   }
@@ -447,11 +299,10 @@ export class Talk {
   // ---- how it ends, or goes on -------------------------------------------------------------------------------------
 
   /** A connection ended: `code` is the socket's, undefined when this page ended it for what it heard. */
-  #closed(own: Connection, code: number | undefined): void {
-    own.inTime();
-    this.#connection = undefined;
+  #closed(code: number | undefined): void {
+    this.#drop();
     // a broken line tells nothing; one that was closed before the answer it owed was this device being turned away
-    const owed = own.stage !== 'person' && own.stage !== 'end';
+    const owed = this.#stage !== 'person' && this.#stage !== 'end';
     if (code === undefined || (owed && code !== BROKEN && code !== AWAY)) this.#turnedAway += 1;
     if (code === EMAIL) this.#stop('email');
     else if (code === MANY) this.#stop('many');
@@ -469,8 +320,14 @@ export class Talk {
     if (!this.#over) this.#stop(this.#coded ? 'look' : 'late');
   }
 
-  #retry(link: 'lost' | 'away'): void {
+  #drop(): void {
+    this.#connection?.close();
     this.#connection = undefined;
+    this.#challenge = undefined;
+  }
+
+  #retry(link: 'lost' | 'away'): void {
+    this.#drop();
     this.#link = link;
     const wait = link === 'away' ? AWAY_MS : (AGAIN_MS[Math.min(this.#tries, AGAIN_MS.length - 1)] ?? AWAY_MS);
     this.#tries += 1;
@@ -492,9 +349,7 @@ export class Talk {
     this.#ask?.abort();
     this.#noEnd();
     this.#noRetry?.();
-    this.#connection?.inTime();
-    this.#connection?.line?.close();
-    this.#connection = undefined;
+    this.#drop();
     this.#link = 'up';
     this.#show();
   }

@@ -392,6 +392,29 @@ page's load and its `history.replaceState`, the link's code sits in the page's a
 history may keep it, as it kept the meeting point's `#code` address before 0.13.0; a used or ended link's code opens
 nothing.
 
+**Where a link opens on a device (0.22.0).** A browser without Tabrika shows the hub's own page at the link's address, and
+that page has one button, "Allow from this device".
+
+- _The link's page runs no script._ It is the same for every link, and its rules refuse any script, any request but for
+  its own style and font, any form that leads off this hub and any page that would show it in a frame. The button is a plain form:
+  the browser opens the same address with `?here=1` and carries the part after the `#` itself. That part holds the link's
+  code, the agent's name and its sites. A browser sends it to no server, and no page here tells the next one where it
+  came from.
+- _The page behind the button runs one script_, which anyone may read. It keeps that part in the tab's own storage and
+  clears it from the address before it goes on, so the sign-in page, which is Cloudflare's and not the hub's, is not
+  given it. The phone's history keeps the address as it was opened, as the chat it came from does; a used or ended link
+  opens nothing.
+- _A browser with Tabrika swaps both addresses_ for the extension's own page, and no other query: at any other, the hub
+  shows the page with no script. So a page that came before Tabrika had started still runs none, and its button then
+  opens Tabrika's page. Only a button pressed while Tabrika is still not running leads on to the hub's sign-in there. In a
+  tab an agent has or had, nothing is swapped, and the link pairs nothing.
+- _What the hub learns._ That a link was opened, when and from which internet address. The link's id is the id of the room
+  where its agent waits. So once that device signs in, the hub can tell that this email and that agent's connection
+  belong together, never who the agent is or what it asks.
+- _What whoever controls the hub could do._ Serve another page there, one that reads the link's code. That is what anyone
+  who reads a link first can do (above): pose as your browser to the agent, never as the agent to your browser. The proof
+  of each side's key, and the 6 digits you type at first contact, do not rest on that code.
+
 **What one hub learns of another (0.20.0).** A hub is a meeting point you saved, and you may save several, one for work
 and one of your own. Nothing Tabrika sends to one says that another is saved: not its address, its name, how many there
 are, nor an agent or a pairing of it. A hub gets the same few requests whatever else you saved: a room made, opened,
@@ -460,7 +483,7 @@ minutes of the invite.
   when you can.
 - _The passkey._ Your phone makes it and keeps it, for that hub's address alone; the page gets its public half and hands
   it to your computer. It is named after the hub and the day, so you can tell it from another. The page makes one each
-  time you open the link, never a second, and keeps nothing of it once it is closed. Remove on Tabrika's page ends what
+  time you open the link, never a second, and keeps only its id (0.22.0, below). Remove on Tabrika's page ends what
   it was good for and cannot take it off the phone: delete it there, among your passwords.
 - _What the page says of that passkey is the page's word:_ that the phone checked your face, your finger or its code, and
   whether the passkey is shared with your other devices. The page refuses one that says it was made with no such check,
@@ -468,12 +491,31 @@ minutes of the invite.
 - _What it shows._ The hub's name, which the link carries, is shown as text, cut to 40 characters, and decides nothing.
   Before the code is typed the page is told nothing of your computer but that it is there, and when the invite ends.
 
+**What that page does once the device was added (0.22.0).** It is where you answer an agent, so what it shows and what it
+hands your passkey must be one thing.
+
+- _What it keeps._ For good, in that browser and for that hub alone: which room is your computer's, the public key it has
+  there, and the passkey's id. None of them is a secret or opens anything, and they go once your computer says it does not
+  know the device. An agent's link stays in the tab until your computer took it. What the page heard of your agents,
+  browsers and sites is never kept, and leaves the screen when the connection ends.
+- _It asks before it shows._ Until your passkey answered over that connection the page has nothing to show but what the
+  link itself says. It asks the passkey only at a click of yours, never by itself.
+- _What is signed is what is on the screen._ The text is made at your click from the sites, the ticks, the length, the
+  browser and the name the page shows then. When the ask changes before the click, the page says so and its button waits a
+  moment; when it changes while the phone asks you, the answer is thrown away and nothing is sent. A failed try leaves the
+  whole ask on the page, so the next one signs nothing unseen.
+- _What others wrote is text._ An agent's name, a site or a browser's name is shown as text and never decides what a button
+  does. An agent this browser never met is called that, whatever name it gives itself.
+- _What that is worth._ It holds for the page the hub should serve. Whoever controls the hub can serve another one, which
+  shows one thing and has you sign another; what stops it then is your computer, not the page (below).
+
 **What this computer keeps of your devices, and what its relay is trusted with (0.21.0).** The relay, Tabrika's program on
 your computer, passes what a device asks to the browser that opened the invite and to no other, and writes a device down
 once that browser says it holds its key.
 
 - _What is kept._ `devices.json` in Tabrika's folder, which only you can read: for each hub, this computer's room there,
-  the secret and the private key that open it, and each device's name, email, public key and the browsers that hold it.
+  the secret and the private key that open it, and each device's name, email, public key and the browsers that hold it;
+  since 0.22.0 also how often its passkey says it was used, and the name each of those browsers goes by on your devices.
   The secret and the key are new for each hub and each room, so two hubs cannot compare them. Remove deletes a device
   from the file; the last one of a hub deletes the room, its secret and its key, there and here. A file that does not
   read as Tabrika writes it is set aside and said, never repaired by a guess: add the devices again.
@@ -489,13 +531,52 @@ once that browser says it holds its key.
   away.
 - _What an invite lets in._ Three devices at a time that have not proved they hold the link, for half a minute each at
   most, and three that have. The 20th device refused over an encrypted channel ends the invite (one that never finishes
-  opening its channel only holds its place), and so do 5 minutes, Cancel, a browser that closes, and a relay that stops. With no invite open, every device's connection is closed unread.
-- _What a hub can make the relay do._ Open a connection for a device it announces while an invite is open, and wait, for a
-  bounded time. An answer that is too long, late or of another shape is not read, no address it redirects to is followed,
+  opening its channel only holds its place), and so do 5 minutes, Cancel, a browser that closes, and a relay that stops.
+  With no invite open, a connection is taken only for a device you added, to sign in with its passkey (0.22.0, below).
+- _What a hub can make the relay do._ Open a connection for a device it announces, while an invite is open or a device was
+  added, and wait, for a bounded time. An answer that is too long, late or of another shape is not read, no address it redirects to is followed,
   and a hub that sends too much is cut off. A hub that says it has no such room is not asked again: its devices are marked
   so, and you remove them.
-- _What is never logged._ The link's secret, the room's secret and key, a proof, a code, and a device's email. The relay's
-  log names a device by the name you see.
+- _What is never logged._ The link's secret, the room's secret and key, a proof, a code, and a device's email; nor what
+  marks one connection, a number for an Allow or a passkey's answer (0.22.0). The relay's log names a device by the name
+  you see.
+
+**Who decides of an Allow from a device, and what can go wrong (0.22.0).** The phone's passkey says it is you, the relay
+on your computer checks what it can and records, and the browser you chose decides again by itself (below). Each may
+refuse, and nothing is allowed unless all three agree.
+
+- _How a device comes back._ It signs in with its passkey, over a text that names that one connection: an answer kept
+  from another says nothing. Until then it hears that it may sign, or no, and nothing else: not your browsers, your
+  agents, or why it was refused. Three connections at a time may wait to sign in, for 3 minutes each; after 30 seconds
+  the oldest makes place for a new one. Signing in allows nothing: each Allow, and each removal of another device, takes
+  the passkey once more, over that very thing.
+- _What the relay checks before a browser hears of an Allow._ That the link still waits; that the browser is one that
+  holds the device, has the hub on and takes that agent; the code, where it is asked, typed on that device; no site and
+  no change the link did not ask; the browser's number, 2 minutes old at most; and the passkey. Then the browser is
+  asked, and the relay looks again at the link, the device and the browser before it records. If anything moved,
+  nothing is recorded and the phone says why. The third answer of a passkey that does not hold closes the connection.
+- _A link open in several places has one answer._ The first counts, whether it came from a tab, a phone or another one,
+  and every other place says it was answered, and from which device when it was one. A code has three tries in all, not three
+  in each place.
+- _You are told on the computer._ Each Allow from a device is a notification there, with the device's name, and
+  Tabrika's page keeps that name beside the agent for as long as it works.
+- _A phone that is lost or stolen_ can do nothing without your face, your finger or its code. Whoever has the phone and
+  its code can do what you can do from it: see which agents work here and on which sites, stop them, take your other
+  devices off this list, and allow an agent this browser knows, or any agent where you switched new ones on. It cannot
+  add a device, switch that on, or read a page of yours by itself. Remove it on Tabrika's page: its connections close at
+  once, and the agents it allowed stop with it unless you untick that. Removed from another device, it is out the same
+  way, but the agents it allowed go on: stop them in that page's list. A device nobody used for 90 days is removed by
+  itself. A phone you removed that is still signed in at your hub with your email can open connections there, though it
+  gets in nowhere: it may keep your other devices waiting, so end its sign-in at your hub too.
+- _A hub that lies_ can say a device is there, give a wrong email, or pass nothing. It cannot sign in, since it has no
+  passkey of yours, nor read or change what is said. It can cut the connection, so press Stop on the computer when the
+  phone does not say that the agent stopped.
+- _A page that was changed_, by whoever controls the hub, stands where your phone's page should. It sees what the phone
+  is told, and may ask your passkey for another thing than what it shows. Each check of your face or finger gives it one
+  thing: to come in, one Allow, or one removal; once in, it can stop an agent or refuse one, which takes no check. With
+  new agents switched off, an Allow is only ever for an agent this browser already knows, on the sites that agent's own
+  link asked and no others, for at most 7 days. With them on, it could be for an agent you have never seen: switch that on only for a hub run
+  by someone you trust.
 
 **What an invite is, and what each browser profile keeps of a device (0.21.0).** Add a device opens an invite in the
 browser profile where you clicked, one at a time. That profile's extension decides which device is added, and nothing else
@@ -516,14 +597,46 @@ does.
   your three tries. The code tells the phone in your hand from another device that holds the link: type the one you read
   on your own device, never one you were sent.
 - _What the profile keeps._ In the extension's own storage, for each device: its hub's id and address, this computer's room
-  and public key there, the passkey's id and public key, its name and email, whether it is shared, and when it was added;
-  and the devices you answered Not here. None of it opens the room or a channel. A program that runs as you can read and
+  and public key there, the passkey's id and public key, its name and email, whether it is shared, when it was added and
+  how often its passkey says it was used (0.22.0); the devices you answered Not here; and the hubs whose devices may allow
+  a new agent (0.22.0). None of it opens the room or a channel. A program that runs as you can read and
   change it (below).
 - _What the relay can change of it._ It can take a device away, by listing it no more or with another key, and it can never
   add one: a device it lists that this profile does not hold is a question to you. A list that does not read whole
   changes nothing. Switching a hub off here forgets its devices in this profile.
 - _Who may ask._ Only your own click on Tabrika's page, on a button that has shown the same meaning for a second and a
   half. A web page, a frame, the page of a link and a tab an agent drives are refused.
+
+**What a browser profile decides of an Allow from a device (0.22.0).** The page on the phone asks, the relay checks and
+passes it on, and the extension of the browser you chose decides, from what it holds itself.
+
+- _The agent._ The extension checks the agent's own signature over that connection, as for a link open in a tab, and keeps
+  what the link asked when the device opened it: a second opening with another ask, or another agent, is refused. An agent
+  that shows no key, or whose name looks like a saved agent's, is never a device's to allow.
+- _One number for one Allow._ 16 random bytes the extension draws for that link and that device: good once, for 2 minutes,
+  8 at a time, in its memory alone. An Allow sent again, sent late or meant for another of your browsers has none.
+- _What the passkey signs._ One text: the hub's address, this computer's room and key there, the device's connection, the
+  device, the link, the agent's name and its key's fingerprint, that number, each site with what may be done there, how
+  long, and the name of a new agent. The extension writes the text again from its own keeping and checks the passkey over
+  it with the key it kept when you added the device, never one the relay sends. One letter other, and nothing is allowed.
+  A passkey that counts its uses must have counted on since the last one.
+- _No site the link did not ask_, whatever was signed, and no change where it asked to read. The time is yours to choose,
+  as on the computer: shorter or longer than the link asked, from the page's own menu, 7 days at most.
+- _A new agent_ needs the switch, off at first for each hub and in each profile. Your computer's own check turns it on, and
+  a computer that cannot ask turns none on. Off asks nothing and works while Tabrika is stopped. It is read as the Allow
+  comes and again once the passkey was checked, as are the device, the hub's own switch and the agent.
+- _What the agent is held to._ What was signed stays in the browser's session storage until its end. The rules of the
+  browser are made from that when the relay lists the pairing, and end with it, counted from your Allow. A pairing whose
+  sites, access or end say more, or that names a device this profile took no such Allow of, is not held: no tab of it
+  opens, and a notification tells you.
+- _If the browser stops the extension's program in between_, the numbers and the links it checked go with it, so what was
+  under way is refused. What it took before that is held to what was signed all the same.
+- _What rests on others' word._ The phone shows what the hub's page says, and signs what that page hands its passkey: a
+  changed page could show you one thing and have you sign another, within what a link asked and for an agent this profile
+  may take. A passkey shared with a person's other devices signs on each of them. And a program that runs as you can
+  change what the extension keeps, the switch included (below).
+- _What a device hears of this browser._ The name you typed in Settings, or else the browser's product name. Never the
+  account it is signed in to, on the phone or on the hub.
 
 **What the permissions read.** Tabrika asks for what it uses. 0.13.0 adds the first two, 0.18.0 the third, and 0.19.0 the
 fourth:

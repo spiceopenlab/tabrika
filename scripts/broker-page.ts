@@ -18,14 +18,20 @@ export type PageFiles = Record<string, PageFile>;
 
 const KIT = 'extension/kit';
 export const GENERATED = 'broker/src/page.generated.ts';
-/** The two pages, by their addresses. */
+/** The pages, by their addresses: an invite's; the device's own; an agent's link's, which has no script, and the one its
+ * button opens (the hub serves these two at `/pair/<id>` and `/pair/<id>?here=1`). */
 const PAGES: Readonly<Record<string, string>> = {
   '/add': 'broker/page/add.html',
   '/device': 'broker/page/device.html',
+  '/pair': 'broker/page/pair.html',
+  '/here': 'broker/page/here.html',
 };
-/** The script of the page anybody may open. It imports nothing: every module is served to a signed-in person alone. */
-const PUBLIC_SCRIPT = { at: '/add.js', file: 'broker/page/add.ts' };
-/** Where the other page's modules are served, and the first of them. */
+/** The scripts of the pages anybody may open. They import nothing: every module is served to a signed-in person alone. */
+const PUBLIC_SCRIPTS: Readonly<Record<string, string>> = {
+  '/add.js': 'broker/page/add.ts',
+  '/here.js': 'broker/page/here.ts',
+};
+/** Where the device's page has its modules served, and the first of them. */
 const MODULES = '/device/';
 const FIRST_MODULE = 'broker/page/device.ts';
 
@@ -73,7 +79,7 @@ function scriptOf(root: string, file: string): { body: string; imports: string[]
   return { body, imports };
 }
 
-/** The other page's modules, from the first one on: each once, under its own name. */
+/** The device's page's modules, from the first one on: each once, under its own name. */
 function modules(root: string): PageFiles {
   const files: PageFiles = {};
   const from = new Map<string, string>();
@@ -110,11 +116,13 @@ function kit(root: string): PageFiles {
 
 /** All a hub serves a device, by address, sorted. */
 export function pageFiles(root: string): PageFiles {
-  const script = scriptOf(root, PUBLIC_SCRIPT.file);
-  if (script.imports.length > 0) {
-    throw new PageError(`${PUBLIC_SCRIPT.file} imports ${script.imports[0]}: it is public, and what it imports is not`);
+  const files: PageFiles = { ...modules(root), ...kit(root) };
+  for (const [at, file] of Object.entries(PUBLIC_SCRIPTS)) {
+    const { body, imports } = scriptOf(root, file);
+    if (imports.length > 0)
+      throw new PageError(`${file} imports ${imports[0]}: it is public, and what it imports is not`);
+    files[at] = { type: SCRIPT, body };
   }
-  const files: PageFiles = { ...modules(root), ...kit(root), [PUBLIC_SCRIPT.at]: { type: SCRIPT, body: script.body } };
   for (const [at, file] of Object.entries(PAGES)) files[at] = { type: HTML, body: textOf(root, file) };
   for (const [at, file] of Object.entries(PAGES)) {
     for (const [, asked = ''] of (files[at]?.body ?? '').matchAll(/<(?:link|script)\b[^>]*\b(?:href|src)="([^"]*)"/g)) {

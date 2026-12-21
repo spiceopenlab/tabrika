@@ -5,6 +5,26 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.22.0 (2026-12-21)
+
+- **Allow an agent from your phone.** Open its link on a phone or another browser you added, press **Allow from this
+  device**, confirm it's you, choose the sites and the time, and allow it with your passkey. Your computer checks the
+  passkey itself: nobody allows an agent there without your face, finger or code. The hub gives the page you do it on,
+  so use a hub you trust (SECURITY.md).
+- **An agent the browser does not know** still needs your computer, unless you turn on **New agents may be
+  allowed from a device** for that hub in Tabrika's page, **Settings**. It is off at first, and your computer asks you
+  before it turns on.
+- **The phone's page lists your agents**, those that wait and those at work, with **Stop** beside each, and can remove
+  another device.
+- **Tabrika's page says which device allowed an agent**, and when each device was last used. **Remove** can stop the
+  agents a device allowed too. A device nobody used for 90 days is removed by itself.
+- A command of an agent you have not allowed yet says so in seconds: allow it in the browser, or you refused it or did
+  not answer. It used to try for 30 seconds and say that the browser did not come back.
+- An agent's link that was answered on a phone says so on the computer too, with the phone's name.
+- A link opened in a browser that has Tabrika goes to Tabrika's own page, as before.
+- A hub deployed before 0.22.0 needs one more deploy for it: two commands, no new setting, and your devices stay
+  (broker/README.md).
+
 ## 0.21.0 (2026-12-21)
 
 - **Add your phone, or another browser, to a hub of yours.** In the Tabrika page, **Settings**, then **Add a device**:

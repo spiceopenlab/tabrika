@@ -20,6 +20,7 @@ import {
   UNSEEN_MS,
 } from '../broker/src/home.ts';
 import type { Answer } from '../broker/src/room.ts';
+import { DEVICES_MAX } from '../src/relay/devices.ts';
 
 const SEAT = 's'.repeat(43);
 const ROOM = 'R'.repeat(22);
@@ -222,20 +223,21 @@ describe('the home room', () => {
     assert.equal((await join()).closedWith, 4404);
   });
 
-  it('takes 12 device sockets at once', async () => {
+  it('takes 32 device sockets at once, more than its computer keeps', async () => {
     const { sockets, control, join, leave } = await setup();
     const socket = await control();
     const devices = [];
     for (let at = 0; at < MAX_DEVICES; at += 1) devices.push(await join());
-    assert.equal(MAX_DEVICES, 12);
+    assert.equal(MAX_DEVICES, 32);
+    assert.ok(MAX_DEVICES > 2 * DEVICES_MAX + 3 + 6, 'two for each device, three to enter, six of an invite');
     assert.ok(devices.every(({ closedWith }) => closedWith === undefined));
     assert.equal((await join()).closedWith, 4429);
-    assert.equal(socket.sent.length, 12);
+    assert.equal(socket.sent.length, 32);
     const [first] = devices;
     assert.ok(first);
     await leave(first);
     assert.equal((await join()).closedWith, undefined);
-    assert.equal(sockets.size, 13);
+    assert.equal(sockets.size, 33);
   });
 
   it('writes its owner once, on the control socket alone', async () => {
@@ -363,6 +365,25 @@ describe('the home room', () => {
     assert.equal(last.closedWith, 4408);
     assert.equal(socket.closedWith, undefined);
     assert.equal(kept.alarm, start + UNSEEN_MS, 'then only its own end is left');
+  });
+
+  it('passes nothing to a device past its time, though its computer speaks first and the alarm is late', async () => {
+    const { state, clock, control, join, heard, answer, own, wake } = await setup();
+    const socket = await control();
+    await own(socket);
+    const start = clock.now;
+    const [long, longRelay] = [await join(), await answer(heard(socket))];
+    const [short, shortRelay] = [await join(ANA, start + MINUTE), await answer(heard(socket))];
+    clock.now = start + MINUTE - 1;
+    for (const relay of [longRelay, shortRelay]) await state.home.message(relay, bytes('what waits'));
+    clock.now = start + MINUTE;
+    wake();
+    for (const relay of [longRelay, shortRelay]) await state.home.message(relay, bytes('what is new'));
+    assert.deepEqual([short.bytes, short.closedWith, shortRelay.closedWith], [['what waits'], 4408, 4408]);
+    assert.deepEqual([long.bytes, long.closedWith], [['what waits', 'what is new'], undefined]);
+    clock.now = start + DEVICE_MS;
+    await state.home.message(longRelay, bytes('too late'));
+    assert.deepEqual([long.bytes.length, long.closedWith, longRelay.closedWith], [2, 4408, 4408]);
   });
 
   it('ends after 10 minutes when no device was added, whatever is connected', async () => {

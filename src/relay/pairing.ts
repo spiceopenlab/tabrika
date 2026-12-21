@@ -72,6 +72,10 @@ export interface Pairing {
   /** Its Write sites whose first change the person allowed in its browser (0.13.0), sorted: the browser keeps the Read
    * rules on the others. The browser's rules hold it; this record is what the agent and the log are told. */
   writeAllowed?: string[];
+  /** The device that allowed it (0.22.0), by its passkey's id and its name then; none for one allowed on this computer. */
+  device?: { credential: string; name: string };
+  /** The name its browser kept its agent's key under as it was allowed (0.22.0). */
+  knownAs?: string;
   /** The Tabrika version it was made under (0.16.0): it keeps the rules of that version until it ends, a record with
    * none counting as made before 0.16.0 (cookies.ts `siteDataOpen`). */
   version?: string;
@@ -364,6 +368,15 @@ export class Pairings {
     return 'ok';
   }
 
+  /** A link opened on a device that no browser takes from there (0.22.0): as if it was never opened, so that the person
+   * may open it on the computer. */
+  letGo({ id, state }: Pairing): void {
+    if (state !== 'waiting') return;
+    this.all.delete(id);
+    this.unconnected.delete(id);
+    this.save();
+  }
+
   /** Keeps a change the relay made to a pairing's `remote`. */
   changed(): void {
     this.save();
@@ -398,7 +411,8 @@ export class Pairings {
    * and the pairing still waits. A Write site whose second question the answer skips (0.19.0) is recorded with the
    * Allow, in one save, as its first change allowed. A remote link's Allow comes from its card (0.12.0), and confirms
    * its room at once
-   * (`acked`); `keyed` binds it to the agent key it proved (`agentKey`), if any. */
+   * (`acked`); `keyed` binds it to the agent key it proved (`agentKey`), if any, with the name its browser knows it by
+   * and the device that allowed it (0.22.0). */
   answer(
     id: string,
     code: string,
@@ -406,11 +420,23 @@ export class Pairings {
     install: string,
     browser: string,
     grant?: unknown,
-    keyed?: { agentKey?: string },
+    keyed?: Pick<Pairing, 'agentKey' | 'knownAs' | 'device'>,
   ): Answered {
     const shown = this.prompt(id, code);
     if (shown.state !== 'ask' || shown.pairing === undefined) return shown;
-    const pairing = shown.pairing;
+    return this.answerTo(shown.pairing, allow, install, browser, grant, keyed);
+  }
+
+  /** The same for a link whose code was checked as it was opened (0.22.0). The first answer wins here too. */
+  answerTo(
+    pairing: Pairing,
+    allow: boolean,
+    install: string,
+    browser: string,
+    grant?: unknown,
+    keyed?: Pick<Pairing, 'agentKey' | 'knownAs' | 'device'>,
+  ): Answered {
+    if (this.waitingOne(pairing.id) !== pairing) return { state: 'used', pairing };
     const asked = { forMs: pairing.forMs, ...(pairing.sites === undefined ? {} : { sites: pairing.sites }) };
     const why =
       allow && pairing.sites !== undefined
@@ -442,6 +468,8 @@ export class Pairings {
       tokenHash: hash(token),
       ...(pairing.remote === undefined ? {} : { acked: true }),
       ...(keyed?.agentKey === undefined ? {} : { agentKey: keyed.agentKey, proof: true }),
+      ...(keyed?.knownAs === undefined ? {} : { knownAs: keyed.knownAs }),
+      ...(keyed?.device === undefined ? {} : { device: keyed.device }),
     });
     if (pairing.remote === undefined) this.unclaimed.set(pairing.id, token);
     this.save();

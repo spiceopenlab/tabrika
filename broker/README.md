@@ -10,10 +10,11 @@ browser, or wants to add a phone, deploys this on their own Cloudflare account, 
   and nothing else, its sockets sleep when idle, and it deletes itself when the pairing ends, at the latest 7 days and
   10 minutes after it was made.
 - **For a phone or another browser**, it serves the page that device opens, checks the email it signs in with, and
-  passes sealed bytes between that page and the person's computer. One Durable Object holds each computer that adds
-  devices: it keeps the hash of a secret and the hash of an email, never the email. It deletes itself with the last
-  device, 10 minutes after it was made when none was added, or 90 days after the computer was last there. Until its
-  owner sets the sign-in below, it answers no device, and pairs as before.
+  passes sealed bytes between that page and the person's computer. From 0.22.0 an agent's link opened there has a
+  button, **Allow from this device**. One Durable Object holds each computer that adds devices: it keeps the hash of a
+  secret and the hash of an email, never the email. It deletes itself with the last device, 10 minutes after it was made
+  when none was added, or 90 days after the computer was last there. Until its owner sets the sign-in below, it answers
+  no device, and pairs as before.
 
 The files:
 
@@ -21,8 +22,8 @@ The files:
   `node --test test/broker.test.ts test/home-room.test.ts`.
 - `src/access.ts`: who signed in, read from the token Cloudflare Access signs (`test/access.test.ts`).
 - `src/worker.ts`: the Worker's addresses and the two Durable Objects (`PairingRoom`, `HomeRoom`).
-- `src/files.ts` and `src/page.generated.ts`: the page a device opens, written from `page/` by
-  `node scripts/broker-page.ts`.
+- `src/files.ts` and `src/page.generated.ts`: the pages a device opens, an agent's link's among them, written from
+  `page/` by `node scripts/broker-page.ts`.
 - `src/types.ts`: the few Workers types it uses, so it needs no dependency.
 - `wrangler.toml`: the Worker `tabrika-pair` and its two Durable Objects.
 
@@ -40,14 +41,19 @@ The files:
   browser's seat. The 6-digit check number is the defence: the agent and the person's Tabrika page each show one, and
   they differ when anyone sits in between. The skill tells the agent to work only once the person says the numbers
   match.
+- An agent's link, `/pair/<id>`, opens a page that is the same for every link and may run no script. Its one button opens
+  the same address with `?here=1` (0.22.0), whose one script takes the part after the `#` out of the address before the
+  sign-in. No server is sent that part, this one included. A browser with Tabrika shows Tabrika's own page at both
+  addresses. Any other query shows the first page.
 - Every address of a device (`/device`) needs a sign-in by email, and the Worker checks it itself: the token Cloudflare
   Access signs, its signature, its team, its application and its end. No header that only names an email is read. So the
   Worker's second address (`workers.dev`) opens nothing either.
-- A device's socket opens for this server's own page alone, for the email the first device came with, at most 12 at once
+- A device's socket opens for this server's own page alone, for the email the first device came with, at most 32 at once
   and 10 minutes each. A signed-in device that reaches a room is still a stranger to the computer until its person types
-  its code there.
+  its code there, and each time after that until its passkey answered.
 - It serves the page a device runs. So whoever can deploy this Worker (the account's members, its API tokens, the Git
-  repository its Deploy button connects) can change what that page shows and sends: see [SECURITY.md](../SECURITY.md).
+  repository its Deploy button connects) can change what that page shows and sends, and from 0.22.0 what a passkey is
+  asked to sign: see [SECURITY.md](../SECURITY.md) for what still holds then.
 
 ## Deploy your own
 
@@ -67,13 +73,34 @@ From a terminal instead of the button, in this folder: `pnpm dlx wrangler@4.175.
 `pnpm dlx wrangler@4.175.0 delete --name tabrika-pair`; every pairing made through it then ends, and
 `tabrika meeting-point --off <its address>` stops your browsers waiting for its links.
 
-**Deployed before 0.21.0?** Run the same two commands in this folder of a newer clone. The deploy adds the second
-Durable Object by itself, asks nothing else, and pairings go on.
+## Update a hub you deployed before (0.22.0)
+
+Nothing updates a hub by itself. One from before 0.22.0 works as it did, and has no **Allow from this device**:
+
+1. In this folder of a newer clone of this repository: `pnpm dlx wrangler@4.175.0 login`, then
+   `pnpm dlx wrangler@4.175.0 deploy`. It asks nothing. A hub from before 0.21.0 gets its second Durable Object by
+   itself.
+2. Change nothing in Cloudflare. The two settings of the sign-in stay, the application in Access covers what it did (the
+   new pages, `/pair/<id>?here=1` and `/here.js`, come before the sign-in), your devices stay added, and pairings go on.
+   Never add `/pair` to that application: agents' links would ask everyone for an email.
+3. Deployed with the button? It made a Git repository of yours, and Cloudflare deploys that one again at each push to
+   it. Put the newer files there too, or the next push brings the older hub back.
+4. Check it: `pnpm smoke-broker <its address>` from the clone's root. Every line says `ok`; on an older hub, `its button
+   allows from a device` says `FAIL`.
+5. On a phone you added, open an agent's link: the page has the button **Allow from this device**. The first time, it
+   asks for the passkey you made as you added the phone, to find your computer. Nothing is added again.
+
+The hub and the computer need not be updated together. Nothing is lost while they differ:
+
+| The hub       | The computer | What you see                                                                                                                                                                                                                                                          |
+| ------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| before 0.22.0 | 0.22.0       | Links open in the browser with Tabrika, and phones are added and removed, as before. On a phone, a link's page has no button and says to open it where Tabrika is installed: update the hub.                                                                          |
+| 0.22.0        | 0.21.0       | The same in the browser with Tabrika, and for adding and removing. On a phone the button is there, but after the sign-in the page says that the computer did not let it in, and to update its Tabrika: run `tabrika update` there, then ask the agent for a new link. |
 
 ## Let people add a phone (0.21.0)
 
-A phone signs in by email before it sees anything. Cloudflare Access sends the code and keeps the list of who may, and
-it is set once, in Cloudflare's dashboard:
+A phone signs in by email before it sees anything of the person's computer. Cloudflare Access sends the code and keeps
+the list of who may, and it is set once, in Cloudflare's dashboard:
 
 1. Give the hub a name in a domain of your Cloudflare account (step 2 above), and save it in Tabrika under that name:
    `tabrika meeting-point tabrika.example.com`. Access covers names of a domain that is active on your account; none of
@@ -107,8 +134,10 @@ What to know once it is on:
 
 - **An address you take off the list keeps what it had until its session ends**, 24 hours at most: Access reads the list
   again only then. **Remove**, on Tabrika's own page, counts at once.
-- **The email opens the page, and adds nothing.** A device is added by the person at their computer: they pass its own
-  check, and type the code the device shows.
+- **The email opens the page, and adds or allows nothing.** A device is added by the person at their computer: they pass
+  its own check, and type the code the device shows. It then allows an agent with its own passkey, each time (0.22.0).
+- **Keep the hub's name.** A passkey works at the very address it was made for. Under another name, each phone has to be
+  removed and added again.
 - **Do not use the Worker's own Access tab** (Protect this Worker behind Access). It covers every address, `/v1/`
   included, and Cloudflare refuses a WebSocket there. If your account protects all its Workers that way, this hub needs
   to be left out of it.

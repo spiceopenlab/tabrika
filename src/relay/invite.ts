@@ -8,7 +8,7 @@ import type { DeviceKnock, Operations } from '../../extension/src/protocol.ts';
 import type { Browser } from './browser.ts';
 import type { OverWhy } from './device-talk.ts';
 import type { Home } from './devices.ts';
-import { ago, DeviceConnection, HELLO_MS, type HomeRoom, type Knock } from './home-room.ts';
+import { ago, DeviceConnection, HELLO_MS, type HomeRoom, type Knock, type VisitHooks } from './home-room.ts';
 import { randomId } from './remote.ts';
 
 /** How many devices may be connected before their hello, and how many after it. */
@@ -23,6 +23,8 @@ export interface InviteHost {
   now(): number;
   /** Whether a device kept on this hub already has that passkey. */
   known(knock: Knock): boolean;
+  /** A device says it was added already (0.22.0): what takes its connection from this window, if anything does. */
+  here(connection: DeviceConnection): VisitHooks | undefined;
   /** `REFUSALS` were refused. */
   flooded(): void;
 }
@@ -83,6 +85,11 @@ export class InviteWindow {
       {
         hello: (h, proof) => this.hello(connection, h, proof),
         knock: (h, knock) => this.knock(connection, h, knock),
+        here: () => {
+          const visit = this.host.here(connection);
+          if (visit !== undefined) this.connections.delete(id);
+          return visit;
+        },
         refused: () => this.refuse(),
         closed: () => {
           this.connections.delete(id);

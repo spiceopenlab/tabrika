@@ -352,7 +352,7 @@ export function grantsAtStart(stored: unknown, sameSession: boolean): HeldGrant[
 const HOST = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/;
 
 /** Whether a relay's list item names sites the rules can hold. */
-const holdable = (sites: unknown): sites is Site[] =>
+export const holdable = (sites: unknown): sites is Site[] =>
   Array.isArray(sites) &&
   sites.length > 0 &&
   sites.every((site: unknown) => {
@@ -501,13 +501,14 @@ export function openTabsOf(
   return open;
 }
 
-/** Whether an agent's pairing names its sites, by the relay's last list or the pairings held: its new tabs then go
- * through the tab plan, none opens while no live pairing holds it, and a tab its page opens goes to it only once the
- * pairing's rules hold that tab (`openedPlan`). */
+/** Whether an agent's pairing names its sites, by the relay's last list or the pairings held (one a device allowed,
+ * 0.22.0, always does, whatever the list says): its new tabs then go through the tab plan, none opens while no live
+ * pairing holds it, and a tab its page opens goes to it only once the pairing's rules hold that tab (`openedPlan`). */
 export function isScoped(agent: string, list: readonly PairingItem[], grants: readonly { agent: string }[]): boolean {
   return (
-    list.some((pairing) => pairing.agent === agent && (pairing.sites?.length ?? 0) > 0) ||
-    grants.some((grant) => grant.agent === agent)
+    list.some(
+      (pairing) => pairing.agent === agent && (pairing.device !== undefined || (pairing.sites?.length ?? 0) > 0),
+    ) || grants.some((grant) => grant.agent === agent)
   );
 }
 

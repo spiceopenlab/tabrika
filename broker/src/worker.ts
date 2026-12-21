@@ -1,8 +1,10 @@
 // The hub: a Cloudflare Worker that agents on other computers, and the devices a person adds, meet that person's
 // computer through. One Durable Object for each pairing, and one for each computer that adds devices (0.21.0).
 // Routes, in the order they are tried:
-//   GET  /pair/<id>                          a static page, the same for every id, with no script and no effect
-//   GET  /add, /add.js, /kit/<file>          the page before the sign-in, its script and the kit's files (files.ts)
+//   GET  /pair/<id>                          a static page, the same for every id, with no script (files.ts)
+//   GET  /pair/<id>?here=1                   the page its button opens, which goes on to /device (0.22.0)
+//   GET  /add, /add.js, /here.js             an invite's page before the sign-in, and the two public pages' scripts
+//   GET  /kit/<file>                         the kit's files
 //   GET  /device, /device/<module>.js        the device's page, for a request that signed in by email (access.ts)
 //   GET  /device/me                          that email
 //   GET  /device/socket/<room>               the device's end of a connection, from the hub's own page alone
@@ -21,7 +23,7 @@
 // up to 2 KiB; and each address may make 10 rooms and 300 other calls a minute (per Cloudflare location). The rooms'
 // logic is room.ts and home.ts; their sockets hibernate, so an idle room costs nothing.
 import { accessOf, signedIn, TeamKeys } from './access.ts';
-import { deviceFile, isDevicePath, publicFile } from './files.ts';
+import { deviceFile, isDevicePath, linkPage, publicFile } from './files.ts';
 import { Home, type HomeKept, type HomeRole, type HomeSocket, homeTags, type SignedDevice } from './home.ts';
 import { type Answer, type Kept, type Role, Room, type RoomSocket, tagsOf } from './room.ts';
 import type {
@@ -35,22 +37,6 @@ import type {
 
 const ID = /^[A-Za-z0-9_-]{22}$/;
 const MAX_BODY = 2048;
-
-const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Tabrika pairing link</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#222}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}}</style>
-</head><body><h1>Open this link where Tabrika is installed</h1><p>This is a Tabrika pairing link. It lets an agent use the
-browser profile where you open it, once you click Allow there. Open it in Chrome, Brave or Edge with Tabrika 0.8.0 or
-later. Nothing happens until you click Allow, and this page does nothing.</p></body></html>
-`;
-
-const PAGE_HEADERS = {
-  'content-type': 'text/html; charset=utf-8',
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'",
-  'cache-control': 'no-store',
-  'referrer-policy': 'no-referrer',
-  'x-content-type-options': 'nosniff',
-};
 
 const json = ({ status, body }: Answer, more: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), {
@@ -208,10 +194,9 @@ async function callRoom(room: DurableObjectStub, rest: string, request: Request)
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const { pathname } = url;
+    const { pathname, search } = url;
     const isGet = request.method === 'GET';
-    if (isGet && /^\/pair\/[A-Za-z0-9_-]{22}$/.test(pathname)) return new Response(PAGE, { headers: PAGE_HEADERS });
-    const file = isGet ? publicFile(pathname) : undefined;
+    const file = isGet ? (linkPage(pathname, search) ?? publicFile(pathname)) : undefined;
     if (file !== undefined) return file;
     if (isDevicePath(pathname)) return device(request, env, url);
     if (!pathname.startsWith('/v1/')) return json(NOT_FOUND);

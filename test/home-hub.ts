@@ -244,6 +244,8 @@ export class TestDevice {
   readonly facts: DeviceFacts;
   /** What the relay said to it in its channel, in order. */
   readonly heard: ToDevice[] = [];
+  /** The messages of the relay's that the page could not read: it closes at one. */
+  unread = 0;
   /** The code its socket closed with. */
   closed: number | undefined;
   /** The hash of its channel's handshake, base64url. */
@@ -279,6 +281,7 @@ export class TestDevice {
         void channel.open(bytes).then((message) => {
           const told = toDevice(message);
           if (told !== undefined) page.heard.push(told);
+          else page.unread += 1;
         });
     };
     socket.onClose = (code) => {

@@ -1,29 +1,42 @@
 // What the home page says of the phones and other browsers added to the hubs that are on (0.21.0): one list of them all,
 // wherever the page puts it, and the dialog that adds or removes one, with what each press of a button sends. No browser call here, so the tests run it in
 // Node, and the page loads the built file as it is (page/device-parts.ts). A press counts only on a button that has
-// said the same for a moment: the pause starts over when the button shows, or means something else.
+// said the same for a moment: the pause starts over when the button shows, or means something else. The words on what a
+// device may allow (0.22.0) are device-more-view.ts's.
 import type { InviteEnd } from './device-invite.ts';
 import { DEVICE_NAME_MAX, WRONG_CODES } from './device-knock.ts';
+import {
+  type AllowedView,
+  allowedBy,
+  allowedText,
+  EMAIL_MAX,
+  lineOf,
+  placeText,
+  removeWords,
+  type SwitchWords,
+  sharedText,
+  switchWords,
+  whatText,
+} from './device-more-view.ts';
 import { isNamed, nameOf } from './devices.ts';
 import type { DeviceAction, DeviceResult, HomeAdding, HomeDevice, HomeState } from './home.ts';
 import { dayText, HOME_ARM_MS, HOME_BUSY_MS, type HomeModel, hubLabel, plain } from './home-view.ts';
 
-const EMAIL_MAX = 254;
-const BROWSER_MAX = 120;
 const HUB_NAME_MAX = 40;
 const WHY_MAX = 300;
 const MINUTE = 60_000;
 
-/** The browser synchronises that passkey: whoever holds the person's other devices may have it. */
-const SHARED = "Shared with this person's other devices.";
-const CONFIRM = 'Confirm on this computer with Touch ID, your password or Windows Hello.';
-
 /** What a press does: asks the background; opens the question whether to remove a device, or which hub one is for, or
- * closes either; or copies the invite's link. */
+ * closes either; ticks whether the agents that device allowed stop too; or copies the invite's link. */
 export type DeviceAct =
-  { send: DeviceAction } | { remove: HomeDevice } | { choose: true } | { keep: true } | { copy: string };
-/** What only asks a question on the page, or takes it back, sends nothing: it needs no pause. */
-const sendsNothing = (act: DeviceAct): boolean => 'remove' in act || 'choose' in act || 'keep' in act;
+  | { send: DeviceAction }
+  | { remove: HomeDevice }
+  | { choose: true }
+  | { keep: true }
+  | { stops: boolean }
+  | { copy: string };
+/** What only asks a question on the page, answers it there or takes it back, sends nothing: it needs no pause. */
+const sendsNothing = (act: DeviceAct): boolean => !('send' in act || 'copy' in act);
 
 /** A button: `key` is what it means, `about` what of, for a screen reader; `look`, the kit's; `off` while it showed a
  * moment ago, `busy` once it was used. */
@@ -41,12 +54,14 @@ export interface DeviceButton {
 type DeviceNote = DeviceResult | 'nobody' | 'silent';
 
 /** What the page itself holds of them: when each button showed, the ones used that wait for their answer, the device
- * whose removal is asked about, as the person saw it, whether it asks which hub a device is for, what became of the last
- * press in the dialog, `of` that question or invite, and the end of the invite whose link was copied, or could not be. */
+ * whose removal is asked about, as the person saw it, and whether the agents it allowed are to go on (`leaves`), whether
+ * it asks which hub a device is for, what became of the last press in the dialog, `of` that question or invite, and the
+ * end of the invite whose link was copied, or could not be. */
 export interface DevicePage {
   since: Readonly<Record<string, number>>;
   busy: Readonly<Record<string, number>>;
   removing?: HomeDevice;
+  leaves?: true;
   choosing?: true;
   note?: { of: string; how: DeviceNote };
   copied?: { until: string; ok: boolean };
@@ -66,20 +81,30 @@ export interface DeviceRowView {
   remove?: DeviceButton;
 }
 
-/** The devices of every hub that is on here. */
+/** Something to switch or tick, with what its press does. */
+export interface DeviceSwitchView extends SwitchWords {
+  key: string;
+  on: boolean;
+  press: DeviceButton;
+}
+
+/** The devices of every hub that is on here, and for each hub with one whether it may allow new agents. */
 export interface DeviceListView {
   text: string;
   rows: DeviceRowView[];
+  switches: DeviceSwitchView[];
   add?: DeviceButton;
 }
 
-/** The dialog. `text`: what a removal does; `choices`: the hubs a device may be for; `scan`: the link to draw as a QR code and to copy, `aside` once a device
+/** The dialog. `text`: what a removal does; `agents`: those the device allowed, and `stop`, whether they stop too; `choices`: the hubs a device may be for; `scan`: the link to draw as a QR code and to copy, `aside` once a device
  * waits; `field`: the code to type; `device`: the one its button would add; `status`: what to expect, or what became of
  * the last press. */
 export interface DeviceDialogView {
   title: string;
   about: string;
   text?: string;
+  agents?: { text: string; rows: AllowedView[] };
+  stop?: DeviceSwitchView;
   choices?: DeviceButton[];
   alert?: { tone: 'info' | 'success' | 'danger'; head: string; text: string };
   scan?: { link: string; copy: DeviceButton; copied: string; aside: boolean };
@@ -148,7 +173,7 @@ export function deviceView(
   const next: DevicePage = {
     since: buttons.since,
     busy: page.busy,
-    ...(removing === undefined ? {} : { removing }),
+    ...(removing === undefined ? {} : { removing, ...(page.leaves === true ? { leaves: true } : {}) }),
     ...(choosing ? { choosing } : {}),
     ...(note === undefined ? {} : { note }),
     ...(copied === undefined || adding?.step !== 'open' || adding.until !== copied.until ? {} : { copied }),
@@ -157,11 +182,11 @@ export function deviceView(
     adding !== undefined
       ? inviteView(adding, state, next, now, when, buttons)
       : removing !== undefined
-        ? removeView(removing, state, next, now, buttons)
+        ? removeView(removing, state, next, now, when, buttons)
         : choosing
           ? chooseView(state, next, buttons)
           : undefined;
-  const wakeAt = nextTime(buttons.since, adding, now);
+  const wakeAt = nextTime(buttons.since, adding, now, list !== undefined);
   return {
     page: next,
     ...(list === undefined ? {} : { list }),
@@ -189,51 +214,33 @@ function questionOf(
 
 // ---- the list ----------------------------------------------------------------------------------------------------
 
-const WHAT = 'Add or remove a device here. In this version it cannot allow an agent.';
 const OLDER = 'To add a device, update Tabrika: run in a terminal: tabrika update';
 const UNREAD = 'Tabrika could not read its list of devices. Update it: run in a terminal: tabrika update';
-const LOST = 'no longer knows this computer. Remove it, then add it again.';
 
 const onHere = ({ hubs }: HomeState) => hubs.filter(({ on }) => on);
-/** A hub's name in a sentence, once there is another one saved to tell it from. */
-const hubNamed = ({ hubs }: HomeState, id: string): string | undefined =>
-  hubs.length > 1 ? hubLabel(hubs, id) : undefined;
 
 /** The devices of the hubs that are on here; none while no hub is. Add a device is for the one hub, or asks which. */
 function listView(state: HomeState, now: number, buttons: Buttons): DeviceListView | undefined {
   const { devices, link } = state;
   const [first, ...more] = onHere(state);
   if (devices === undefined || first === undefined) return undefined;
-  const { list, how } = devices;
+  const { list, how, newAgents = [] } = devices;
   const changes = link === 'up' && how === undefined;
   const rows = how === 'older' ? [] : list;
   const add: DeviceAct = more.length > 0 ? { choose: true } : { send: { kind: 'deviceInvite', hub: first.id } };
   const meaning = more.length > 0 ? 'add' : `add ${first.id}`;
   return {
-    text: how === 'older' ? OLDER : how === 'unread' ? UNREAD : WHAT,
+    text: how === 'older' ? OLDER : how === 'unread' ? UNREAD : whatText(state),
     rows: rows.map((each) => rowView(each, state, changes, now, buttons)),
+    switches: newAgents.map((each) => {
+      const { hub, on, asking } = each;
+      const words = switchWords(each, state);
+      const act: DeviceAct = { send: { kind: 'deviceNewAgents', hub, on: !on } };
+      const press = buttons.make(`new agents ${hub} ${on}`, ['ghost', words.label, ''], act, asking === true);
+      return { key: hub, ...words, on, press };
+    }),
     ...(changes ? { add: buttons.make(meaning, ['ghost', 'Add a device', ''], add) } : {}),
   };
-}
-
-/** Where a device was added, after "added": in this browser, in another one by its name, or nothing while that is not
- * known. */
-function placeText({ addedIn }: HomeDevice, { browser }: HomeState): string {
-  const from = addedIn === undefined ? '' : plain(addedIn, BROWSER_MAX);
-  if (from === '') return '';
-  return from === plain(browser.own, BROWSER_MAX) ? ' in this browser' : ` in ${from}`;
-}
-
-/** What a device's row says under its name. */
-function lineOf(device: HomeDevice, state: HomeState, now: number): string {
-  const email = plain(device.email, EMAIL_MAX);
-  const hub = hubNamed(state, device.hub);
-  const to = hub === undefined ? '' : ` to ${hub}`;
-  if (device.asking === 'trust') return CONFIRM;
-  if (device.lost) return `${hub ?? 'Its hub'} ${LOST}`;
-  if (device.here === 'yes') return `${email}, added${to} ${dayText(device.added, now)}`;
-  if (device.here === 'no') return `${email}${hub === undefined ? '' : `, ${hub}`}, not added here`;
-  return `Added${to}${placeText(device, state)} by ${email}. Here too?`;
 }
 
 function rowView(device: HomeDevice, state: HomeState, changes: boolean, now: number, buttons: Buttons): DeviceRowView {
@@ -456,19 +463,32 @@ function removeView(
   state: HomeState,
   page: DevicePage,
   time: number,
+  when: (iso: string, now: Date) => string,
   buttons: Buttons,
 ): DeviceDialogView {
   const { hub, credential } = device;
   const name = plain(device.name, DEVICE_NAME_MAX);
   const now = state.devices?.list.find(isNamed(device));
   const busy = now?.asking !== undefined;
-  const send: DeviceAct = { send: { kind: 'deviceRemove', hub, credential } };
+  const agents = allowedBy(device, state, time, when);
+  const allow = state.devices?.allow === true;
+  const { text, stop } = removeWords(agents.length, allow);
+  const stops = page.leaves !== true;
+  const send: DeviceAct = {
+    send: { kind: 'deviceRemove', hub, credential, ...(stop === undefined ? {} : { stop: stops }) },
+  };
+  const tick = stop && {
+    ...{ key: 'stop', ...stop, on: stops },
+    press: buttons.make(`stops ${stops}`, ['ghost', stop.label, ''], { stops: !stops }, busy),
+  };
   return {
     title: `Remove ${name}?`,
     about:
       `Signed in as ${plain(device.email, EMAIL_MAX)}. Added to ${hubLabel(state.hubs, hub)} ` +
-      `${dayText(device.added, time)}${placeText(device, state)}.${device.shared ? ` ${SHARED}` : ''}`,
-    text: 'It goes from every browser of this computer. To use it again, add it again.',
+      `${dayText(device.added, time)}${placeText(device, state)}.${sharedText(device, allow)}`,
+    text,
+    ...(agents.length === 0 ? {} : { agents: { text: allowedText(agents.length), rows: agents } }),
+    ...(tick === undefined ? {} : { stop: tick }),
     status: page.note === undefined ? '' : noteText(page.note.how, 0),
     close: buttons.make(`keep ${nameOf(device)}`, ['ghost', 'Cancel', ''], { keep: true }),
     press: buttons.make(`remove ${nameOf(device)}`, ['danger', busy ? 'Removing…' : 'Remove', name], send, busy),
@@ -491,8 +511,13 @@ export function devicePress(
   const used = page.busy[key];
   if (at === undefined || (!sendsNothing(act) && now < at + HOME_ARM_MS) || button.busy) return { page };
   if (used !== undefined && now < used + HOME_BUSY_MS) return { page };
+  if ('stops' in act) {
+    const { leaves: _, ...rest } = page;
+    return { page: act.stops ? rest : { ...rest, leaves: true }, act };
+  }
   if (sendsNothing(act)) {
-    const { removing: _, choosing: __, note: ___, ...rest } = page;
+    // the question starts over each time it is asked: its tick is on at first
+    const { removing: _, choosing: __, note: ___, leaves: ____, ...rest } = page;
     const asks = 'remove' in act ? { removing: act.remove } : 'choose' in act ? { choosing: true as const } : {};
     return { page: { ...rest, ...asks }, act };
   }
@@ -554,17 +579,20 @@ export function deviceCopied(page: DevicePage, model: HomeModel, ok: boolean): D
   return adding?.step === 'open' ? { ...page, copied: { until: adding.until, ok } } : page;
 }
 
-/** When something shown changes by the clock alone: a button turns on, or a minute of the invite passes. */
+/** When something shown changes by the clock alone: a button turns on, a minute of the invite passes, or the day does
+ * (`days`), which "last used today" is of. */
 function nextTime(
   since: Readonly<Record<string, number>>,
   adding: HomeAdding | undefined,
   now: number,
+  days = false,
 ): number | undefined {
   const until = adding?.step === 'open' ? Date.parse(adding.until) : Number.NaN;
   const left = Math.ceil((until - now) / MINUTE) - 1;
   const times = [
     ...Object.values(since).map((at) => at + HOME_ARM_MS),
     ...(Number.isNaN(until) ? [] : [until - Math.max(left, 0) * MINUTE]),
+    ...(days ? [new Date(now).setHours(24, 0, 0, 0)] : []),
   ].filter((time) => time > now);
   return times.length === 0 ? undefined : Math.min(...times);
 }

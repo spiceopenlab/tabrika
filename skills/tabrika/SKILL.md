@@ -22,8 +22,8 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **A name the browser has not seen** waits for one click from the person: the browser opens a page in a new tab that
   asks them, and your command answers `tabrika: allow <name> in the browser`. Tell the person, wait for them, then run
   the command again; never click Allow for them. A name they allowed asks nothing again, but `TABRIKA_TABS=all` asks
-  once more. "did not allow" means no (that name is refused for 10 minutes): do not ask again unasked. Reuse your name
-  rather than making new ones.
+  once more. "did not allow" means no, or no click within 2 minutes (that name is refused for 10 minutes): ask the
+  person before you try again. Reuse your name rather than making new ones.
 - **Another browser or profile:** `TABRIKA_BROWSER=<any part of its name that only it has>`: `brave`, `edge`, or a
   profile's account (`gmail`, `work`) as `tabrika status` lists them; a word several share picks none and
   says which match. An agent stays in the browser it started in until `tabrika done`.
@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.21.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.22.0 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.21.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.22.0 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. Agents see this skill from their next session.
@@ -74,12 +74,14 @@ person for the sites you need in one browser profile, by a link.
    once, for 10 minutes. They open it in the profile you may use, see your sites with Read or Write each, may keep fewer,
    lower Write to Read or change the length, and click Allow there. When the page says the link's hub is off in that
    browser, they open a browser where it is on, or switch it on there, and open the link again: that is their choice, and
-   the link still works. Say in your message why you need each site. Never
+   the link still works. From 0.22.0 they may also open it on a phone they added to their hub, and allow you in one of
+   their open browsers from there; a browser that does not know you yet may be answered only at the computer, where the
+   same link still works. Say in your message why you need each site. Never
    open the link yourself and never click Allow for them, by any means.
 3. On another computer only: start `tabrika pair --remote … --token-file <path>` in the background (it runs up to 22
    minutes), post the link it prints, then, in the same turn, wait for the file `<path>.check`: it appears once they
-   open the link and holds the 6-digit code, `NNN NNN`. Post that code in the same thread and ask them to type it in the
-   browser's card; never answer for them. A browser that knows you and trusts your key asks no code and no file
+   open the link and holds the 6-digit code, `NNN NNN`. Post that code in the same thread and ask them to type it
+   where they opened the link; never answer for them. A browser that knows you and trusts your key asks no code and no file
    appears. Then wait for the command to print that you are paired (exit 0). If it also prints `tabrika: a browser this
    agent has not paired with: use it only once the person says they typed <code>, then run tabrika keys trust
    <fingerprint>`, ask the person in the thread whether they typed that code, use the pairing only after they say yes,

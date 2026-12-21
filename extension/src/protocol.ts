@@ -2,6 +2,7 @@
 // pipes the messages to the relay's socket: only this extension can start the host, and no network port is involved.
 // Every message is JSON. The relay sends requests and the extension answers each one by its id. The extension also
 // sends events: what Chrome DevTools Protocol says about the tabs it debugs, and tabs that open or close.
+import type { Assertion } from './webauthn.ts';
 
 /** A tab, as the relay sees it. */
 export interface Target {
@@ -100,6 +101,42 @@ export interface Operations {
   /** This profile's invite of hub `hub` ended in the relay (0.21.0), its time over or its room gone: `why`, one plain
    * sentence. The extension forgets the invite's secret. */
   inviteOver: { request: { hub: string; why: string }; result: null };
+  /** A device of hub `hub` entered its page (0.22.0): `name`, what the person calls this browser on its home page, else
+   * the browser's own name, never with the account; `newAgents`, whether the person lets a device allow new agents here.
+   * This and the next three are asked only of an extension of 0.22.0 or later that said it holds the device, and answered
+   * with an error for a device it does not hold or a hub off in this profile. */
+  deviceEntered: { request: DeviceRef; result: { name: string; newAgents: boolean } };
+  /** A device opened link `link` (0.22.0), whose agent's first connection is there now: as `signExporter`, for a link no
+   * tab of this profile shows, with what the link asks. The answer's signature reaches the agent only when the relay
+   * chose this profile among the device's; the verdict and the switch say whether it may take the Allow. */
+  deviceOpened: {
+    request: DeviceRef & {
+      link: string;
+      value: string;
+      agent: SignedKey;
+      calls: string;
+      sites: Site[];
+      forMs: number;
+    };
+    result: SignedKey & { verdict: KeyVerdict; newAgents: boolean };
+  };
+  /** A number for one Allow of link `link` by that device (0.22.0; device-allow.ts), good once and for 2 minutes: only
+   * for a link whose agent's key this profile checked itself. */
+  deviceNonce: { request: DeviceRef & { link: string }; result: { nonce: string } };
+  /** The device allowed link `link` in this profile (0.22.0): the grant, the name a new agent is kept under, and the
+   * passkey's answer over all of it on channel `h`. The extension builds that text itself, and with `taken` holds the
+   * pairing to that grant alone once the list names it. `why`: `passkey`, `late`, `changed`, `name` or `grant`. */
+  deviceAllow: {
+    request: DeviceRef & {
+      link: string;
+      h: string;
+      grant: PairGrant;
+      name?: string;
+      nonce: string;
+      assertion: Assertion;
+    };
+    result: { taken: true } | { taken: false; why: string };
+  };
   /** A pairing ended (0.11.0): the extension closes every tab of pairing `pairing` and answers once they are closed,
    * and the relay sends the pairings without it only after that answer, or after 5 seconds; the extension drops the
    * pairing's rules once its tabs are closed. The pairing's id is `pairing`, never `id`, which is the request's own.
@@ -232,6 +269,12 @@ export interface Device {
   lost: boolean;
 }
 
+/** A device by its hub's id and its passkey's id. */
+export interface DeviceRef {
+  hub: string;
+  credential: string;
+}
+
 /** A device's ask to be added (0.21.0). `knock`: the relay's own id of it; `email`: who signed in on the hub, on the
  * hub's word; `h`: its channel's handshake hash; `proof`: over all but `email` (device-knock.ts, `knockHolds`). */
 export interface DeviceKnock {
@@ -250,14 +293,17 @@ export interface DeviceKnock {
  * computer's own check; `end`: ends it, and `why` is what its devices hear: the person stopped it, too many wrong codes,
  * or too many devices. `save`: keeps the device of knock `knock`; then `held` says the extension keeps its key, and only
  * then is it added, or the relay drops it. `trust`: gives this profile a device added in another, after the computer's
- * check, and `held` says it keeps it. `remove`: removes it for every profile. */
+ * check, and `held` says it keeps it. `remove`: removes it for every profile, and with `stop` (0.22.0) ends the pairings
+ * it allowed first. `newAgents` (0.22.0): asks the computer's check before the extension lets a device of that hub allow
+ * new agents in this profile, which the extension keeps itself. */
 export type DeviceChange =
   | { invite: { hub: string } }
   | { end: { hub: string; why: 'stopped' | 'tries' | 'devices' } }
   | { save: { hub: string; knock: string } }
   | { held: { hub: string; credential: string } }
   | { trust: { hub: string; credential: string } }
-  | { remove: { hub: string; credential: string } };
+  | { remove: { hub: string; credential: string; stop?: boolean } }
+  | { newAgents: { hub: string } };
 
 /** The check at Allow (0.13.1): whether the person turned it on, and whether this computer can ask Touch ID or Windows
  * Hello now. */
@@ -297,7 +343,8 @@ export interface OsCheck {
  * says `holding` while it waits for the relay's answer with the check not known to be on, or while the relay link is
  * down or has not sent this connection's first list: it lifts nothing until the relay answers.
  * `writeNow` (0.19.0), with `sites` while the link waits: the relay takes `writeNow` in the answer's grant, so the page
- * may show the tick under each site set to Change. An older relay never sends it, and the page then shows none. */
+ * may show the tick under each site set to Change. An older relay never sends it, and the page then shows none.
+ * `by` (0.22.0), with `used`: the name of the device that answered the link. */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -335,6 +382,7 @@ export interface PairPrompt {
   browser?: string;
   host?: string;
   why?: string;
+  by?: string;
   local?: boolean;
   sites?: Site[];
   askedForMs?: number;
@@ -345,7 +393,8 @@ export interface PairPrompt {
 
 /** A live pairing of this browser profile, for its End item; `sites` (0.11.0): the sites it holds, none for a pairing
  * that names no sites; `fingerprint` (0.12.0): the fingerprint of the key its agent proved, which Forget ends it by;
- * `hub` (0.20.0): the id of the hub it was made through, absent from a pairing on this computer. */
+ * `hub` (0.20.0): the id of the hub it was made through, absent from a pairing on this computer; `device` (0.22.0): the
+ * device that allowed it, by its passkey's id and its name then. */
 export interface PairingItem {
   id: string;
   agent: string;
@@ -353,6 +402,7 @@ export interface PairingItem {
   sites?: Site[];
   fingerprint?: string;
   hub?: string;
+  device?: { credential: string; name: string };
 }
 
 /** Why the extension ended a pairing itself (0.11.0): a tab its page opened went outside its sites first, or its time

@@ -27,7 +27,8 @@ const KEY_TEXT_MAX = 1366;
 
 /** A device as the file keeps it. `credential`, `alg` and `key`: its passkey's id, kind and public key; `installs`: the
  * browser profiles whose extension said it holds that key; `pending`: its saving is not done yet, so it is in no list,
- * and it is dropped unless the browser that saves it says so in time. */
+ * and it is dropped unless the browser that saves it says so in time; `count`: the last count its passkey answered with
+ * (0.22.0), none for one that counts nothing. */
 export interface HeldDevice {
   credential: string;
   alg: number;
@@ -40,12 +41,14 @@ export interface HeldDevice {
   addedIn: string;
   installs: string[];
   pending?: true;
+  count?: number;
 }
 
 /** This computer's room on one hub. `hub` and `host`: the hub's id and its address, and it is that hub's only while both
  * are; `seat`: the secret that opens the room as this computer; `key` and `secret`: this computer's X25519 key pair for
  * that hub alone; `owner`: the hash of the email its first device signed in with (`ownerOf`), once one was added;
- * `lost`: the hub said it has no such room, and it is never asked for it again. */
+ * `lost`: the hub said it has no such room, and it is never asked for it again; `names`: what each browser profile that
+ * holds a device is called on the devices (0.22.0), as its extension last said it, for one that is not open. */
 export interface Home {
   hub: string;
   host: string;
@@ -55,6 +58,7 @@ export interface Home {
   secret: string;
   owner?: string;
   lost?: true;
+  names?: Record<string, string>;
   devices: HeldDevice[];
 }
 
@@ -94,6 +98,13 @@ export async function newHome({ id, host }: Pick<Hub, 'id' | 'host'>): Promise<H
   };
 }
 
+/** The names a home keeps once it holds these devices: those of the browser profiles that hold one still. */
+export function namesHeld({ names }: Pick<Home, 'names'>, devices: readonly HeldDevice[]): Pick<Home, 'names'> {
+  if (names === undefined) return {};
+  const held = Object.entries(names).filter(([install]) => devices.some(({ installs }) => installs.includes(install)));
+  return { names: Object.fromEntries(held) };
+}
+
 /** A home without the device whose saving is not done. */
 export const withoutPending = (home: Home): Home => ({
   ...home,
@@ -118,6 +129,13 @@ export function shownDevice(home: Home, device: HeldDevice, install: string): De
     lost: home.lost === true,
   };
 }
+
+/** The devices of these hubs, as the browser profile `install` hears of them. */
+export const shownDevices = (homes: readonly Home[], hubs: readonly Hub[], install: string): Device[] =>
+  homes
+    .filter((home) => hubs.some((hub) => isHomeOf(home, hub)))
+    .map(withoutPending)
+    .flatMap((home) => home.devices.map((device) => shownDevice(home, device, install)));
 
 // ---- reading -------------------------------------------------------------------------------------------------------
 
@@ -181,12 +199,14 @@ const isId = (text: unknown): text is string => typeof text === 'string' && /^[A
 /** An entry of the file as a home, built of the parts named here alone; undefined when one is missing or of another
  * shape. */
 function homeIn(entry: unknown): Home | undefined {
-  const { hub, host, room, seat, key, secret, owner, lost, devices } = partsOf(entry);
+  const { hub, host, room, seat, key, secret, owner, lost, names, devices } = partsOf(entry);
   if (!isId(hub) || !isBytes(room, 16)) return undefined;
   if (typeof host !== 'string' || meetingPointHost(host) !== host) return undefined;
   if (!isBytes(seat, 32) || !isBytes(key, 32) || !isBytes(secret, 32)) return undefined;
   if (owner !== undefined && !isBytes(owner, 32)) return undefined;
   if (lost !== undefined && lost !== true) return undefined;
+  const called = names === undefined ? undefined : namesIn(names);
+  if (names !== undefined && called === undefined) return undefined;
   if (!Array.isArray(devices)) return undefined;
   const read = devices.map(deviceIn).filter((each) => each !== undefined);
   if (read.length !== devices.length || !allOnce(read.map(({ credential }) => credential))) return undefined;
@@ -201,12 +221,20 @@ function homeIn(entry: unknown): Home | undefined {
     secret,
     ...(owner === undefined ? {} : { owner }),
     ...(lost === undefined ? {} : { lost }),
+    ...(called === undefined ? {} : { names: called }),
     devices: read,
   };
 }
 
+/** The names of browser profiles, by install. */
+function namesIn(names: unknown): Record<string, string> | undefined {
+  const all = Object.entries(partsOf(names));
+  const good = all.every(([install, name]) => isId(install) && typeof name === 'string' && browserText(name) === name);
+  return good && !Array.isArray(names) ? (Object.fromEntries(all) as Record<string, string>) : undefined;
+}
+
 function deviceIn(entry: unknown): HeldDevice | undefined {
-  const { credential, alg, key, shared, name, email, added, used, addedIn, installs, pending } = partsOf(entry);
+  const { credential, alg, key, shared, name, email, added, used, addedIn, installs, pending, count } = partsOf(entry);
   if (!isCredential(credential) || (alg !== ES256 && alg !== RS256)) return undefined;
   if (typeof key !== 'string' || key === '' || fromBase64url(key, KEY_TEXT_MAX) === undefined) return undefined;
   if (typeof shared !== 'boolean' || !goodName(name) || !goodEmail(email)) return undefined;
@@ -216,8 +244,13 @@ function deviceIn(entry: unknown): HeldDevice | undefined {
   const held = installs.filter(isId);
   if (held.length !== installs.length || !allOnce(held)) return undefined;
   if (pending !== undefined && pending !== true) return undefined;
+  if (count !== undefined && !(typeof count === 'number' && Number.isInteger(count) && count > 0)) return undefined;
   const device = { credential, alg, key, shared, name, email, added, used, addedIn, installs: held };
-  return pending === undefined ? device : { ...device, pending };
+  return {
+    ...device,
+    ...(pending === undefined ? {} : { pending }),
+    ...(count === undefined ? {} : { count }),
+  };
 }
 
 /** A time as `toISOString` writes it. */

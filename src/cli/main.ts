@@ -44,6 +44,8 @@ import { agentName } from './agent-name.ts';
 import { EXTENSION_FOLDER, INSTALLABLE, isInstalled, openExtensionsPage, ROOT, setup } from './install.ts';
 import { keyCommand, keysCommand } from './keys.ts';
 import { meetingPointCommand } from './meeting-point.ts';
+import { notAllowed } from './not-allowed.ts';
+import { outOfStep } from './out-of-step.ts';
 import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
 import { agentBrowserProblem, pathAdvice, windowsPathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
@@ -485,27 +487,6 @@ async function download(
   return 0;
 }
 
-/** What runs older (or newer) code than this folder holds, and how to bring it level. */
-function outOfStep({ relay, browsers }: RelayStatus): string[] {
-  const lines: string[] = [];
-  if (relay !== VERSION) {
-    lines.push(
-      `tabrika: the relay runs ${relay || 'a version before 0.2.0'} and this folder holds ${VERSION}: ` +
-        'run `pnpm run setup` in the tabrika folder to restart it.',
-    );
-  }
-  for (const { name, version, needsReload } of browsers) {
-    if (needsReload) lines.push(`tabrika: ${reloadAsk(name)}`);
-    else if (version !== VERSION) {
-      lines.push(
-        `tabrika: the extension in ${name} is ${version || 'older than 0.2.0'} and this folder holds ${VERSION}: ` +
-          'it reloads itself once no agent works.',
-      );
-    }
-  }
-  return lines;
-}
-
 /** `tabrika uninstall` lists what Tabrika put on this Mac or PC; with --yes it takes it away, once no agent works (or
  * with --now). It runs before anything else, so a computer without Tabrika gets no token from it. */
 async function uninstall(argv: string[]): Promise<number> {
@@ -771,7 +752,7 @@ async function main(args: string[]): Promise<number> {
       console.log(`ok: relay on 127.0.0.1:${config.port}; browsers: ${names}; you are ${agent}`);
       // A paired agent whose pairing names its sites: what the person kept, and until when, in this computer's zone.
       if (status.grant !== undefined) console.log(grantText(status.grant.sites, status.grant.until));
-      for (const line of outOfStep(status)) console.error(line);
+      for (const line of outOfStep(status, VERSION)) console.error(line);
       return 0;
     }
     case 'version':
@@ -786,7 +767,7 @@ async function main(args: string[]): Promise<number> {
       console.log(`relay ${status.relay || 'older than 0.2.0'}`);
       for (const { name, version } of status.browsers)
         console.log(`${name} extension ${version || 'older than 0.2.0'}`);
-      for (const line of outOfStep(status)) console.error(line);
+      for (const line of outOfStep(status, VERSION)) console.error(line);
       return 0;
     }
     case 'install': {
@@ -892,6 +873,17 @@ async function main(args: string[]): Promise<number> {
       const now = await relay.status();
       if (now !== undefined) writeFileSync(connectedTo, connectionOf(now));
     },
+    ...(paired === undefined
+      ? {
+          notAllowed: async (said: string, tries: number) => {
+            const allTabs = process.env.TABRIKA_TABS === 'all';
+            const word = async () => (await relay.status())?.agent?.word?.[allTabs ? 'all' : 'own'];
+            const why = await notAllowed(said, tries, { agent, allTabs, word });
+            if (why !== undefined) browser.end(); // the next command connects anew
+            return why;
+          },
+        }
+      : {}),
     sleep,
   });
   process.stdout.write(result.stdout);

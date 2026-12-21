@@ -299,6 +299,11 @@ function validVerdict(verdict: unknown): verdict is KeyVerdict {
   return kind === 'saved' && typeof name === 'string' && name !== '' && typeof since === 'string';
 }
 
+/** Whether a browser profile's answer holds: its own signature over this exported value, and a verdict of the right
+ * form. */
+export const answerHolds = (answer: unknown, exported: Buffer): answer is BrowserAnswer =>
+  verifyProof(answer, 'browser', exported) && validVerdict((answer as Partial<BrowserAnswer>).verdict);
+
 /** The relay's half of a link's first connection: reads `keyProof1`, asks the browser profile to sign the same value
  * (`ask`, the extension's `signExporter`), sends `keyProof2`, then checks `keyProof3`'s Na against its commit. */
 export async function relayProof(
@@ -323,7 +328,7 @@ export async function relayProof(
   } catch (error) {
     return { kind: 'unanswered', why: (error as Error).message };
   }
-  if (!verifyProof(browser, 'browser', exported) || !validVerdict(browser.verdict)) {
+  if (!answerHolds(browser, exported)) {
     return { kind: 'unanswered', why: "the browser's signature does not verify" };
   }
   const nb = randomBytes(VALUE_BYTES);
@@ -397,8 +402,31 @@ export type CardState =
  * waits on), or `locked` (a third wrong code: the link ends). */
 export type CardAnswer = 'ok' | 'refused' | 'locked';
 
-/** The card of one remote link, as the relay holds it: what the key proof found, the code the person must type (never
- * sent to the page), and the tries left. The relay, not only the page, allows only what this card offers. */
+/** The code of one remote link and the tries left for it: one for all its cards, and for the devices it is open on
+ * (0.22.0). The code itself is never sent to a page. */
+export class LinkCode {
+  private code: string | undefined;
+  left = CODE_TRIES;
+
+  /** The code its agent shows. */
+  is(code: string): void {
+    this.code = code;
+  }
+
+  same(typed: unknown): boolean {
+    return sameCode(typed, this.code);
+  }
+
+  /** Someone typed a code: `matched`, `wrong` (with a try fewer), or `locked` after the third wrong one. */
+  typed(text: unknown): 'matched' | 'wrong' | 'locked' {
+    if (this.same(text)) return 'matched';
+    this.left -= 1;
+    return this.left <= 0 ? 'locked' : 'wrong';
+  }
+}
+
+/** The card of one remote link in one browser, as the relay holds it: what the key proof found and what the person did
+ * there. The relay, not only the page, allows only what this card offers. */
 export class KeyCard {
   readonly calls: string;
   state: CardState = 'waiting-agent';
@@ -416,18 +444,18 @@ export class KeyCard {
   forgotten = false;
   /** The state a code card goes back to after a wrong code. */
   private base: 'known-code' | 'new' | 'older' | undefined;
-  private code: string | undefined;
-  private tries = CODE_TRIES;
+  private readonly code: LinkCode;
 
-  constructor(calls: string) {
+  constructor(calls: string, code = new LinkCode()) {
     this.calls = calls;
+    this.code = code;
   }
 
   /** The key proof checked: the card the browser's verdict and the agent's `knows` give. Neither side's word removes
    * the code from the other's: two clicks need the key saved here and the agent trusting this browser. */
   proved(proof: { agentFingerprint: string; verdict: KeyVerdict; agentKnows: boolean; code: string }): void {
     this.agentKey = proof.agentFingerprint;
-    this.code = proof.code;
+    this.code.is(proof.code);
     const { verdict } = proof;
     if (verdict.kind === 'saved') {
       this.name = verdict.name;
@@ -444,7 +472,7 @@ export class KeyCard {
    * red card with Refuse alone. */
   older(code: string, looksLike?: string): void {
     this.noKey = true;
-    this.code = code;
+    this.code.is(code);
     if (looksLike !== undefined) {
       this.clashWith = looksLike;
       this.state = 'name-clash';
@@ -465,19 +493,10 @@ export class KeyCard {
    * the card asks no code. */
   typed(text: unknown): 'matched' | 'wrong' | 'locked' | undefined {
     if (!this.needsCode || this.base === undefined) return undefined;
-    if (sameCode(text, this.code)) {
-      this.matched = true;
-      this.state = this.base;
-      return 'matched';
-    }
-    this.matched = false;
-    this.tries--;
-    if (this.tries <= 0) {
-      this.state = 'code-locked';
-      return 'locked';
-    }
-    this.state = 'code-wrong';
-    return 'wrong';
+    const result = this.code.typed(text);
+    this.matched = result === 'matched';
+    this.state = this.matched ? this.base : result === 'locked' ? 'code-locked' : 'code-wrong';
+    return result;
   }
 
   /** "This is a different agent" on the red card of an agent that showed its key: the `new` card, with the typed code
@@ -494,7 +513,7 @@ export class KeyCard {
     if (this.forgotten || !this.open) return 'refused';
     if (this.state === 'known') return 'ok';
     if (!this.needsCode) return 'refused';
-    if (typed !== undefined && !(this.matched && sameCode(typed, this.code))) {
+    if (typed !== undefined && !(this.matched && this.code.same(typed))) {
       const result = this.typed(typed);
       if (result === 'locked') return 'locked';
       if (result !== 'matched') return 'refused';
@@ -517,7 +536,7 @@ export class KeyCard {
         ...(this.since === undefined ? {} : { since: this.since }),
         ...(this.clashWith === undefined ? {} : { clashWith: this.clashWith }),
         ...(this.noKey ? { noKey: true } : {}),
-        ...(this.state === 'code-wrong' ? { triesLeft: this.tries } : {}),
+        ...(this.state === 'code-wrong' ? { triesLeft: this.code.left } : {}),
         ...(this.matched && this.needsCode ? { matched: true } : {}),
       },
     };

@@ -1,10 +1,11 @@
 // The meeting point's smoke test, run after each deploy of broker/: `pnpm smoke-broker <host>`, the address of the
 // meeting point you deployed (Tabrika names none of its own).
-// It makes one throwaway pairing on the live Worker, joins a control socket and one connection, passes bytes both ways,
-// re-registers both seats, confirms and ends it. Then, for devices (0.21.0), it reads whether the hub is ready for them,
-// checks that nothing of a device opens without a sign-in, and makes, opens and ends one home room. Each step passes or
-// says why; it prints no secret, and the rooms it makes are gone at the end (or by themselves 10 minutes later if a step
-// fails). It signs in nowhere, so a device that joins is checked by hand: README.md beside the Worker.
+// It reads the two pages of a pairing link's address (0.22.0). It makes one throwaway pairing on the live Worker, joins
+// a control socket and one connection, passes bytes both ways, re-registers both seats, confirms and ends it. Then, for
+// devices (0.21.0), it reads whether the hub is ready for them, checks that nothing of a device opens without a
+// sign-in, and makes, opens and ends one home room. Each step passes or says why; it prints no secret, and the rooms it
+// makes are gone at the end (or by themselves 10 minutes later if a step fails). It signs in nowhere, so a device that
+// joins is checked by hand: README.md beside the Worker.
 import { createHash, randomBytes } from 'node:crypto';
 
 const host = process.argv[2] ?? '';
@@ -62,15 +63,36 @@ async function socket(path: string, seat: string) {
 
 const text = (data: string | ArrayBuffer) => (typeof data === 'string' ? data : new TextDecoder().decode(data));
 
+/** The pages of a pairing link's address: the first, with no script, and the one its button opens (0.22.0). */
+async function linkPages(): Promise<void> {
+  const read = async (path: string) => {
+    const answer = await fetch(`https://${host}${path}`);
+    const [policy, referrer] = ['content-security-policy', 'referrer-policy'].map((name) => answer.headers.get(name));
+    const has = (...rules: string[]) => rules.every((rule) => policy?.split('; ').includes(rule));
+    return {
+      answer,
+      has,
+      closed: has("frame-ancestors 'none'") && referrer === 'no-referrer',
+      text: await answer.text(),
+    };
+  };
+  const first = await read(`/pair/${id}`);
+  const noScript = first.has("script-src 'none'") && !/<script/i.test(first.text);
+  result(first.answer.status === 200 && noScript, 'the link page is static, with no script');
+  const button = first.closed && first.has("form-action 'self'") && /<form\b/i.test(first.text);
+  result(button, 'its button allows from a device', button ? '' : 'a hub from before 0.22.0 has none: deploy it again');
+  if (!button) return;
+  const here = await read(`/pair/${id}?here=1`);
+  const runs = here.closed && here.has("script-src 'self'", "form-action 'none'") && /src="\/here\.js"/.test(here.text);
+  result(here.answer.status === 200 && runs, 'the page it opens runs its own script alone', `${here.answer.status}`);
+  const script = await read('/here.js');
+  const isScript = /^text\/javascript\b/.test(script.answer.headers.get('content-type') ?? '');
+  result(script.answer.status === 200 && isScript, 'that script is served', `${script.answer.status}`);
+  const other = await read(`/pair/${id}?here=2`);
+  result(other.has("script-src 'none'") && other.text === first.text, 'any other query shows the link page');
+}
+
 async function main(): Promise<void> {
-  const page = await fetch(`https://${host}/pair/${id}`);
-  const html = await page.text();
-  result(
-    page.status === 200 &&
-      /script-src 'none'/.test(page.headers.get('content-security-policy') ?? '') &&
-      !/<script/i.test(html),
-    'the link page is static, with no script',
-  );
   const made = await post('/v1/pairings', { id, agentSeat: hash(seats.agent), browserSeat: hash(seats.browser) });
   result(made.status === 201, 'a pairing room is made', `${made.status}`);
   const fromPage = await post('/v1/pairings', { id }, undefined, { origin: 'https://example.com' });
@@ -169,7 +191,8 @@ const timer = setTimeout(() => {
   result(false, 'the smoke test', 'took over 60 s');
   process.exit(1);
 }, 60_000);
-main()
+linkPages()
+  .then(main)
   .then(devices)
   .catch((error: unknown) => result(false, 'the smoke test', error instanceof Error ? error.message : String(error)))
   .finally(() => {

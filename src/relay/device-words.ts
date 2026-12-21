@@ -2,6 +2,7 @@
 // computer's own prompt asks. Each is one plain sentence that says who does what next, and none repeats a word of a hub's
 // or a device's but the names the person knows them by.
 import { DEVICES_MAX } from './devices.ts';
+import type { HomeHub } from './home-hub.ts';
 import { MeetingPointError } from './remote.ts';
 
 /** A change that was not made; its message is the sentence for the person. */
@@ -44,9 +45,35 @@ export const noEmailWhy = (hub: string): string =>
 export const noKeysWhy = (hub: string): string =>
   `${hub} cannot check who signs in: its owner must correct its email sign-in (${HOW}), or try again in a minute.`;
 
-/** What the computer's prompt says before an invite, and before a second browser takes a device. */
+/** Why a pairing ended (0.22.0): the person pressed Stop on a device, or removed the device that allowed it with "Stop
+ * them too". */
+const STOPPED_FROM = 'stopped from ';
+export const stoppedFrom = (device: string): string => `${STOPPED_FROM}${device}`;
+export const isStoppedFrom = (why: string | undefined): boolean => why?.startsWith(STOPPED_FROM) === true;
+export const DEVICE_REMOVED = 'the person removed the device that allowed it';
+
+/** What the computer's prompt says before an invite, before a second browser takes a device, and before a browser lets a
+ * hub's devices allow agents it does not know (0.22.0). */
 export const addText = (hub: string): string => `Add a device to ${hub}?`;
 export const trustText = (device: string, browser: string): string => `Keep ${device} in ${browser} too?`;
+export const newAgentsText = (browser: string): string => `Let a device allow new agents in ${browser}?`;
+
+/** Whether the hub's own page is ready for devices, which only its owner can see to; read before the person is asked for
+ * anything. */
+export async function hubReady(name: string, hub: HomeHub): Promise<void> {
+  let about: unknown;
+  try {
+    about = await hub.about();
+  } catch (error) {
+    if (error instanceof MeetingPointError && error.status === 404) throw new DeviceError(olderWhy(name));
+    throw new DeviceError(hubWhy(name, error));
+  }
+  const { v, devices } = (typeof about === 'object' && about !== null ? about : {}) as Record<string, unknown>;
+  if (v === 1 && devices === 'ready') return;
+  if (v === 1 && devices === 'no-email') throw new DeviceError(noEmailWhy(name));
+  if (v === 1 && devices === 'no-keys') throw new DeviceError(noKeysWhy(name));
+  throw new DeviceError(otherWhy(name));
+}
 
 /** Why a hub's call failed, for the person: nothing of what it said. */
 export function hubWhy(name: string, error: unknown): string {

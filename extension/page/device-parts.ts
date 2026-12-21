@@ -6,12 +6,14 @@
 // draws (qr.js).
 
 import type {
+  DeviceAgent,
   DeviceAsk,
   DeviceButton,
   DeviceDialog,
   DeviceList,
   DeviceLogic,
   DeviceRow,
+  DeviceSwitch,
   QrLogic,
 } from './device-logic.d.ts';
 import type { Model, Times } from './home-logic.d.ts';
@@ -55,10 +57,26 @@ function follow(button: HTMLButtonElement, view: DeviceButton, small: boolean): 
   setButton(button, view, view.text, view.about);
 }
 
+/** An agent, and until when it works. */
+function agentRow(): Part<DeviceAgent> {
+  const name = element('b', 'sp-small');
+  const until = element('span', 'sp-hint');
+  const line = gap(element('div', 'sp-row', name, until), '2');
+  return {
+    root: element('li', '', line),
+    follow: (view) => {
+      say(name, view.name);
+      say(until, view.until);
+    },
+  };
+}
+
 export class DevicesPart {
   private readonly host: DevicesHost;
   private readonly list: Part<DeviceList>;
   private readonly choices: List<DeviceButton>;
+  private readonly agents = new List<DeviceAgent>(byId('device-agents'), () => agentRow());
+  private readonly stop = byId<HTMLInputElement>('device-stop');
   private readonly box = byId<HTMLDialogElement>('device-dialog');
   private readonly code = byId<HTMLInputElement>('device-code');
   private readonly scan = byId('device-scan');
@@ -69,7 +87,7 @@ export class DevicesPart {
   /** The page's own state of them: when each button showed, and what became of the last press. */
   private page = logic.DEVICE_START;
   /** What each fixed button means as last drawn: a press does that, and nothing the person did not see. */
-  private buttons: { copy?: DeviceButton; close?: DeviceButton; main?: DeviceButton } = {};
+  private buttons: { copy?: DeviceButton; close?: DeviceButton; main?: DeviceButton; stop?: DeviceButton } = {};
   /** The link whose QR code is drawn, and the one the code in the field was typed for: it stays there while its device is
    * being saved, in case that fails. */
   private link = '';
@@ -82,6 +100,11 @@ export class DevicesPart {
     this.choices = new List(byId('device-choices'), (first) => this.button(first));
     this.copy.addEventListener('click', (event) => void this.press(event, this.buttons.copy));
     this.close.addEventListener('click', (event) => void this.press(event, this.buttons.close));
+    // the tick is the page's own until Remove is pressed: drawn again, so that a script's click leaves it as it was
+    this.stop.addEventListener('change', (event) => {
+      void this.press(event, this.buttons.stop);
+      this.host.draw();
+    });
     byId('device-form').addEventListener('submit', (event) => {
       event.preventDefault(); // nothing leaves the page: the background is asked
       void this.press(event, this.buttons.main);
@@ -115,7 +138,7 @@ export class DevicesPart {
     return wakeAt;
   }
 
-  /** The list: its title with Add a device, then in one card a line and a row for each device. */
+  /** The list: its title with Add a device, then in one card a line, a row for each device, and the switches under them. */
   private wholeList(): Part<DeviceList> {
     const title = element('h2', 'sp-small', 'Phones and other browsers');
     title.id = 'devices-title';
@@ -125,14 +148,18 @@ export class DevicesPart {
     const list = element('ul', 'sp-list');
     list.dataset.variant = 'rows';
     const rows = new List<DeviceRow>(list, () => this.row());
+    const switched = element('ul', 'sp-list');
+    switched.dataset.variant = 'rows';
+    const switches = new List<DeviceSwitch>(switched, (first) => this.toggle(first));
     const header = element('header', 'sp-row', title, actions.list);
     header.dataset.justify = 'between';
     return {
-      root: gap(element('div', 'sp-stack', header, element('div', 'sp-card', text, list)), '2'),
+      root: gap(element('div', 'sp-stack', header, element('div', 'sp-card', text, list, switched)), '2'),
       follow: (view) => {
         actions.draw(view.add === undefined ? [] : [view.add]);
         say(text, view.text);
         rows.draw(view.rows);
+        switches.draw(view.switches);
       },
     };
   }
@@ -156,6 +183,38 @@ export class DevicesPart {
         say(line, view.line);
         side.draw(view.remove === undefined ? [] : [view.remove]);
         answers.draw(view.answers);
+      },
+    };
+  }
+
+  /** A switch, with its words beside it: it turns once the background says so, and not as it is pressed. */
+  private toggle(first: DeviceSwitch): Part<DeviceSwitch> {
+    let shown = first;
+    const label = element('b', 'sp-small');
+    const text = element('span', 'sp-hint');
+    const input = element('input', 'sp-switch');
+    input.type = 'checkbox';
+    input.setAttribute('role', 'switch');
+    text.id = `device-switch-${first.key}`;
+    input.setAttribute('aria-describedby', text.id);
+    input.addEventListener('click', (event) => {
+      event.preventDefault();
+      void this.press(event, shown.press);
+    });
+    const line = gap(
+      element('label', 'sp-row', gap(element('span', 'sp-stack sp-grow', label, text), '0'), input),
+      '3',
+    );
+    line.dataset.wrap = 'none';
+    return {
+      root: element('li', '', line),
+      follow: (view) => {
+        shown = view;
+        say(label, view.label);
+        say(text, view.text);
+        input.checked = view.on;
+        input.setAttribute('aria-label', view.label);
+        input.setAttribute('aria-disabled', String(view.press.off || view.press.busy));
       },
     };
   }
@@ -196,6 +255,10 @@ export class DevicesPart {
     say(byId('device-title'), view.title);
     say(byId('device-about'), view.about);
     this.line('device-text', view.text);
+    byId('device-agents-part').hidden = view.agents === undefined;
+    say(byId('device-agents-text'), view.agents?.text ?? '');
+    this.agents.draw(view.agents?.rows ?? []);
+    this.fillStop(view.stop);
     const box = byId('device-alert');
     box.hidden = alert === undefined;
     if (alert !== undefined) box.className = TONES[alert.tone];
@@ -216,6 +279,20 @@ export class DevicesPart {
     this.fixed('close', this.close, view.close);
     this.fixed('main', this.main, view.press);
     this.show(field !== undefined && scan?.aside === true);
+  }
+
+  /** The tick of what stops with a removed device. */
+  private fillStop(view: DeviceSwitch | undefined): void {
+    byId('device-stop-line').hidden = view === undefined;
+    say(byId('device-stop-label'), view?.label ?? '');
+    say(byId('device-stop-text'), view?.text ?? '');
+    if (view === undefined) {
+      delete this.buttons.stop;
+      return;
+    }
+    this.buttons.stop = view.press;
+    this.stop.checked = view.on;
+    this.stop.disabled = view.press.busy;
   }
 
   private line(id: string, text = ''): void {

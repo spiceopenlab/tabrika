@@ -70,10 +70,14 @@ export class Profile {
     this.worker = worker;
   }
 
-  /** A profile connected to a relay that lists these devices. */
-  static async start(devices: readonly Device[] = [], kept: Kept = {}): Promise<Profile> {
+  /** A profile connected to a relay that lists these devices; `more`, as in `list`. */
+  static async start(
+    devices: readonly Device[] = [],
+    kept: Kept = {},
+    more: Record<string, unknown> = {},
+  ): Promise<Profile> {
     const profile = new Profile(await startWorker(kept));
-    await profile.list(devices);
+    await profile.list(devices, more);
     return profile;
   }
 

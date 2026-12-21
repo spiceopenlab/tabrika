@@ -1,6 +1,6 @@
 // What a hub serves a device (broker/src/page.generated.ts), which scripts/broker-page.ts makes: it is what the sources
-// give, on every computer; it loads nothing the hub does not serve; and the public page's script keeps the link's
-// secret out of the address, run here as it is served.
+// give, on every computer; it loads nothing the hub does not serve; and the public pages' two scripts keep a link's
+// secret out of the address, run here as they are served.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
+import { LINK_KEPT } from '../broker/page/kept.ts';
 import { KEPT } from '../broker/page/talk.ts';
 import { PAGE_FILES } from '../broker/src/page.generated.ts';
 import type { Env } from '../broker/src/types.ts';
@@ -21,7 +22,7 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'tabrika-page-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const PARTS = ['broker/page', 'extension/kit', 'extension/src', 'src/relay'];
+const PARTS = ['broker/page', 'extension/kit', 'extension/page', 'extension/src', 'src/relay'];
 const write = (file: string, text: string): void => {
   mkdirSync(dirname(join(root, file)), { recursive: true });
   writeFileSync(join(root, file), text);
@@ -74,7 +75,9 @@ describe('what a hub serves a device', () => {
   });
 
   it('holds scripts that import only what the hub serves them, and nothing of Node', () => {
-    assert.deepEqual(importsOf(PAGE_FILES['/add.js']?.body ?? ''), [], 'the public script stands alone');
+    for (const at of ['/add.js', '/here.js']) {
+      assert.deepEqual(importsOf(PAGE_FILES[at]?.body ?? assert.fail(at)), [], 'a public script stands alone');
+    }
     let imports = 0;
     for (const [at, { body }] of scripts) {
       for (const from of importsOf(body)) {
@@ -106,20 +109,22 @@ describe('what a hub serves a device', () => {
   });
 
   it('names no other host, and holds no script or style in a page', () => {
-    for (const [at, { body, base64 }] of served) {
+    for (const [at, { body: text, base64 }] of served) {
       if (base64) continue;
+      // a module of the extension says in a comment which local address it reads
+      const body = at.endsWith('.js') ? text.replace(/^\s*(?:\/\/|\/?\*).*$/gm, '') : text;
       assert.doesNotMatch(body, /\b(?:https?|wss?):\/\/(?!\$\{)/i, at);
       assert.doesNotMatch(body, /["'`(]\/\/\w/, at);
       if (at.endsWith('.css')) assert.doesNotMatch(body, /@import|url\((?!\.\/inter\.woff2\))/i, at);
     }
     assert.deepEqual(
       pages.map(([at]) => at),
-      ['/add', '/device'],
+      ['/add', '/device', '/here', '/pair'],
     );
     for (const [at, { body }] of pages) {
       const tags = [...body.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)];
-      assert.equal(tags.length, 1, at);
-      assert.deepEqual([tags[0]?.[1], /\bsrc="\//.test(tags[0]?.[0] ?? '')], ['', true], at);
+      assert.equal(tags.length, at === '/pair' ? 0 : 1, at);
+      for (const [tag, text] of tags) assert.deepEqual([text, /\bsrc="\//.test(tag)], ['', true], at);
       assert.doesNotMatch(
         body,
         /<style\b|\sstyle=|\son[a-z]+=|javascript:|<base\b|<iframe\b|<form\b[^>]*\baction=/i,
@@ -172,7 +177,9 @@ describe('what the page may not be made of', () => {
     refuses(device, "import { x } from './nowhere.ts';", /there is no such file/);
     refuses(device, "import { x } from '../../../../x.ts';", /there is no such file/);
     refuses(device, "const x = await import('./words.ts');", /as it runs/);
-    refuses('broker/page/add.ts', "import { utf8 } from '../../extension/src/bytes.ts';", /it is public/);
+    for (const file of ['broker/page/add.ts', 'broker/page/here.ts']) {
+      refuses(file, "import { utf8 } from '../../extension/src/bytes.ts';", /it is public/);
+    }
     write('broker/page/noise.ts', 'export const x = 1;');
     refuses(device, "import { x } from './noise.ts';", /rename one/);
     rmSync(join(root, 'broker', 'page', 'noise.ts'));
@@ -180,7 +187,7 @@ describe('what the page may not be made of', () => {
   });
 });
 
-// ---- the public page's script, run as it is served -----------------------------------------------------------------
+// ---- the public pages' scripts, run as they are served --------------------------------------------------------------
 
 const HOST = 'tabrika.example.com';
 const SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1';
@@ -203,10 +210,18 @@ interface Opened {
   hash(hash: string): void;
 }
 
-/** Opens the public page with this hash, in a browser that says it is `agent`. */
+/** Opens a public page with this hash, in a browser that says it is `agent`. */
 async function open(
   hash: string,
-  { agent = SAFARI, hub = 'ready', keeps = true, kept = new Map<string, string>() } = {},
+  {
+    agent = SAFARI,
+    hub = 'ready',
+    keeps = true,
+    kept = new Map<string, string>(),
+    script = '/add.js',
+    pathname = '/add',
+    search = '',
+  } = {},
 ): Promise<Opened> {
   const done: string[] = [];
   const heard = new Map<string, (event: unknown) => void>();
@@ -221,7 +236,8 @@ async function open(
     parts.set(id, part);
     return part;
   };
-  const location = { host: HOST, hash, pathname: '/add', assign: (to: string) => done.push(`goes to ${to}`) };
+  const goes = (to: string) => done.push(`goes to ${to}`);
+  const location = { host: HOST, hash, pathname, search, assign: goes, replace: goes };
   const storage = {
     getItem: (key: string) => kept.get(key) ?? null,
     setItem: (key: string, value: string) => {
@@ -248,13 +264,14 @@ async function open(
     },
     addEventListener: (kind: string, on: (event: unknown) => void) => heard.set(kind, on),
     atob,
+    AbortSignal,
     TextDecoder,
     Uint8Array,
   });
   const settle = async (): Promise<void> => {
     for (let turn = 0; turn < 5; turn += 1) await new Promise((go) => setImmediate(go));
   };
-  runInContext(PAGE_FILES['/add.js']?.body ?? '', world);
+  runInContext(PAGE_FILES[script]?.body ?? assert.fail(script), world);
   await settle();
   return {
     kept,
@@ -339,5 +356,68 @@ describe('the page before the sign-in', () => {
       assert.equal(page.seen('sign-in'), false);
     }
     assert.equal((await open(linkOf('Work'), { hub: '' })).text('title'), 'Sign in to Work first');
+  });
+});
+
+describe("the page an agent's link goes on to", () => {
+  const ID = 'k'.repeat(21).concat('A');
+  const part = (sites = '.w:crm.example.com,r:docs.example.com'): string =>
+    `${'C'.repeat(42).concat('A')}.research-bot.3600${sites}`;
+  const here = (hash: string, more: Parameters<typeof open>[1] = {}): Promise<Opened> =>
+    open(hash, { script: '/here.js', pathname: `/pair/${ID}`, search: '?here=1', ...more });
+
+  it('takes the link into the tab, clears the address before anything is asked, and goes on', async () => {
+    const page = await here(`#${part()}`);
+    assert.deepEqual([...page.kept], [[LINK_KEPT, `${ID}#${part()}`]]);
+    assert.deepEqual(page.done, [`address /pair/${ID}?here=1`, 'kept', 'asks /v1/hub', 'goes to /device']);
+  });
+
+  it('goes on with the link its tab already took, when it is loaded again', async () => {
+    const { kept } = await here(`#${part()}`);
+    const again = await here('', { kept });
+    assert.equal(again.done.at(-1), 'goes to /device');
+    assert.equal(kept.get(LINK_KEPT), `${ID}#${part()}`);
+  });
+
+  it('keeps no part that is not whole, nor another link the tab held', async () => {
+    const other = `${'z'.repeat(21).concat('A')}#${part()}`;
+    for (const [hash, kept] of [
+      ['', new Map([[LINK_KEPT, other]])],
+      ['#', new Map<string, string>()],
+      ['#hello', new Map([[LINK_KEPT, `${ID}#${part()}`]])],
+      [`#${part('.<b>')}`, new Map<string, string>()],
+      [`#${part(`.r:${'x'.repeat(2_200)}`)}`, new Map<string, string>()],
+    ] as const) {
+      const page = await here(hash, { kept });
+      assert.equal(page.text('title'), 'Open the link again from your chat', hash.slice(0, 80));
+      assert.equal(kept.size, 0);
+      assert.ok(!page.done.some((each) => each.startsWith('goes')));
+    }
+    const nowhere = await here(`#${part()}`, { pathname: '/pair/short' });
+    assert.equal(nowhere.kept.size, 0);
+  });
+
+  it('stops where the answer could not come from: another app, a tab that keeps nothing, a hub not set up', async () => {
+    const inside = await here(`#${part()}`, { agent: IN_APP });
+    assert.match(inside.text('title'), /Safari or Chrome/);
+    assert.ok(inside.seen('go') && !inside.done.includes('goes to /device'));
+    inside.click(false);
+    assert.ok(!inside.done.includes('goes to /device'), 'a click of a script does nothing');
+    inside.click(true);
+    assert.equal(inside.done.at(-1), 'goes to /device');
+
+    const blind = await here(`#${part()}`, { keeps: false });
+    assert.match(blind.text('lead'), /keeps nothing/);
+    assert.equal(blind.done[0], `address /pair/${ID}?here=1`, 'the address is cleared all the same');
+
+    for (const [hub, title] of [
+      ['no-email', 'This hub is not ready for devices'],
+      ['no-keys', 'This hub cannot check your email now'],
+    ] as const) {
+      const page = await here(`#${part()}`, { hub });
+      assert.equal(page.text('title'), title);
+      assert.equal(page.seen('go'), false);
+    }
+    assert.equal((await here(`#${part()}`, { hub: '' })).done.at(-1), 'goes to /device');
   });
 });

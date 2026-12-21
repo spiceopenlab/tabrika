@@ -1,8 +1,9 @@
-// What the relay does with the devices the person added to their hubs (0.21.0; devices.ts keeps them, home-room.ts holds
-// this computer's room on each hub, invite.ts one open invite): which browser may change what, the saving of a device,
-// and what each browser is told. A device's hello and knock go to the extension that opened the invite alone: it holds
-// the invite's secret, so only it says whether one is taken, and a device is added once it says it keeps its key. The
-// computer's own check is asked before every invite and before a second browser takes a device, whatever the setting.
+// What the relay does with the devices the person added to their hubs (0.21.0; devices.ts keeps them, home-room.ts
+// holds this computer's room on each hub, invite.ts one open invite, device-visits.ts a device that comes back): which
+// browser may change what, the saving of a device, and what each browser is told. A device's hello and knock go to the
+// extension that opened the invite alone: it holds the invite's secret, so only it says whether one is taken, and a
+// device is added once it says it keeps its key. The computer's own check is asked before every invite and before a
+// second browser takes a device, whatever the setting.
 //
 // One rule keeps two changes of one hub from crossing: what waits (the hub's answer, the computer's prompt) reads how
 // things stand again after it, and what changes something never waits, but for one invite at a time on each hub, which
@@ -10,9 +11,11 @@
 // leaves here as an error. A log names a device by its name alone, and holds nothing that opens a room or a channel.
 import type { Device, Event, Hub, Operations } from '../../extension/src/protocol.ts';
 import { VERSION } from '../version/version.ts';
-import type { OsAnswer } from './allow-state.ts';
+import type { AllowState, OsAnswer } from './allow-state.ts';
 import type { Browser } from './browser.ts';
 import type { OverWhy } from './device-talk.ts';
+import { partsOf, takesDevices } from './device-visit.ts';
+import { DeviceVisits } from './device-visits.ts';
 import {
   ASKING_WHY,
   addText,
@@ -23,6 +26,7 @@ import {
   FLOOD_WHY,
   FULL_WHY,
   HUB_GONE_WHY,
+  hubReady,
   hubWhy,
   KNOWN_WHY,
   LATE_WHY,
@@ -33,10 +37,7 @@ import {
   NO_KNOCK_WHY,
   NOT_CONFIRMED_WHY,
   NOT_SAVED_WHY,
-  noEmailWhy,
-  noKeysWhy,
-  olderWhy,
-  otherWhy,
+  newAgentsText,
   REMOVED_WHY,
   REPLACED_WHY,
   STOPPED_WHY,
@@ -54,9 +55,11 @@ import {
   INSTALLS_MAX,
   isHomeOf,
   isKept,
+  namesHeld,
   newHome,
   ownerOf,
   shownDevice,
+  shownDevices,
   withoutPending,
 } from './devices.ts';
 import type { HomeHub } from './home-hub.ts';
@@ -88,6 +91,8 @@ export interface DevicesHost {
   /** Sends a browser profile its live pairings, the hubs and the devices. */
   sendPairings(browser: Browser): void;
   now(): number;
+  /** What waits on the person's Allow, which a device may answer too (0.22.0). */
+  allow(): AllowState;
 }
 
 /** A change that was made: its answer but its `ask`, what the log says, and whether the list of devices is another. */
@@ -117,10 +122,18 @@ export class RelayDevices {
   /** What waits on a hub or on the computer's prompt, and what stops it. */
   private readonly asks = new Map<string, { hub: string; browser: Browser; stop: AbortController }>();
   private trusts: readonly Trust[] = [];
+  /** The devices that were added and came back (0.22.0). */
+  readonly visits: DeviceVisits;
 
   constructor(host: DevicesHost) {
     this.host = host;
     this.homes = new HomeList(host.home, log);
+    this.visits = new DeviceVisits({
+      ...host,
+      homes: this.homes,
+      remove: (home, device) => this.drop(home, device),
+      tellAll: () => this.tellAll(),
+    });
   }
 
   // ---- as the relay lives ------------------------------------------------------------------------------------------
@@ -144,11 +157,13 @@ export class RelayDevices {
       if (window.saving !== undefined && ago(now, window.saving.at) >= HELD_MS) this.unsave(window);
       if (window.saving === undefined && window.late) void this.over(window, 'late', LATE_WHY);
     }
+    this.visits.sweep();
   }
 
-  /** Whether a person is adding or changing a device now, for a few minutes at most: newer code waits for it. */
+  /** Whether a person is adding or changing a device now, or has a link open on one, for a few minutes at most: newer
+   * code waits for it. */
   get busy(): boolean {
-    return this.windows.size > 0 || this.asks.size > 0;
+    return this.windows.size > 0 || this.asks.size > 0 || this.visits.busy;
   }
 
   /** The relay closes: nothing more is written, each device is told, and a room with no device ends. */
@@ -158,6 +173,7 @@ export class RelayDevices {
     for (const { stop } of this.asks.values()) stop.abort();
     const ends = [...this.windows.values()].map((window) => ({ window, ended: window.end('stopped') }));
     this.windows.clear();
+    await this.visits.stop();
     const rooms = [...this.rooms.values()].map(async (room) => {
       if ((this.homes.byRoom(room.id)?.devices.length ?? 0) > 0) return room.stop();
       await ends.find(({ window }) => window.room === room)?.ended;
@@ -168,6 +184,7 @@ export class RelayDevices {
 
   /** A browser left: its invite ends, and what it asked with it. */
   gone(browser: Browser): void {
+    this.visits.gone(browser);
     for (const ask of this.asks.values()) if (ask.browser === browser) ask.stop.abort();
     this.trusts = this.trusts.filter((trust) => trust.browser !== browser);
     for (const window of [...this.windows.values()]) if (window.browser === browser) void this.over(window, 'stopped');
@@ -194,14 +211,7 @@ export class RelayDevices {
     this.read();
     const hubs = this.host.saved();
     if (!this.homes.known || hubs === undefined) return { relay: VERSION };
-    const devices = this.homes.all
-      .filter((home) => hubs.some((hub) => isHomeOf(home, hub)))
-      .flatMap((home) =>
-        home.devices
-          .filter(({ pending }) => pending === undefined)
-          .map((device) => shownDevice(home, device, browser.install)),
-      );
-    return { relay: VERSION, devices };
+    return { relay: VERSION, devices: shownDevices(this.homes.all, hubs, browser.install) };
   }
 
   /** Reads the file, once the relay may and can; what is half done in it goes, and its rooms are opened. */
@@ -248,7 +258,7 @@ export class RelayDevices {
   }
 
   private async apply(browser: Browser, change: unknown): Promise<Made> {
-    const { invite, end, save, held, trust, remove } = partsOf(change);
+    const { invite, end, save, held, trust, remove, newAgents } = partsOf(change);
     this.read();
     if (!this.homes.known || this.state !== 'started') throw new DeviceError(UNREAD_WHY);
     if (invite !== undefined) return this.invite(browser, this.hubOf(partsOf(invite).hub));
@@ -257,6 +267,7 @@ export class RelayDevices {
     if (held !== undefined) return this.held(browser, partsOf(held));
     if (trust !== undefined) return this.trust(browser, partsOf(trust));
     if (remove !== undefined) return this.remove(partsOf(remove));
+    if (newAgents !== undefined && takesDevices(browser)) return this.newAgents(browser, partsOf(newAgents));
     throw new DeviceError(UNKNOWN_WHY);
   }
 
@@ -265,7 +276,7 @@ export class RelayDevices {
   private invite(browser: Browser, hub: Hub): Promise<Made> {
     this.mayInvite(hub);
     return this.waiting(`invite ${hub.id}`, hub.id, browser, async (stop) => {
-      await this.ready(hub);
+      await hubReady(hub.name, this.host.hubAt(hub.host));
       await this.confirm(addText(hub.name), stop);
       const { invite } = await this.open(browser, this.hubOf(hub.id, hub.host), stop);
       return { answer: { invite }, said: `an invite for a device of ${hub.host} is open` };
@@ -278,23 +289,6 @@ export class RelayDevices {
     if (home?.lost) throw new DeviceError(lostWhy(hub.name));
     if ((home?.devices.length ?? 0) >= DEVICES_MAX) throw new DeviceError(FULL_WHY);
     return home;
-  }
-
-  /** Whether the hub's own page is ready for devices, which only its owner can see to; read before the person is asked
-   * for anything. */
-  private async ready({ name, host }: Hub): Promise<void> {
-    let about: unknown;
-    try {
-      about = await this.host.hubAt(host).about();
-    } catch (error) {
-      if (error instanceof MeetingPointError && error.status === 404) throw new DeviceError(olderWhy(name));
-      throw new DeviceError(hubWhy(name, error));
-    }
-    const { v, devices } = partsOf(about);
-    if (v === 1 && devices === 'ready') return;
-    if (v === 1 && devices === 'no-email') throw new DeviceError(noEmailWhy(name));
-    if (v === 1 && devices === 'no-keys') throw new DeviceError(noKeysWhy(name));
-    throw new DeviceError(otherWhy(name));
   }
 
   /** Opens an invite: the room is made when the hub has none of this computer's, and its control socket must be open,
@@ -322,6 +316,7 @@ export class RelayDevices {
     const window: InviteWindow = new InviteWindow(home, room, browser, {
       now: () => this.host.now(),
       known: ({ credential, key }) => this.homes.byHub(hub)?.devices.some(isKept(credential, key)) === true,
+      here: (connection) => this.visits.here(connection, home.room),
       flooded: () => this.over(window, 'devices', FLOOD_WHY),
     });
     this.windows.set(hub.id, window);
@@ -416,21 +411,39 @@ export class RelayDevices {
     });
   }
 
-  /** `remove`: a device goes for every browser, and the room with the last one. */
-  private remove({ hub: id, credential }: Record<string, unknown>): Made {
+  /** `newAgents` (0.22.0): a browser may let this hub's devices allow agents it does not know, once the computer
+   * confirmed it. The switch is that browser's own, and so is its word at each Allow. */
+  private newAgents(browser: Browser, { hub: id }: Record<string, unknown>): Promise<Made> {
+    const hub = this.hubOf(id);
+    return this.waiting(`new agents ${hub.id} ${browser.install}`, hub.id, browser, async (stop) => {
+      await this.confirm(newAgentsText(browser.name), stop);
+      this.hubOf(hub.id, hub.host);
+      return { answer: {}, said: `a device of ${hub.host} may allow new agents here` };
+    });
+  }
+
+  /** `remove`: a device goes for every browser, and with `stop` (0.22.0) so do the pairings it allowed, before any
+   * browser hears the new list. */
+  private async remove({ hub: id, credential, stop }: Record<string, unknown>): Promise<Made> {
     const hub = this.hubOf(id);
     const device = this.deviceOf(hub, credential);
-    const home = this.homes.byHub(hub) as Home;
+    this.drop(this.homes.byHub(hub) as Home, device);
+    if (stop === true) await this.visits.stopAllowed(hub.host, device.credential);
+    return { answer: {}, said: `${device.name} was removed from ${hub.host}`, listed: true };
+  }
+
+  /** A device goes, its connections first, and the room with the last one. */
+  private drop(home: Home, device: HeldDevice): void {
+    this.visits.removed(home.room, device.credential);
     const devices = home.devices.filter((each) => each !== device);
-    this.keep(home, { devices });
+    this.keep(home, { devices, ...namesHeld(home, devices) });
     this.trusts = this.trusts.filter((each) => !isOf(each, home, device));
-    this.asks.get(`trust ${hub.id} ${device.credential}`)?.stop.abort();
+    this.asks.get(`trust ${home.hub} ${device.credential}`)?.stop.abort();
     if (devices.length === 0) {
       const window = this.windows.get(home.hub);
       if (window !== undefined) void this.over(window, 'stopped', REMOVED_WHY);
       else this.forget(home.room);
     }
-    return { answer: {}, said: `${device.name} was removed from ${home.host}`, listed: true };
   }
 
   // ---- what waits --------------------------------------------------------------------------------------------------
@@ -484,13 +497,14 @@ export class RelayDevices {
     return room;
   }
 
-  /** A device joined a room. It has something to say only to an open invite of that room, and only under the email of
-   * the devices the room holds, if any. */
+  /** A device joined a room. It has something to say only to an open invite of that room, or as one of the devices the
+   * room holds (0.22.0), and only under their email. */
   private opened(room: HomeRoom, connection: string, email: unknown): void {
     const window = [...this.windows.values()].find((each) => each.room === room);
-    const owner = this.homes.byRoom(room.id)?.owner;
-    const known = goodEmail(email) && (owner === undefined || owner === ownerOf(room.id, email));
-    if (!known || window?.take(connection, email) !== true) room.drop(connection);
+    const home = this.homes.byRoom(room.id);
+    const known = goodEmail(email) && (home?.owner === undefined || home.owner === ownerOf(room.id, email));
+    if (known && window?.take(connection, email)) return;
+    if (!known || home === undefined || !this.visits.take(home, room, connection, email)) room.drop(connection);
   }
 
   /** The hub has no such room any more: its devices stay in the list, marked so, and it is asked for the room no more.
@@ -541,10 +555,11 @@ export class RelayDevices {
 
   /** Ends a home's room on its hub, once `after` is done: what its devices were told must reach them first. A hub that
    * lost the room is not asked. */
-  private end(home: Home, after: Promise<unknown> = Promise.resolve()): void {
+  private end(home: Home, after?: Promise<unknown>): void {
+    const heard = Promise.all([after, this.visits.ended(home.room)]);
     const room = this.rooms.get(home.room);
     if (room === undefined) return;
-    void after
+    void heard
       .then(() => room.end())
       .finally(() => {
         this.rooms.delete(home.room);
@@ -588,13 +603,11 @@ export class RelayDevices {
 
   private tellAll(): void {
     for (const browser of this.host.browsers) this.host.sendPairings(browser);
+    this.visits.changed();
   }
 }
 
 const knowsDevices = (browser: Browser): boolean => madeSince(browser.version, DEVICES_SINCE);
-
-const partsOf = (part: unknown): Record<string, unknown> =>
-  typeof part === 'object' && part !== null ? (part as Record<string, unknown>) : {};
 
 const isOf = (trust: Trust, home: Home, { credential }: HeldDevice): boolean =>
   trust.room === home.room && trust.credential === credential;

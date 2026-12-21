@@ -16,6 +16,9 @@ const HELLO_TIMEOUT_MS = 10_000;
  * own); the relay's own commands pass theirs (browser.ts). */
 const TAB_OPERATION_TIMEOUT_MS = 30_000;
 
+/** The extension answered a request, with an error: it is there, and does not do it. */
+export class ExtensionError extends Error {}
+
 export class ExtensionLink {
   browser = '';
   userAgent = '';
@@ -97,7 +100,7 @@ export class ExtensionLink {
   private dispatch(message: ExtensionMessage): void {
     // An event names itself; a reply has no `event` (pairing events carry an `id` of their own, the link's, a string).
     if (!('event' in message)) {
-      if ('error' in message) this.settle(message.id, new Error(message.error));
+      if ('error' in message) this.settle(message.id, new ExtensionError(message.error));
       else this.settle(message.id, undefined, message.result);
       return;
     }

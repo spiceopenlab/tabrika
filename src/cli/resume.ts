@@ -27,6 +27,9 @@ export interface Connection {
   relayUp(): Promise<boolean>;
   /** Drops the session's connection and opens a new one; the agent's tabs stay open. */
   reconnect(): void | Promise<void>;
+  /** What to say when the connection waits for the person's word, which no other try gets past (not-allowed.ts); after
+   * how many tries. */
+  notAllowed?(said: string, tries: number): Promise<string | undefined>;
   sleep(ms: number): Promise<void>;
 }
 
@@ -34,12 +37,15 @@ const lost = ({ status, stdout, stderr }: Result): boolean => status !== 0 && CO
 
 /** Runs the command, and on a lost connection reconnects and runs it again when that is safe: a command that only
  * reads or goes to an address, or any command that never reached the page. A click or a key that may have reached it
- * is not repeated blindly: the agent gets its connection back and a word to check the page. */
+ * is not repeated blindly: the agent gets its connection back and a word to check the page. A name the person has not
+ * allowed is told so at once. */
 export async function runResuming(argv: string[], connection: Connection): Promise<Result> {
   const command = argv.find((arg) => !arg.startsWith('-')) ?? '';
   let result = connection.run(argv);
-  for (const wait of RECONNECT_WAITS_MS) {
+  for (const [tries, wait] of RECONNECT_WAITS_MS.entries()) {
     if (!lost(result)) return result;
+    const why = await connection.notAllowed?.(result.stdout + result.stderr, tries + 1);
+    if (why !== undefined) return { ...result, stderr: `${why}\n` };
     const again = REPEATABLE.has(command) || NOT_SENT.test(result.stdout + result.stderr);
     await connection.sleep(wait);
     if (!(await connection.relayUp())) continue; // the relay is restarting: wait longer

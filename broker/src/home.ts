@@ -21,8 +21,10 @@ export const UNSEEN_MS = 90 * 24 * 60 * 60_000;
 export const SILENT_MS = 90_000;
 /** The longest a device's socket lives; its sign-in may end sooner. */
 export const DEVICE_MS = 10 * 60_000;
-/** Device sockets open at once in one room. */
-export const MAX_DEVICES = 12;
+/** Device sockets open at once in one room. The computer closes what is one too many for it, and can only do that for a
+ * socket this room let in: so this holds all it may keep, 2 for each of 10 devices, 3 that did not enter yet and the 6
+ * of an open invite (0.22.0), with a few to spare. */
+export const MAX_DEVICES = 32;
 /** The longest frame passed on, in bytes. */
 export const MAX_FRAME = 64 * 1024;
 /** The longest text taken from a control socket, in characters: a connection's id or a hash, and its name. */
@@ -225,17 +227,20 @@ export class Home {
     if (role.kind === 'control') return this.controlMessage(data);
     if (role.kind === 'refused' || typeof data === 'string') return;
     if (data.byteLength > MAX_FRAME) return this.closeBoth(role.id, CLOSE.tooLarge, 'a frame is 64 KiB at most');
-    if (role.kind === 'device') {
-      await this.load();
-      // The alarm may come late. And the owner may have been written since this device joined with another email: it
-      // still hears what the computer says of its invite, and says nothing more.
-      if (this.now() >= role.until) return this.closeBoth(role.id, CLOSE.time, 'its time is up');
-      const owner = this.kept?.owner;
-      if (owner !== undefined && owner !== role.owner) {
-        return this.closeBoth(role.id, CLOSE.otherEmail, OTHER_EMAIL);
-      }
-    }
+    if (role.kind === 'device') await this.load();
     const other = this.endOf(role.id, role.kind === 'device' ? 'relay' : 'device');
+    // The alarm may come late. The computer speaks by itself to a device that entered (0.22.0): past its time, neither
+    // end is heard.
+    const device = role.kind === 'device' ? role : other?.role;
+    if (device?.kind === 'device' && this.now() >= device.until) {
+      return this.closeBoth(role.id, CLOSE.time, 'its time is up');
+    }
+    // The owner may have been written since this device joined with another email: it still hears what the computer says
+    // of its invite, and says nothing more.
+    const owner = this.kept?.owner;
+    if (role.kind === 'device' && owner !== undefined && owner !== role.owner) {
+      return this.closeBoth(role.id, CLOSE.otherEmail, OTHER_EMAIL);
+    }
     if (other === undefined) socket.close(CLOSE.alone, 'the other end is not there');
     else other.send(data);
   }

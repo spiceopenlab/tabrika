@@ -36,6 +36,7 @@ describe('who may add or remove a device', () => {
       { kind: 'deviceTrust', hub: A.id, credential },
       { kind: 'deviceNotHere', hub: A.id, credential },
       { kind: 'deviceRemove', hub: A.id, credential },
+      { kind: 'deviceNewAgents', hub: A.id, on: true },
       // the relay's own message, as a page would write it
       { event: 'deviceChange', ask: 'x', change: { invite: { hub: A.id } } },
     ];
@@ -62,6 +63,8 @@ describe('who may add or remove a device', () => {
       { kind: 'deviceAdd', hub: A.id, code: '482915', knock: 1 },
       { kind: 'deviceTrust', hub: A.id },
       { kind: 'deviceRemove', credential },
+      { kind: 'deviceRemove', hub: A.id, credential, stop: 1 },
+      { kind: 'deviceNewAgents', hub: A.id },
     ])
       assert.equal(await profile.worker.ask(message, page), 'dropped');
     assert.deepEqual(
@@ -422,7 +425,7 @@ describe('the devices this profile keeps', () => {
     }))
       assert.deepEqual(keptDevicesIn({ list: [{ ...good, [part]: bad }] }).list, [], part);
     for (const nothing of [undefined, null, 'x', [], { list: 'x', notHere: 'x' }, { list: [null], notHere: [{}] }])
-      assert.deepEqual(keptDevicesIn(nothing), { list: [], notHere: [] });
+      assert.deepEqual(keptDevicesIn(nothing), { list: [], notHere: [], newAgents: [] });
     const said = listed(phone(1));
     assert.ok(deviceIn(said) !== undefined);
     for (const [part, bad] of Object.entries({ used: 'x', addedIn: 'x'.repeat(301), mine: 'yes', lost: undefined }))
@@ -532,10 +535,11 @@ describe('two profiles of one computer', () => {
   it('Remove in one goes in both, and the other hears it from the relay', async () => {
     const { first, second, facts } = await both();
     const { credential } = facts;
-    const pressed = second.click({ kind: 'deviceRemove', hub: A.id, credential });
+    const pressed = second.click({ kind: 'deviceRemove', hub: A.id, credential, stop: true });
     await settled();
     assert.equal((await second.state()).devices?.list[0]?.asking, 'remove');
-    assert.deepEqual(second.asked('remove').at(-1)?.change, { remove: { hub: A.id, credential } });
+    // whether the agents it allowed stop too is the relay's to do, for every browser of this computer
+    assert.deepEqual(second.asked('remove').at(-1)?.change, { remove: { hub: A.id, credential, stop: true } });
     await second.answer('remove');
     assert.equal(await pressed, 'done');
     assert.equal(first.held.length, 1);

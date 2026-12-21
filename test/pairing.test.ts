@@ -1232,6 +1232,14 @@ describe("a remote link's card (known keys)", () => {
 });
 
 describe("the page's hold on pairing.ts", () => {
+  it('says which device answered a link that is open here too', () => {
+    const prompt = { tabId: 7, link: 'L', state: 'used' as const, agent: 'research-bot' };
+    const from = pageView({ shown: 'used', prompt: { ...prompt, by: 'iPhone' } });
+    assert.equal(from.title, 'Already answered from iPhone');
+    assert.match(JSON.stringify(from), /If that was not you.*choose End, then remove that device/);
+    assert.equal(pageView({ shown: 'used', prompt }).title, 'This link was already answered');
+  });
+
   it('finds there each name the page runs, of the kind it runs it as, and each state the page draws', () => {
     // The names of the page's `Logic` (extension/page/logic.d.ts), each with its kind: the type check holds this list
     // to Logic, the run to pairing.ts, so a rename on either side turns red instead of blanking the page.
@@ -1321,6 +1329,18 @@ describe('the swap before a meeting point loads (AT14)', () => {
     assert.deepEqual(params, { meetingPoint: host, path: '/pair/abc', fragment: 'code' });
     assert.equal(swappedLink(swap.url, page), top.url, 'the consent page reads the link back');
     assert.equal(meetingPointSwap(top, [host])?.url.startsWith(`${CONSENT_PAGE}?`), true);
+  });
+
+  it('takes the address the link page’s button opens for the link itself (0.22.0)', () => {
+    const swap = meetingPointSwap(top, [host], page);
+    const pressed = meetingPointSwap({ ...top, url: `https://${host}/pair/abc?here=1#code` }, [host], page);
+    assert.equal(pressed?.url, swap?.url, 'the consent page is given the link as its agent made it');
+    assert.equal(pressed?.address, `https://${host}/pair/abc?here=1`, 'the address the tab would show meanwhile');
+    for (const query of ['?here=2', '?here=1&x', '?here=1&here=1', '?x=1&here=1', '?here=%31', '?HERE=1']) {
+      const url = `https://${host}/pair/abc${query}#code`;
+      assert.equal(meetingPointSwap({ ...top, url }, [host], page), undefined, query);
+    }
+    assert.equal(meetingPointSwap({ ...top, url: `https://${host}/pair/abc?here=1` }, [host], page), undefined);
   });
 
   it('takes the answers of the card the swap opened, as Chrome keeps the address a page loaded with', () => {

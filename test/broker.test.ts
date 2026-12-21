@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it, mock } from 'node:test';
 import { type HomeRole, homeTags, ownerHash } from '../broker/src/home.ts';
-import { PAGE_FILES } from '../broker/src/page.generated.ts';
+import { PAGE_FILES, type PageFile } from '../broker/src/page.generated.ts';
 import {
   type Answer,
   type Kept,
@@ -17,6 +17,7 @@ import {
 } from '../broker/src/room.ts';
 import type { DurableObjectNamespace, DurableObjectState, Env, WorkerWebSocket } from '../broker/src/types.ts';
 import worker, { addressKey, HomeRoom, PairingRoom } from '../broker/src/worker.ts';
+import { meetingPointSwap, pairingLinkIn } from '../extension/src/pairing.ts';
 import { AUDIENCE, FakeTeam, newKey } from './access-team.ts';
 
 const AGENT = 'a'.repeat(43);
@@ -423,13 +424,6 @@ describe('the meeting point worker', () => {
     return { ...made, body };
   }
 
-  it('serves the same static page for every link, with no script', async () => {
-    const page = await worker.fetch(at(`/pair/${'I'.repeat(22)}`), env().env);
-    assert.equal(page.status, 200);
-    assert.match(page.headers.get('content-security-policy') ?? '', /script-src 'none'/);
-    assert.doesNotMatch(await page.text(), /<script/i);
-  });
-
   it('makes a room, refuses web pages, and passes seat requests to the room', async () => {
     const { env: rooms, body } = await created();
     const fromPage = await worker.fetch(
@@ -540,6 +534,154 @@ describe('the meeting point worker', () => {
   });
 });
 
+describe('a pairing link’s address on a hub', () => {
+  const LINK = `/pair/${'I'.repeat(22)}`;
+  const HERE = `${LINK}?here=1`;
+  /** Stand-ins for the page writer's files: these tests are of what the hub does with them, whatever they say. */
+  const HTML = 'text/html; charset=utf-8';
+  const FILES: Record<string, PageFile> = {
+    '/pair': { type: HTML, body: 'the link’s page' },
+    '/here': { type: HTML, body: 'the page its button opens' },
+    '/here.js': { type: 'text/javascript; charset=utf-8', body: 'its script' },
+  };
+  const all = PAGE_FILES as Record<string, PageFile>;
+  const own = { ...PAGE_FILES };
+  const put = (files: Record<string, PageFile>): void => {
+    for (const path of Object.keys(all)) delete all[path];
+    Object.assign(all, files);
+  };
+  before(() => put({ ...own, ...FILES }));
+  after(() => put(own));
+
+  /** Each setting of the sign-in by email: the pages at a link's address are the same with all of them. */
+  const SETTINGS = [{}, { ACCESS_TEAM: 'team.cloudflareaccess.com', ACCESS_AUD: AUDIENCE }];
+  const ask = (path: string, init: RequestInit = {}, settings = {}) => worker.fetch(at(path, init), env(settings).env);
+  const shown = async (path: string, init: RequestInit = {}) => {
+    const answer = await ask(path, init);
+    return answer.status === 200 ? answer.text() : answer.status;
+  };
+
+  it('is one page for every link, with a button that opens the other at the same address', async () => {
+    for (const id of ['I'.repeat(22), '-'.repeat(22), `${'a_B-9'.repeat(4)}zZ`]) {
+      for (const settings of SETTINGS) {
+        for (const [query, page] of [
+          ['', '/pair'],
+          ['?here=1', '/here'],
+        ] as const) {
+          const answer = await ask(`/pair/${id}${query}`, {}, settings);
+          assert.equal(answer.status, 200, `${id}${query}`);
+          assert.equal(await answer.text(), FILES[page]?.body, `${id}${query}`);
+        }
+      }
+    }
+    assert.equal(await shown('/here.js'), 'its script');
+  });
+
+  it('gives each of the two its own rules: no script on the first, a form that stays here', async () => {
+    const rules = {
+      'content-type': HTML,
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'cross-origin-opener-policy': 'same-origin',
+      'cross-origin-resource-policy': 'same-origin',
+    };
+    const policies = {
+      [LINK]:
+        "default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'; connect-src 'none'; " +
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      [`${LINK}?x=1`]:
+        "default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'; connect-src 'none'; " +
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      [HERE]:
+        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; " +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    };
+    for (const [path, policy] of Object.entries(policies)) {
+      const answer = await ask(path);
+      assert.equal(answer.headers.get('content-security-policy'), policy, path);
+      for (const [name, value] of Object.entries(rules))
+        assert.equal(answer.headers.get(name), value, `${path} ${name}`);
+      for (const name of ['access-control-allow-origin', 'set-cookie', 'location', 'link', 'refresh']) {
+        assert.equal(answer.headers.get(name), null, `${path} ${name}`);
+      }
+    }
+    const script = await ask('/here.js');
+    assert.equal(script.headers.get('content-type'), FILES['/here.js']?.type);
+    for (const name of ['cache-control', 'referrer-policy', 'x-content-type-options', 'cross-origin-resource-policy']) {
+      assert.equal(script.headers.get(name), rules[name as keyof typeof rules], name);
+    }
+  });
+
+  it('runs a script at one query alone, which a browser with Tabrika takes for the link itself', async () => {
+    const host = HOST;
+    const part = `${'c'.repeat(43)}.my-agent.3600.w:crm.example.com`;
+    const taken = (query: string) => {
+      const url = `https://${host}${LINK}${query}#${part}`;
+      const link = pairingLinkIn({ url, port: 9340, agentTab: false, attached: false, hubs: [host] });
+      const swap = meetingPointSwap({ tabId: 1, frameId: 0, url }, [host]);
+      assert.equal(link === undefined, swap === undefined, `the two swaps differ at ${query}`);
+      return link !== undefined;
+    };
+    assert.deepEqual([await shown(HERE), taken('?here=1')], [FILES['/here']?.body, true]);
+    assert.equal(await shown(`${LINK}?`), FILES['/pair']?.body, 'an empty query is none');
+    for (const query of [
+      '',
+      '?here',
+      '?here=',
+      '?here=2',
+      '?here=11',
+      '?here=01',
+      '?here=1&',
+      '?&here=1',
+      '?here=1&x',
+      '?here=1&here=1',
+      '?here=2&here=1',
+      '?here=1&here=2',
+      '?x=1&here=1',
+      '?here=1?',
+      '?here=1%20',
+      '?here=%31',
+      '?%68ere=1',
+      '?Here=1',
+      '?HERE=1',
+      '?x=1',
+    ]) {
+      assert.equal(await shown(`${LINK}${query}`), FILES['/pair']?.body, query);
+      assert.equal(taken(query), query === '', query);
+    }
+  });
+
+  it('answers 404 for another id, another method and the two pages’ own names', async () => {
+    for (const path of [
+      '/pair',
+      '/here',
+      '/pair/',
+      '/here/',
+      `/pair/${'I'.repeat(21)}`,
+      `/pair/${'I'.repeat(23)}`,
+      `/pair/${'I'.repeat(21)}.`,
+      `/pair/${'I'.repeat(21)}=`,
+      `/pair/${'I'.repeat(21)}%49`,
+      `/pair/${'I'.repeat(21)}é`,
+      `${LINK}/`,
+      `${LINK}/x`,
+      `/${LINK}`,
+      `/Pair/${'I'.repeat(22)}`,
+      `/here/${'I'.repeat(22)}`,
+      '/pair/__proto__',
+      '/pair.html',
+      '/here.ts',
+    ]) {
+      for (const query of ['', '?here=1']) assert.equal(await shown(`${path}${query}`), 404, `${path}${query}`);
+    }
+    for (const method of ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      for (const path of [LINK, HERE, '/here.js'])
+        assert.equal(await shown(path, { method }), 404, `${method} ${path}`);
+    }
+  });
+});
+
 describe('the hub’s addresses for devices', () => {
   const ROOM = 'H'.repeat(22);
   const SECRET = 's'.repeat(43);
@@ -602,8 +744,11 @@ describe('the hub’s addresses for devices', () => {
     const { ask, signed } = hub();
     const own = (path: string) => path === '/device' || path.startsWith('/device/');
     assert.ok(Object.keys(PAGE_FILES).some(own));
-    assert.ok(['/add', '/add.js'].every((path) => Object.hasOwn(PAGE_FILES, path)));
+    // a pairing link's own address shows these two, and their names are no address
+    const ofLink = ['/pair', '/here'];
+    assert.ok(['/add', '/add.js', '/here.js', ...ofLink].every((path) => Object.hasOwn(PAGE_FILES, path)));
     for (const [path, { type, body, base64 }] of Object.entries(PAGE_FILES)) {
+      if (ofLink.includes(path)) continue;
       const plain = await ask(path);
       assert.equal(plain.status, own(path) ? 401 : 200, path);
       const given = own(path) ? await ask(path, signed()) : plain;

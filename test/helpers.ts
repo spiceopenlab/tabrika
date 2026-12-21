@@ -411,6 +411,11 @@ export class FakeExtension {
    * is taken by default, as with no invite open. */
   takesHello: (request: Operations['deviceHello']['request']) => Promise<unknown> = async () => ({ taken: false });
   takesKnock: (request: Operations['deviceKnock']['request']) => Promise<unknown> = async () => ({ taken: false });
+  /** What it answers about a device that was added (0.22.0): it holds none by default (device-side.ts plays one that
+   * does). */
+  device: (request: DeviceRequest) => Promise<unknown> = async () => {
+    throw new Error('tabrika: this profile holds no such device');
+  };
   /** Commands of these CDP methods are never answered, as by a page that does not answer. */
   readonly unanswered = new Set<string>();
 
@@ -440,6 +445,15 @@ export class FakeExtension {
     if (request.op === 'deviceHello' || request.op === 'deviceKnock') {
       const result = request.op === 'deviceHello' ? this.takesHello(request) : this.takesKnock(request);
       this.send({ id: request.id, result: await result });
+      return;
+    }
+    if (isDeviceRequest(request) && !this.failures.has(request.op)) {
+      const { id } = request;
+      const answer = await this.device(request).then(
+        (result) => ({ id, result }),
+        (error: unknown) => ({ id, error: error instanceof Error ? error.message : String(error) }),
+      );
+      this.send(answer);
       return;
     }
     this.send({ id: request.id, ...this.perform(request) });
@@ -497,11 +511,8 @@ export class FakeExtension {
       case 'localAsk':
         return { result: false }; // answered in `handle`
       case 'signExporter': {
-        // As the extension: a value of 32 bytes and the agent's signature over it, else it signs nothing.
-        const value = Buffer.from(request.value, 'base64url');
-        if (value.length !== 32 || !verifyProof(request.agent, 'agent', value)) return { error: 'not signed' };
-        const signed = signAs(this.browserKey.privateKey, this.browserKey.key, 'browser', value);
-        return { result: { ...signed, verdict: this.verdictOf(fingerprintOf(request.agent.key), request.calls) } };
+        const result = this.vouch(request);
+        return result === undefined ? { error: 'not signed' } : { result };
       }
       case 'nameCheck': {
         const looksLike = this.looksLike(request.calls);
@@ -516,10 +527,29 @@ export class FakeExtension {
         return { result: null };
       case 'deviceHello':
       case 'deviceKnock':
+      case 'deviceEntered':
+      case 'deviceOpened':
+      case 'deviceNonce':
+      case 'deviceAllow':
         return { result: { taken: false } }; // answered in `handle`
       case 'sitePermission':
         return { result: this.permissionAnswer };
     }
+  }
+
+  /** As the extension: this profile's signature over a value of 32 bytes that the agent signed, with what it holds of the
+   * agent's key; nothing over anything else. */
+  vouch({
+    value: text,
+    agent,
+    calls,
+  }: Pick<Operations['signExporter']['request'], 'value' | 'agent' | 'calls'>):
+    | (SignedKey & { verdict: KeyVerdict })
+    | undefined {
+    const value = Buffer.from(text, 'base64url');
+    if (value.length !== 32 || !verifyProof(agent, 'agent', value)) return undefined;
+    const signed = signAs(this.browserKey.privateKey, this.browserKey.key, 'browser', value);
+    return { ...signed, verdict: this.verdictOf(fingerprintOf(agent.key), calls) };
   }
 
   /** What this profile holds of an agent's key: saved under a name, or not, or not but under a lookalike name. */
@@ -536,6 +566,11 @@ export class FakeExtension {
     return [...this.savedAgents.values()].find(({ name }) => wanted.startsWith(name.toLowerCase()))?.name;
   }
 }
+
+/** The requests about a device that was added (0.22.0). */
+export type DeviceRequest = Extract<Request, { op: 'deviceEntered' | 'deviceOpened' | 'deviceNonce' | 'deviceAllow' }>;
+const isDeviceRequest = (request: Request): request is DeviceRequest =>
+  ['deviceEntered', 'deviceOpened', 'deviceNonce', 'deviceAllow'].includes(request.op);
 
 /** A key signer on a Unix socket of mode 600 in a folder of mode 700: one line `{"sign"}` in, one line `{"key","sig"}`
  * out. It records every line it reads; `wrong` makes it sign another value, `other` answer with another key. */

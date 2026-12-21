@@ -14,7 +14,7 @@ import {
   writeTabs,
 } from './allow-tabs.js';
 import { BUILD } from './build.js';
-import { fromBase64url } from './bytes.js';
+import { DeviceAllows } from './device-allows.js';
 import { Devices, devicesFailed } from './device-door.js';
 import { claim, claimsOf, DOWNLOAD_CLOCK_SLACK_MS, pickDownload } from './downloads.js';
 import { addressOf, countDrop, type PageDrops } from './drops.js';
@@ -50,9 +50,9 @@ import {
   writeNoticeOf,
 } from './grant-rules.js';
 import type { HomeParts, HomeState, HomeStep } from './home.js';
-import { HOME_PAGE, Home, notOpened } from './home-door.js';
+import { HOME_PAGE, Home, notOpened, typedName } from './home-door.js';
 import { Hubs, hubWords, keptFailed } from './hub-door.js';
-import { AGENTS_KEY, followKeys, hubKeys, storedAgents } from './key-store.js';
+import { AGENTS_KEY, followKeys, storedAgents } from './key-store.js';
 import {
   type ForgetStep,
   forgetPlan,
@@ -60,18 +60,13 @@ import {
   isSaved,
   type KnownAgent,
   listAgents,
-  lookAlike,
-  lookup,
   nameFree,
   OWED_FORGETS_KEY,
   owedForgetsIn,
   owedForgetsPlan,
-  save,
-  signExporter,
-  VALUE_BYTES,
-  verifyAgent,
 } from './known-agents.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
+import { LinkKeys } from './link-keys.js';
 import {
   ACCESS_ITEM,
   askOf,
@@ -96,7 +91,6 @@ import {
   pairingLinkIn,
   takesCode,
   typedCode,
-  type Vouched,
   vouchedPrompt,
 } from './pairing.js';
 import { leavesAgentsGroup, marksOpened, mayShowConsent, NO_GROUP } from './person-tabs.js';
@@ -104,14 +98,12 @@ import type {
   Command,
   ExtensionMessage,
   Hub,
-  KeyVerdict,
   Operations,
   OsCheck,
   PairingItem,
   PairPrompt,
   Request,
   SavedFile,
-  SignedKey,
   SitePermissionChange,
   SitePermissionSetting,
   SitePermissionType,
@@ -173,6 +165,7 @@ function connect(): void {
     hubs.lost();
     devices.lost();
     linkKeys.clear();
+    deviceAllows.lost();
     lostPairPages();
     // a first-write Allow the relay was asked about and has not answered waits for the next connection (0.13.1)
     inGrantsTurn(() => firstWrites.holdConfirms()).catch(grantsFailed);
@@ -313,10 +306,18 @@ async function perform(request: Request): Promise<unknown> {
     case 'inviteOver':
       devices.over(request);
       return null;
+    case 'deviceEntered':
+      return deviceAllows.entered(request);
+    case 'deviceOpened':
+      return deviceAllows.opened(request);
+    case 'deviceNonce':
+      return deviceAllows.nonce(request);
+    case 'deviceAllow':
+      return deviceAllows.allow(request);
     case 'signExporter':
-      return signFor(request);
+      return linkKeys.sign(request);
     case 'nameCheck':
-      return nameCheckFor(request);
+      return linkKeys.nameCheck(request);
     case 'lookupAgain':
       // asked as the relay records an Allow: a key forgotten since its card opened pairs nothing
       return { saved: await isSaved(agentStore, request.fingerprint) };
@@ -1152,11 +1153,14 @@ async function isDebugged(tabId: number): Promise<boolean> {
  * is allowed, the key its agent proved is saved under the name the person kept, even when its tab closed already. */
 async function showPrompt(prompt: PairPrompt): Promise<void> {
   // no answer was taken yet and the link still waits: the next one's ticks count alone
-  if (prompt.state === 'unavailable' || prompt.state === 'answer-refused') firstTicks.notTaken(prompt.link);
+  if (prompt.state === 'unavailable' || prompt.state === 'answer-refused') {
+    firstTicks.notTaken(prompt.link);
+    deviceAllows.answeredInTab(prompt.link, false);
+  }
   // read now: the pairing may be held, and its ticks counted, before the page is told
   const skipped = [...firstTicks.of(prompt.link)];
   const entry = linkKeys.get(prompt.link);
-  const kept = prompt.state === 'allowed' && entry !== undefined ? await keepAgent(entry) : undefined;
+  const kept = prompt.state === 'allowed' && entry !== undefined ? await linkKeys.keep(entry) : undefined;
   if (ENDED_STATES.includes(prompt.state)) linkKeys.delete(prompt.link);
   const tab = pairTabs.get(prompt.tabId);
   if (tab === undefined || tab.id !== prompt.link) return;
@@ -1301,6 +1305,7 @@ async function cardAnswer(tab: PairTab, prompt: PagePrompt, sent: SentAnswer): P
     if (entry !== undefined) entry.name = name;
   }
   firstTicks.answered(tab.id, answer.grant?.writeNow ?? []);
+  deviceAllows.answeredInTab(tab.id, true);
   send({
     event: 'pairAnswer',
     id: tab.id,
@@ -1362,110 +1367,33 @@ async function mayAnswerIn(tabId: number): Promise<boolean> {
   return !(await isAgentsOwn(tabId)) && !(await isDebugged(tabId)) && (await consentAllowedIn(tabId));
 }
 
-// ---- known keys (0.12.0) -------------------------------------------------------------------------------------------
-// The relay asks, for a remote link's first connection, this profile's signature over the value that connection exports
-// (`signExporter`), with the agent's key and its own signature, or, when the agent showed no key, whether its name looks
-// like a saved agent's (`nameCheck`); and asks again as it records an Allow (`lookupAgain`). This profile's keys, one for
-// each hub (0.20.0), live in IndexedDB and are never exported; the agents the person allowed live in
-// chrome.storage.local (key-store.ts).
+// ---- known keys (0.12.0): link-keys.ts, and an Allow from a device (0.22.0): device-allows.ts ------------------------
 
 const agentStore = storedAgents();
 
-/** What this extension vouched for a remote link (by link id): the key its agent proved, with its fingerprint, and the
- * verdict on it, or that it showed none; and the name the person kept with Allow. Kept until the link ends. */
-interface LinkKey {
-  key?: string;
-  fingerprint?: string;
-  vouched: Vouched;
-  name?: string;
-  /** The id of the hub the link came through (0.20.0). */
-  hub?: string;
-}
-
-const linkKeys = new Map<string, LinkKey>();
-/** No profile has this many links waiting at once (the relay holds 5). */
-const LINK_KEYS_MAX = 32;
-
-function rememberLink(link: string, entry: LinkKey): void {
-  linkKeys.delete(link);
-  linkKeys.set(link, entry);
-  for (const oldest of linkKeys.keys()) {
-    if (linkKeys.size <= LINK_KEYS_MAX) break;
-    linkKeys.delete(oldest);
-  }
-}
-
-/** The tab whose card shows link `link`, a remote one. */
-function remoteCardOf(link: string): (PairTab & { remote: NonNullable<PairTab['remote']> }) | undefined {
-  for (const tab of pairTabs.values()) {
-    if (tab.id === link && tab.remote !== undefined) return { ...tab, remote: tab.remote };
-  }
-  return undefined;
-}
-
-type Asked<O extends Request['op']> = Extract<Request, { op: O }>;
-
-/** Signs the value a remote link's first connection exports, only for a link whose card this profile shows under the
- * name its link gives, only 32 bytes, and only once the agent's own signature over it verifies; and says what this
- * profile holds of the agent's key. The key it signs with is that of the hub at the host the person's link named
- * (0.20.0), whatever the relay says of it: none for a hub that is off here, or not saved. */
-async function signFor({
-  link,
-  value,
-  agent,
-  calls,
-}: Asked<'signExporter'>): Promise<SignedKey & { verdict: KeyVerdict }> {
-  const tab = remoteCardOf(link);
-  if (tab === undefined || calls !== tab.remote.agent)
-    throw new Error('tabrika: no card of this profile shows that link');
-  const bytes = fromBase64url(value);
-  if (bytes?.length !== VALUE_BYTES) throw new Error(`tabrika: a connection's exported value is ${VALUE_BYTES} bytes`);
-  const { key, sig } = (typeof agent === 'object' && agent !== null ? agent : {}) as Partial<SignedKey>;
-  if (typeof key !== 'string' || typeof sig !== 'string' || !(await verifyAgent(key, sig, bytes))) {
-    throw new Error("tabrika: the agent's signature does not verify");
-  }
-  const { fingerprint, verdict } = await lookup(agentStore, key, calls);
-  const hub = hubs.at(tab.remote.host);
-  if (hub === undefined || !(await hubs.takes(hub))) throw new Error('tabrika: the hub of that link is off here');
-  const signed = await signExporter(hubKeys(hub), bytes);
-  const through = hub.id === '' ? {} : { hub: hub.id };
-  rememberLink(link, { key, fingerprint, vouched: { verdict }, ...through });
-  return { ...signed, verdict };
-}
-
-/** For a remote link whose agent showed no key: the saved agent whose name its link's name looks like, if any. */
-async function nameCheckFor({ link, calls }: Asked<'nameCheck'>): Promise<{ looksLike?: string }> {
-  const tab = remoteCardOf(link);
-  if (tab === undefined || calls !== tab.remote.agent)
-    throw new Error('tabrika: no card of this profile shows that link');
-  if (!hubStands(tab)) throw new Error('tabrika: the hub of that link is off here');
-  const looksLike = lookAlike(await listAgents(agentStore), calls);
-  rememberLink(link, { vouched: { noKey: true, looksLike } });
-  return looksLike === undefined ? {} : { looksLike };
-}
-
-/** Once a link is allowed: the key its agent proved, saved under the name the person kept, or seen now when it was
- * known already and is still saved (a key forgotten meanwhile is not saved again). An agent that showed no key saves
- * nothing. */
-async function keepAgent(entry: LinkKey): Promise<KnownAgent | undefined> {
-  const verdict = entry.vouched.verdict;
-  if (entry.key === undefined || entry.fingerprint === undefined || verdict === undefined) return undefined;
-  try {
-    if (verdict.kind === 'saved') {
-      return (await isSaved(agentStore, entry.fingerprint))
-        ? await save(agentStore, entry.key, verdict.name, new Date(), entry.hub)
-        : undefined;
-    }
-    if (entry.name === undefined) return undefined;
-    const made = await save(agentStore, entry.key, entry.name, new Date(), entry.hub);
-    // a key forgotten, then saved again: no Forget owed for it can end its new pairing
-    await changeOwedForgets((owed) => owed.filter((fingerprint) => fingerprint !== made.fingerprint)).catch(() => {});
-    return made;
-  } catch (error) {
-    console.warn('tabrika: the agent was not saved:', error instanceof Error ? error.message : error);
+const linkKeys = new LinkKeys({
+  agents: agentStore,
+  cardOf(link) {
+    for (const tab of pairTabs.values()) if (tab.id === link && tab.remote !== undefined) return tab.remote;
     return undefined;
-  }
-}
+  },
+  async hubAt(host) {
+    const hub = hubs.at(host);
+    return hub !== undefined && (await hubs.takes(hub)) ? hub : undefined;
+  },
+  // a key forgotten, then saved again: no Forget owed for it can end its new pairing
+  saved: (made) =>
+    changeOwedForgets((owed) => owed.filter((fingerprint) => fingerprint !== made)).catch((error: unknown) =>
+      console.warn('tabrika: a Forget owed to the relay was not dropped:', error),
+    ),
+});
+
+const deviceAllows = new DeviceAllows({
+  devices,
+  links: linkKeys,
+  agents: agentStore,
+  name: async () => (await typedName()) || browserName(),
+});
 
 /** Forget for a known agent, from the icon's menu: its key goes from this profile, its live pairings end and their tabs
  * close, any card open for its key closes (its link refused), the relay hears `forgetAgent`, and the person is told
@@ -1483,7 +1411,7 @@ async function forgetKnown(fingerprint: string): Promise<void> {
   const cards = [...pairTabs].flatMap(([tabId, tab]) =>
     linkKeys.get(tab.id)?.fingerprint === fingerprint ? [{ tabId, link: tab.id, fingerprint }] : [],
   );
-  for (const [link, entry] of linkKeys) if (entry.fingerprint === fingerprint) linkKeys.delete(link);
+  linkKeys.forget(fingerprint);
   for (const step of forgetPlan(agent, pairings, cards)) {
     if ('remove' in step) {
       await forgetSaved(agentStore, step.remove);
@@ -1833,13 +1761,26 @@ function startGrants(): Promise<void> {
   });
 }
 
+/** The pairings a device allowed that this profile did not hold, and the person was told of. */
+const refusedTold = new Set<string>();
+
 /** The relay's list of this profile's live pairings and its own port: the rules follow them, then they are checked and
  * said held. A new pairing starts with the sites the person ticked in this profile's page for its link (`firstTicks`),
- * kept with it before any rule is set; the relay's list says nothing of them. */
+ * kept with it before any rule is set; the relay's list says nothing of them. One a device allowed (0.22.0) is held to
+ * what its passkey signed, its ticks included, or is said lost, and the person is told (device-allows.ts). */
 function holdPairings(list: readonly PairingItem[], ownPort: number): Promise<void> {
   return inGrantsTurn(async () => {
-    await applyGrantSteps(pairingsPlan(grants, list, Date.now(), ownPort, (link) => firstTicks.of(link)));
-    for (const { id } of list) if (grants.some((grant) => grant.id === id)) firstTicks.held(id);
+    const holds = (id: string): boolean => grants.some((grant) => grant.id === id);
+    const given = await deviceAllows.given(list, holds);
+    const ticked = (link: string): readonly string[] => given.ticks.get(link) ?? firstTicks.of(link);
+    await applyGrantSteps(pairingsPlan(grants, given.list, Date.now(), ownPort, ticked));
+    for (const { id } of list) if (holds(id)) firstTicks.held(id);
+    for (const { id, words } of given.refused) {
+      if (said[id] !== 'lost') tell('grantLost', id);
+      if (!refusedTold.has(id)) notify(words);
+      refusedTold.add(id);
+    }
+    for (const id of refusedTold) if (!list.some((item) => item.id === id)) refusedTold.delete(id);
     await holdAgain();
     void showMenu();
   });

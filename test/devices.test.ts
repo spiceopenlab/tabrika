@@ -11,6 +11,7 @@ import { DEVICES_MAX, devicesPath, INSTALLS_MAX, ownerOf } from '../src/relay/de
 import { GONE_WHY, removeHub, renameHub } from '../src/relay/hubs.ts';
 import { HELD_MS } from '../src/relay/relay-devices.ts';
 import { MeetingPointError, randomId } from '../src/relay/remote.ts';
+import { VERSION } from '../src/version/version.ts';
 import { A, ANA, B, Rig } from './device-rig.ts';
 import { AgentClient, NO_OS_CHECK, until } from './helpers.ts';
 import { facts, TestDevice } from './home-hub.ts';
@@ -29,7 +30,7 @@ describe('newer code', () => {
     let restarts = 0;
     const waiting = await Rig.start({ folderVersion: () => '99.0.0', onStale: () => restarts++, quietMs: 10 });
     try {
-      const p1 = await waiting.profile('p1');
+      const p1 = await waiting.profile('p1', VERSION); // an older one is asked to reload as it connects
       const open = await waiting.invite(p1);
       const agent = await AgentClient.connect(`ws://127.0.0.1:${waiting.test.config.port}/devtools/browser/a`);
       agent.close();

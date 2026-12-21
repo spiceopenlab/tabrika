@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-sp-theme="tabrika-indigo" data-sp-mode="system" data-density="comfortable">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabrika: an agent's link</title>
+    <link rel="stylesheet" href="/kit/font.css" />
+    <link rel="stylesheet" href="/kit/reset.css" />
+    <link rel="stylesheet" href="/kit/tokens.css" />
+    <link rel="stylesheet" href="/kit/theme.css" />
+    <link rel="stylesheet" href="/kit/base.css" />
+    <link rel="stylesheet" href="/kit/classes.css" />
+  </head>
+  <body>
+    <main class="sp-page">
+      <div class="sp-stack" data-gap="5">
+        <!-- what changes by itself is announced -->
+        <header class="sp-page-header" aria-live="polite">
+          <h1 id="title">Allow from this device</h1>
+          <!-- these words stay only in a browser that does not run the page's script -->
+          <p id="lead">One moment… If nothing comes, open Safari or Chrome, and open the agent's link there.</p>
+        </header>
+        <button id="go" type="button" class="sp-btn sp-secondary" hidden>Go on here</button>
+      </div>
+    </main>
+    <script type="module" src="/here.js"></script>
+  </body>
+</html>

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" data-sp-theme="tabrika-indigo" data-sp-mode="system" data-density="comfortable">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabrika: an agent's link</title>
+    <link rel="stylesheet" href="/kit/font.css" />
+    <link rel="stylesheet" href="/kit/reset.css" />
+    <link rel="stylesheet" href="/kit/tokens.css" />
+    <link rel="stylesheet" href="/kit/theme.css" />
+    <link rel="stylesheet" href="/kit/base.css" />
+    <link rel="stylesheet" href="/kit/classes.css" />
+  </head>
+  <body>
+    <!-- An agent's link (/pair/<id>) in a browser without Tabrika: the same page for everyone, and no script on it. The
+         part of the link after its # says who asks for what, and no server sees it. -->
+    <main class="sp-page">
+      <div class="sp-stack" data-gap="5">
+        <header class="sp-page-header">
+          <h1>An agent wants to use your browser</h1>
+          <p>Nothing happens until you allow it.</p>
+        </header>
+        <section class="sp-card sp-section" aria-labelledby="where">
+          <header><h2 id="where">Open it where you can answer</h2></header>
+          <div class="sp-stack" data-gap="3">
+            <p>In the Chrome, Brave or Edge that has Tabrika, this page is replaced by the question itself.</p>
+            <p>On a phone or a browser you added, answer from here.</p>
+          </div>
+        </section>
+        <!-- no address and one field: the browser opens this same address with ?here=1, and keeps the part after the # -->
+        <form method="get" class="sp-stack">
+          <input type="hidden" name="here" value="1" />
+          <button type="submit" class="sp-btn">Allow from this device</button>
+        </form>
+      </div>
+    </main>
+  </body>
+</html>

@@ -96,9 +96,21 @@ export class Rig {
     await fetch(`http://127.0.0.1:${this.test.config.port}/meeting-point`, { method: 'POST', headers: AUTH });
   }
 
+  /** The time, for the relay and the hubs. */
+  now(): number {
+    return Date.now() + this.skew;
+  }
+
   /** Time passes, for the relay and the hubs. */
   pass(ms: number): void {
     this.skew += ms;
+  }
+
+  /** The same for so long that a room's control socket is silent: the relay opens another, and it is there. */
+  async later(ms: number, hub = this.a): Promise<void> {
+    const before = hub.controls.length;
+    this.pass(ms);
+    await until(() => hub.controls.length > before || undefined, 'the room again', 3000);
   }
 
   /** What `devices.json` holds; undefined when there is none. */
@@ -107,11 +119,17 @@ export class Rig {
     return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { homes: Home[] }).homes : undefined;
   }
 
-  async profile(name: string, version = '0.21.0'): Promise<FakeExtension> {
+  /** A browser profile of that name connects; `ready` sets what its extension holds, before it is asked anything. */
+  async profile(
+    name: string,
+    version = '0.21.0',
+    ready: (extension: FakeExtension) => void = () => {},
+  ): Promise<FakeExtension> {
     const install = name.padEnd(22, 'x');
     const link = this.test.config.socketPath;
     const extension = await FakeExtension.connect(link, 'Brave', version, name, undefined, install);
     this.open.push(extension);
+    ready(extension);
     await until(() => extension.sent('pairings')[0], 'the relay taking the browser');
     return extension;
   }

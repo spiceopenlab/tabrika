@@ -6,10 +6,22 @@
 import { whenText } from '../../extension/src/pairing.ts';
 import type { Event } from '../../extension/src/protocol.ts';
 import { OS_FAILED, osAllowText, osConfirm, osDone, osEnd, skippedIn, untilText } from './allow-check.ts';
-import { type AllowState, askOf, closeAsk, type OsOver, type RemoteCard, showCard, tabSurface } from './allow-state.ts';
+import {
+  type AllowState,
+  askOf,
+  cardIn,
+  closeAsk,
+  type OsOver,
+  type RemoteAsk,
+  recordInTurn,
+  showCard,
+  shownIn,
+  tabSurface,
+} from './allow-state.ts';
 import type { Browser, PairingEvent } from './browser.ts';
 import { savedOsCheck } from './config.ts';
 import { keepWriteAllowed, readAgain, secondsSkipped } from './first-write.ts';
+import type { KeyCard } from './key-proof.ts';
 import { log } from './log.ts';
 import { CODE_LOCKED, FORGOTTEN, type Pairing } from './pairing.ts';
 import { linkBrowserSeat } from './remote.ts';
@@ -62,7 +74,8 @@ export function pairingEvent(allow: AllowState, browser: Browser, event: Pairing
     const shown = pairings.prompt(event.id, event.code);
     // A remote link with a card shows the card, never the plain ask; one that waits with no card (none outside a
     // restart, which ends it at load) can no longer be allowed, and says so: never a live Allow.
-    const keyed = shown.state === 'ask' ? allow.asks.get(event.id)?.remote?.card.shown() : undefined;
+    const remote = shown.state === 'ask' ? allow.asks.get(event.id)?.remote : undefined;
+    const keyed = remote === undefined ? undefined : shownIn(remote, browser);
     const lost = shown.state === 'ask' && shown.pairing?.remote !== undefined && keyed === undefined;
     const surface = tabSurface(browser, event.tabId);
     // the check at Allow over the page while the computer asks, or cannot ask (0.13.1)
@@ -178,11 +191,13 @@ function answerNotTaken(allow: AllowState, browser: Browser, pairing: Pairing, w
 }
 
 /** An Allow was recorded: the person is told, the browser profile hears its pairings with this one, and the sites whose
- * second question it skips are said to the agent as after their card's Allow. */
-function tellAllowed(allow: AllowState, browser: Browser, pairing: Pairing): void {
+ * second question it skips are said to the agent as after their card's Allow. `name`: what the person calls that
+ * browser, when a device allowed it there (0.22.0). */
+export function tellAllowed(allow: AllowState, browser: Browser, pairing: Pairing, name = browser.name): void {
   const { host } = allow;
   secondsSkipped(allow, browser, pairing);
-  host.options.notify?.(`Tabrika: ${pairing.agent} can now use ${browser.name} until ${whenText(pairing.until ?? '')}`);
+  const from = pairing.device === undefined ? '' : `, allowed from ${pairing.device.name}`;
+  host.options.notify?.(`Tabrika: ${pairing.agent} can now use ${name} until ${whenText(pairing.until ?? '')}${from}`);
   host.sendPairings(browser);
 }
 
@@ -198,16 +213,17 @@ export function keyEvent(
     return;
   }
   const { pairings } = allow.host;
-  const held = allow.asks.get(event.id)?.remote;
+  const remote = allow.asks.get(event.id)?.remote;
+  const card = remote === undefined ? undefined : cardIn(remote, browser);
   const pairing = pairings.prompt(event.id, event.code).state === 'ask' ? pairings.waitingOne(event.id) : undefined;
-  if (held === undefined || pairing === undefined || held.browser !== browser) return;
+  if (card === undefined || pairing === undefined) return;
   // while the computer asks, or cannot ask, the card takes no code and no other agent (0.13.1)
   if (allow.asks.get(pairing.id)?.over !== undefined) return;
   if (event.event === 'pairDifferent') {
-    if (held.card.different()) showCard(allow, pairing);
+    if (card.different()) showCard(allow, pairing);
     return;
   }
-  const result = held.card.typed(event.typed);
+  const result = card.typed(event.typed);
   if (result === 'locked') {
     log(`${pairing.agent}: three wrong codes; the remote link ends`);
     void allow.host.endPairing(pairing, CODE_LOCKED);
@@ -218,11 +234,14 @@ export function keyEvent(
  * allows nothing. */
 function forgotAgent(allow: AllowState, browser: Browser, fingerprint: string): void {
   if (!/^[A-Za-z0-9_-]{43}$/.test(fingerprint)) return;
-  for (const [id, { remote }] of allow.asks) {
-    if (remote === undefined || remote.browser !== browser || remote.card.agentKey !== fingerprint) continue;
-    remote.card.forgotten = true;
-    // its card ended: a prompt of the computer's about its Allow stops (0.13.1)
+  for (const [id, { remote, surfaces }] of allow.asks) {
+    const card = remote === undefined ? undefined : cardIn(remote, browser);
+    if (card === undefined || card.agentKey !== fingerprint) continue;
+    card.forgotten = true;
+    // its card ended: a prompt of the computer's about its Allow stops (0.13.1), and a device offers this browser no more
     osEnd(allow, id);
+    const pairing = allow.host.pairings.waitingOne(id);
+    for (const surface of surfaces) if (surface.browser === undefined) surface.show(id, 'ask', pairing);
   }
   const live = allow.host.pairings.allowed(browser.install).filter((pairing) => pairing.agentKey === fingerprint);
   for (const pairing of live) void allow.host.endPairing(pairing, FORGOTTEN);
@@ -232,21 +251,21 @@ function forgotAgent(allow: AllowState, browser: Browser, fingerprint: string): 
 /** The person answered a remote link's card (0.12.0). Refuse ends the link and its room. Allow is recorded only when
  * the card offers it (a known agent, or the right code), and the browser, asked again, still holds the key the card
  * showed (5 s, else nothing is recorded); then it confirms the room at once and binds the pairing to that key. */
-async function keyAnswer(allow: AllowState, browser: Browser, held: RemoteCard, event: PairAnswer): Promise<void> {
+async function keyAnswer(allow: AllowState, browser: Browser, remote: RemoteAsk, event: PairAnswer): Promise<void> {
   const { host } = allow;
   const shown = host.pairings.prompt(event.id, event.code);
   const pairing = shown.pairing;
-  if (shown.state !== 'ask' || pairing === undefined || browser !== held.browser) return;
-  const { card } = held;
+  if (shown.state !== 'ask' || pairing === undefined) return;
+  const card = cardIn(remote, browser);
+  // a link opened on a device has no card yet while its agent has not connected: the tab beside it may cancel it
+  const early = remote.takers.length === 0 && shows(allow, browser, pairing);
+  if (card === undefined && !early) return;
   if (!event.allow) {
-    host.pairings.answer(event.id, event.code, false, browser.install, browser.name);
     log(`${pairing.agent}: refused in ${browser.name}`);
-    osEnd(allow, pairing.id);
-    for (const surface of closeAsk(allow, pairing.id))
-      surface.show(pairing.id, surface.browser === browser ? 'refused' : 'used', pairing);
-    await host.endRemote(pairing.id);
+    await refuseLink(allow, pairing, browser);
     return;
   }
+  if (card === undefined) return;
   // while the computer asks about this link's Allow, or its confirmed Allow is being recorded (0.13.1), a second click
   // asks nothing more and counts no code
   if (allow.asks.get(pairing.id)?.over === 'confirming') return;
@@ -272,13 +291,32 @@ async function keyAnswer(allow: AllowState, browser: Browser, held: RemoteCard, 
     if (asked !== 'confirmed') return;
     // confirmed: the mark stays while the Allow is recorded (the browser's lookup included), then goes
     try {
-      await keyRecord(allow, browser, held, event, pairing);
+      await recordInTurn(remote, () => keyRecord(allow, browser, remote, card, event, pairing));
     } finally {
       osDone(allow, pairing.id);
     }
     return;
   }
-  await keyRecord(allow, browser, held, event, pairing);
+  await recordInTurn(remote, () => keyRecord(allow, browser, remote, card, event, pairing));
+}
+
+const shows = (allow: AllowState, browser: Browser, { id }: Pairing): boolean =>
+  allow.asks.get(id)?.surfaces.some((surface) => surface.browser === browser) === true;
+
+/** The person refused a remote link, on its card in a browser or on a device (`from`: that browser, or the device's
+ * name): it ends with its room, and each place that shows it hears so. */
+export async function refuseLink(allow: AllowState, pairing: Pairing, from: Browser | string): Promise<void> {
+  const { host } = allow;
+  if (host.pairings.answerTo(pairing, false, '', '').state !== 'refused') return;
+  osEnd(allow, pairing.id);
+  for (const surface of closeAsk(allow, pairing.id))
+    surface.show(
+      pairing.id,
+      surface.browser !== undefined && surface.browser === from ? 'refused' : 'used',
+      pairing,
+      typeof from === 'string' ? { by: from } : {},
+    );
+  await host.endRemote(pairing.id);
 }
 
 /** Records the Allow of a remote link's card that offers it (and, with the check at Allow on, that the computer
@@ -287,12 +325,14 @@ async function keyAnswer(allow: AllowState, browser: Browser, held: RemoteCard, 
 async function keyRecord(
   allow: AllowState,
   browser: Browser,
-  held: RemoteCard,
+  remote: RemoteAsk,
+  card: KeyCard,
   event: PairAnswer,
   pairing: Pairing,
 ): Promise<void> {
   const { host } = allow;
-  const { card } = held;
+  // a device's Allow, or another browser's, was recorded as this one waited its turn (0.22.0)
+  if (allow.asks.get(pairing.id)?.remote !== remote) return;
   if (card.agentKey !== undefined) {
     const again = await browser.link
       .request('lookupAgain', { link: pairing.id, fingerprint: card.agentKey }, host.options.keyAskMs ?? KEY_ASK_MS)
@@ -307,9 +347,11 @@ async function keyRecord(
     }
   }
   // the card may have ended, or its key been forgotten, while the browser was asked
-  if (allow.asks.get(pairing.id)?.remote !== held || card.forgotten || card.allow() !== 'ok') return;
+  if (allow.asks.get(pairing.id)?.remote !== remote || card.forgotten || card.allow() !== 'ok') return;
+  const knownAs = card.name ?? (card.state === 'new' && typeof event.name === 'string' ? event.name : undefined);
   const result = host.pairings.answer(event.id, event.code, true, browser.install, browser.name, event.grant, {
     ...(card.agentKey === undefined ? {} : { agentKey: card.agentKey }),
+    ...(knownAs === undefined ? {} : { knownAs }),
   });
   if (result.state === 'answer-refused') {
     answerNotTaken(allow, browser, pairing, result.why);

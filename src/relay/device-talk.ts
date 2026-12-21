@@ -3,7 +3,10 @@
 // missing or of another shape, is undefined, and whoever read it closes the connection. One module for Node and the
 // page: nothing of `node:`.
 import { fromBase64url } from '../../extension/src/bytes.ts';
+import { isNonce } from '../../extension/src/device-allow.ts';
 import { type DeviceFacts, goodName, isCredential } from '../../extension/src/device-knock.ts';
+import type { PairGrant, Site } from '../../extension/src/protocol.ts';
+import { type Assertion, assertionIn } from '../../extension/src/webauthn.ts';
 
 /** The longest message, in bytes. */
 export const TALK_MAX = 32 * 1024;
@@ -13,13 +16,119 @@ export const TALK_MAX = 32 * 1024;
 export const OVER_WHY = ['late', 'tries', 'devices', 'stopped', 'taken'] as const;
 export type OverWhy = (typeof OVER_WHY)[number];
 
-/** What the page says. `hello`: it holds the invite; `knock`: its passkey is made and it asks to be added. */
-export type FromDevice = { t: 'hello'; proof: string } | ({ t: 'knock'; proof: string } & DeviceFacts);
+/** A pairing link as the page read it: its id, and what the part after its `#` says (extension/src/pairing.ts,
+ * `remoteFragment`), the sites as they stand there. */
+export interface TalkLink {
+  id: string;
+  code: string;
+  agent: string;
+  forMs: number;
+  sites: string;
+}
 
-/** What the relay says. `ready`: the invite stands until then (ISO 8601), so a passkey may be made; `code`: the salt of
- * the code both screens show; `added`: the person added it; `over`: the invite is over. */
+/** What the page says. To be added (0.21.0), `hello`: it holds the invite; `knock`: its passkey is made and it asks to
+ * be added. As a device that was (0.22.0), `here`: it will sign; `enter`: its passkey's answer for this channel. Then,
+ * of a link: `open` (one it was given, or by its id alone one that waits already), `code` (the agent's code, typed),
+ * `fresh` (new numbers for its Allow), `allow` (what the person kept, in which browser, signed: device-allow.ts) and
+ * `refuse`; `stop`, a pairing; and `remove`, another device, signed. */
+export type FromDevice =
+  | { t: 'hello'; proof: string }
+  | ({ t: 'knock'; proof: string } & DeviceFacts)
+  | { t: 'here' }
+  | { t: 'enter'; credential: string; assertion: Assertion }
+  | { t: 'open'; link: TalkLink | { id: string } }
+  | { t: 'code'; link: string; typed: string }
+  | { t: 'fresh'; link: string }
+  | { t: 'allow'; link: string; browser: string; grant: PairGrant; name?: string; assertion: Assertion }
+  | { t: 'refuse'; link: string }
+  | { t: 'stop'; pairing: string }
+  | { t: 'remove'; credential: string; assertion: Assertion };
+
+/** A browser of this computer that holds the device. `id`: this connection's own name for it. */
+export interface TalkBrowser {
+  id: string;
+  name: string;
+  open: boolean;
+}
+
+/** All a device that entered sees of this computer: whole each time. `more`: the sites left out; `from`: the device that
+ * allowed it; `own`: this very device. Times are ISO 8601. */
+export interface TalkHome {
+  device: string;
+  browsers: TalkBrowser[];
+  waiting: { link: string; agent: string; until: string }[];
+  working: {
+    pairing: string;
+    agent: string;
+    until: string;
+    browser: string;
+    sites: Site[];
+    more?: number;
+    from?: string;
+  }[];
+  devices: { credential: string; name: string; added: string; used: string; own: boolean }[];
+}
+
+/** A browser that may take a link's Allow: what it holds of the agent's key (`known`, or nothing for a new agent), and
+ * its number for the next Allow. */
+export interface TalkTaker {
+  browser: string;
+  known?: { name: string; since: string };
+  nonce: string;
+}
+
+/** The code its agent shows: not asked, to type, wrong (with the tries left), or taken. */
+export const CODE_STEPS = ['none', 'needed', 'wrong', 'right'] as const;
+/** Why an Allow was not recorded: the passkey's answer did not hold, it came too late, the browser no longer takes that
+ * agent, the browser did not answer, the name is one it cannot take, or the grant is not one the agent asked. */
+export const FAILED_WHY = ['passkey', 'late', 'changed', 'browser', 'name', 'grant'] as const;
+/** Why a link is over with nothing allowed: its time, its agent left, or it was never one. */
+export const ENDED_WHY = ['late', 'left', 'unknown', 'tries'] as const;
+
+/** A link as its device sees it: whole each time. `agentKey`: the fingerprint of the key its agent proved. `computer`:
+ * no browser takes it from a device, so the person opens it there; `strangers` are the browsers that do not know the
+ * agent. `answered`: elsewhere, on the computer or (`by`) on another device. */
+export type TalkAsk = { link: string } & (
+  | { state: 'checking' }
+  | {
+      state: 'open';
+      agent: string;
+      agentKey: string;
+      until: string;
+      sites: Site[];
+      forMs: number;
+      takers: TalkTaker[];
+      code: (typeof CODE_STEPS)[number];
+      triesLeft?: number;
+      failed?: (typeof FAILED_WHY)[number];
+    }
+  | { state: 'computer'; agent: string; until: string; strangers: string[] }
+  | { state: 'ended'; why: (typeof ENDED_WHY)[number] }
+  | { state: 'refused'; by?: string }
+  | {
+      state: 'allowed' | 'answered';
+      agent: string;
+      by?: string;
+      browser?: string;
+      pairing?: string;
+      until?: string;
+      sites?: Site[];
+      writeNow?: string[];
+    }
+);
+
+/** What the relay says. To a device being added, `ready`: the invite stands until then (ISO 8601), so a passkey may be
+ * made; `code`: the salt of the code both screens show; `added`: the person added it; `over`: the invite is over. To one
+ * that was, `sign`: its passkey may answer; `no`: it is not one of this computer's devices, or no more; `home` and `ask`. */
 export type ToDevice =
-  { t: 'ready'; until: string } | { t: 'code'; salt: string } | { t: 'added' } | { t: 'over'; why: OverWhy };
+  | { t: 'ready'; until: string }
+  | { t: 'code'; salt: string }
+  | { t: 'added' }
+  | { t: 'over'; why: OverWhy }
+  | { t: 'sign' }
+  | { t: 'no' }
+  | ({ t: 'home' } & TalkHome)
+  | { t: 'ask'; ask: TalkAsk };
 
 const PROOF_BYTES = 32;
 const SALT_BYTES = 16;
@@ -45,23 +154,244 @@ function parsed(message: Uint8Array): Record<string, unknown> | undefined {
 export const said = (message: FromDevice | ToDevice): Uint8Array<ArrayBuffer> =>
   new TextEncoder().encode(JSON.stringify(message));
 
+// ---- the shapes ----------------------------------------------------------------------------------------------------
+
+type Parts = Record<string, unknown>;
+const partsOf = (value: unknown): Parts =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Parts) : {};
+
+const ID = /^[A-Za-z0-9_-]{22}$/;
+const LINK_CODE = /^[A-Za-z0-9_-]{43}$/;
+const AGENT = /^[A-Za-z0-9_-]{1,64}$/;
+const LINK_SITES = /^[A-Za-z0-9.:,_[\]-]{1,2100}$/;
+const HOST = /^[a-z0-9._:[\]-]{1,255}$/;
+const MINUTE = 60_000;
+const WEEK = 7 * 24 * 60 * MINUTE;
+/** The most sites a link asks, the most browsers, devices, links and pairings one message names. */
+const SITES_MAX = 20;
+const LIST_MAX = 100;
+const NAME_MAX = 200;
+
+const isId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
+const isTime = (value: unknown): value is string => typeof value === 'string' && ISO.test(value);
+const isText = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && value.length <= NAME_MAX && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value);
+const isLength = (ms: unknown): ms is number =>
+  typeof ms === 'number' && Number.isInteger(ms) && ms >= MINUTE && ms <= WEEK;
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+const oneOf = <T extends string>(all: readonly T[], value: unknown): T | undefined =>
+  all.find((each) => each === value);
+
+/** Every entry of a list read by `read`; undefined when it is no list, is too long, or one entry is not read. */
+function listOf<T>(value: unknown, read: (each: Parts) => T | undefined, max = LIST_MAX): T[] | undefined {
+  if (!Array.isArray(value) || value.length > max) return undefined;
+  const all = value.map((each) => read(partsOf(each)));
+  return all.every((each) => each !== undefined) ? (all as T[]) : undefined;
+}
+
+const siteIn = ({ host, write }: Parts): Site | undefined =>
+  typeof host === 'string' && HOST.test(host) && typeof write === 'boolean' ? { host, write } : undefined;
+const hostsIn = (value: unknown): string[] | undefined =>
+  Array.isArray(value) &&
+  value.length <= SITES_MAX &&
+  value.every((each) => typeof each === 'string' && HOST.test(each))
+    ? (value as string[])
+    : undefined;
+/** Sites, each host once. */
+function sitesIn(value: unknown): Site[] | undefined {
+  const sites = listOf(value, siteIn, SITES_MAX);
+  return sites !== undefined && new Set(sites.map(({ host }) => host)).size === sites.length ? sites : undefined;
+}
+
+function grantIn(value: unknown): PairGrant | undefined {
+  const { sites: asked, forMs, writeNow: ticked } = partsOf(value);
+  const sites = sitesIn(asked);
+  if (sites === undefined || sites.length === 0 || !isLength(forMs)) return undefined;
+  if (ticked === undefined) return { sites, forMs };
+  const writeNow = hostsIn(ticked);
+  return writeNow === undefined ? undefined : { sites, forMs, writeNow };
+}
+
+function linkIn(value: unknown): TalkLink | { id: string } | undefined {
+  const { id, code, agent, forMs, sites } = partsOf(value);
+  if (!isId(id)) return undefined;
+  if (code === undefined && agent === undefined && forMs === undefined && sites === undefined) return { id };
+  if (typeof code !== 'string' || !LINK_CODE.test(code) || typeof agent !== 'string' || !AGENT.test(agent)) {
+    return undefined;
+  }
+  return isLength(forMs) && typeof sites === 'string' && LINK_SITES.test(sites)
+    ? { id, code, agent, forMs, sites }
+    : undefined;
+}
+
+// ---- what each side reads ------------------------------------------------------------------------------------------
+
 /** What a page said, built of the parts named here alone. */
 export function fromDevice(message: Uint8Array): FromDevice | undefined {
-  const { t, proof, name, credential, alg, key, shared } = parsed(message) ?? {};
-  if (!isBytes(proof, PROOF_BYTES)) return undefined;
-  if (t === 'hello') return { t, proof };
-  if (t !== 'knock' || !goodName(name) || !isCredential(credential) || typeof shared !== 'boolean') return undefined;
+  const said = parsed(message) ?? {};
+  const { t, proof, link, pairing } = said;
+  switch (t) {
+    case 'hello':
+      return isBytes(proof, PROOF_BYTES) ? { t, proof } : undefined;
+    case 'knock':
+      return isBytes(proof, PROOF_BYTES) ? knockIn(said, proof) : undefined;
+    case 'here':
+      return { t };
+    case 'enter':
+    case 'remove': {
+      const assertion = assertionIn(said.assertion);
+      return isCredential(said.credential) && assertion !== undefined
+        ? { t, credential: said.credential, assertion }
+        : undefined;
+    }
+    case 'open': {
+      const read = linkIn(link);
+      return read === undefined ? undefined : { t, link: read };
+    }
+    case 'code':
+      return isId(link) && typeof said.typed === 'string' && /^\d{6}$/.test(said.typed)
+        ? { t, link, typed: said.typed }
+        : undefined;
+    case 'fresh':
+    case 'refuse':
+      return isId(link) ? { t, link } : undefined;
+    case 'stop':
+      return isId(pairing) ? { t, pairing } : undefined;
+    case 'allow':
+      return allowIn(said);
+    default:
+      return undefined;
+  }
+}
+
+function knockIn({ name, credential, alg, key, shared }: Parts, proof: string): FromDevice | undefined {
+  if (!goodName(name) || !isCredential(credential) || typeof shared !== 'boolean') return undefined;
   if (typeof alg !== 'number' || !Number.isInteger(alg)) return undefined;
   if (typeof key !== 'string' || key === '' || fromBase64url(key, KEY_TEXT_MAX) === undefined) return undefined;
-  return { t, proof, name, credential, alg, key, shared };
+  return { t: 'knock', proof, name, credential, alg, key, shared };
+}
+
+function allowIn({ link, browser, grant: kept, name, assertion: answer }: Parts): FromDevice | undefined {
+  const [grant, assertion] = [grantIn(kept), assertionIn(answer)];
+  if (!isId(link) || !isId(browser) || grant === undefined || assertion === undefined) return undefined;
+  if (name === undefined) return { t: 'allow', link, browser, grant, assertion };
+  return isText(name) ? { t: 'allow', link, browser, grant, name, assertion } : undefined;
 }
 
 /** What the relay said, built of the parts named here alone. */
 export function toDevice(message: Uint8Array): ToDevice | undefined {
-  const { t, until, salt, why } = parsed(message) ?? {};
-  if (t === 'ready' && typeof until === 'string' && ISO.test(until)) return { t, until };
-  if (t === 'code' && isBytes(salt, SALT_BYTES)) return { t, salt };
-  if (t === 'added') return { t };
-  const known = OVER_WHY.find((each) => each === why);
-  return t === 'over' && known !== undefined ? { t, why: known } : undefined;
+  const said = parsed(message) ?? {};
+  const { t, until, salt } = said;
+  switch (t) {
+    case 'ready':
+      return isTime(until) ? { t, until } : undefined;
+    case 'code':
+      return isBytes(salt, SALT_BYTES) ? { t, salt } : undefined;
+    case 'added':
+    case 'sign':
+    case 'no':
+      return { t };
+    case 'over': {
+      const why = oneOf(OVER_WHY, said.why);
+      return why === undefined ? undefined : { t, why };
+    }
+    case 'home': {
+      const home = homeIn(said);
+      return home === undefined ? undefined : { t, ...home };
+    }
+    case 'ask': {
+      const ask = askIn(partsOf(said.ask));
+      return ask === undefined ? undefined : { t, ask };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function homeIn({ device, ...lists }: Parts): TalkHome | undefined {
+  const browsers = listOf(lists.browsers, ({ id, name, open }) =>
+    isId(id) && isText(name) && typeof open === 'boolean' ? { id, name, open } : undefined,
+  );
+  const waiting = listOf(lists.waiting, ({ link, agent, until }) =>
+    isId(link) && isText(agent) && isTime(until) ? { link, agent, until } : undefined,
+  );
+  const working = listOf(lists.working, ({ pairing, agent, until, browser, sites: held, more, from }) => {
+    const sites = sitesIn(held);
+    if (!isId(pairing) || !isText(agent) || !isTime(until) || !isId(browser) || sites === undefined) return undefined;
+    if ((more !== undefined && !isCount(more)) || (from !== undefined && !isText(from))) return undefined;
+    return {
+      ...{ pairing, agent, until, browser, sites },
+      ...(more === undefined ? {} : { more }),
+      ...(from === undefined ? {} : { from }),
+    };
+  });
+  const devices = listOf(lists.devices, ({ credential, name, added, used, own }) =>
+    isCredential(credential) && goodName(name) && isTime(added) && isTime(used) && typeof own === 'boolean'
+      ? { credential, name, added, used, own }
+      : undefined,
+  );
+  if (!goodName(device) || browsers === undefined || waiting === undefined) return undefined;
+  return working === undefined || devices === undefined ? undefined : { device, browsers, waiting, working, devices };
+}
+
+const takerIn = ({ browser, known, nonce }: Parts): TalkTaker | undefined => {
+  if (!isId(browser) || !isNonce(nonce)) return undefined;
+  if (known === undefined) return { browser, nonce };
+  const { name, since } = partsOf(known);
+  return isText(name) && isTime(since) ? { browser, known: { name, since }, nonce } : undefined;
+};
+
+function askIn(ask: Parts): TalkAsk | undefined {
+  const { link, state, agent, until, by } = ask;
+  if (!isId(link) || (by !== undefined && !isText(by))) return undefined;
+  const where = by === undefined ? {} : { by };
+  switch (state) {
+    case 'checking':
+      return { link, state };
+    case 'refused':
+      return { link, state, ...where };
+    case 'ended': {
+      const why = oneOf(ENDED_WHY, ask.why);
+      return why === undefined ? undefined : { link, state, why };
+    }
+    case 'computer': {
+      const { strangers } = ask;
+      if (!isText(agent) || !isTime(until) || !Array.isArray(strangers) || strangers.length > LIST_MAX)
+        return undefined;
+      return strangers.every(isText) ? { link, state, agent, until, strangers } : undefined;
+    }
+    case 'open':
+      return openIn(ask, link);
+    case 'allowed':
+    case 'answered': {
+      const { browser, pairing } = ask;
+      const [sites, writeNow] = [sitesIn(ask.sites), hostsIn(ask.writeNow)];
+      if (!isText(agent)) return undefined;
+      return {
+        ...{ link, state, agent, ...where },
+        ...(isText(browser) ? { browser } : {}),
+        ...(isId(pairing) ? { pairing } : {}),
+        ...(isTime(until) ? { until } : {}),
+        ...(sites === undefined ? {} : { sites }),
+        ...(writeNow === undefined ? {} : { writeNow }),
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function openIn(ask: Parts, link: string): TalkAsk | undefined {
+  const { agent, agentKey, until, forMs, triesLeft } = ask;
+  const [sites, takers] = [sitesIn(ask.sites), listOf(ask.takers, takerIn)];
+  const [code, failed] = [oneOf(CODE_STEPS, ask.code), oneOf(FAILED_WHY, ask.failed)];
+  if (!isText(agent) || !isBytes(agentKey, PROOF_BYTES) || !isTime(until) || !isLength(forMs)) return undefined;
+  if (sites === undefined || sites.length === 0 || takers === undefined || takers.length === 0) return undefined;
+  if (code === undefined || (triesLeft !== undefined && !isCount(triesLeft))) return undefined;
+  if (ask.failed !== undefined && failed === undefined) return undefined;
+  return {
+    ...{ link, state: 'open', agent, agentKey, until, sites, forMs, takers, code },
+    ...(triesLeft === undefined ? {} : { triesLeft }),
+    ...(failed === undefined ? {} : { failed }),
+  };
 }

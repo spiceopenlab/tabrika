@@ -80,11 +80,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.21.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.22.0 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `pnpm smoke chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.21.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.22.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -181,7 +181,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.21.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.22.0 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 
@@ -294,15 +294,15 @@ itself. All of it is on one page (0.20.1), with **Settings** behind the link at 
 
 - **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it read-only**, how long
   it still waits, and the hub it came through when you have several. It stays at the top, over the settings too.
-- **Working now:** each paired agent, the sites it changes or reads, until when, and **Stop**, which ends it at once and
-  closes its tabs. An agent on this computer shows while it drives a tab; its **Stop** forgets its name, so it must ask
+- **Working now:** each paired agent, the sites it changes or reads, until when, the phone it was allowed from if it was,
+  and **Stop**, which ends it at once and closes its tabs. An agent on this computer shows while it drives a tab; its **Stop** forgets its name, so it must ask
   you again. **Stop all**, from two agents on, stops every one of them.
 - **Who may ask to use this browser:** the agents on this computer, always, and each hub you saved, with its switch for
   this browser profile alone ([a meeting point of your own](#a-meeting-point-of-your-own)).
 - **Allowed before:** the agents whose key you saved and the names you allowed on this computer that are not at work,
   each with **Forget**.
-- **Settings:** a name for this browser (40 characters at most; only this page shows it, and it stays on this
-  computer), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, **Phones and
+- **Settings:** a name for this browser (40 characters at most; this page and the phones you added show it, and no phone
+  is told the account your browser is signed in to), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, **Phones and
   other browsers** (0.21.0; [how to add one](#a-meeting-point-of-your-own)), and Tabrika's version.
 
 The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
@@ -393,6 +393,12 @@ The link works once, for 10 minutes, and only in a tab of yours (never in an age
 From 0.13.0 a pairing link of a meeting point you saved opens Tabrika's own page before the meeting point's page loads: the
 tab's address is swapped before the page comes, so the meeting point's script never runs. Its server may still see the
 request for the link.
+
+In a browser without Tabrika, such as your phone's, the link opens the meeting point's own page, the same for every link
+and with no script. From 0.22.0 it has one button, **Allow from this device**, for a phone or a browser you added
+([below](#a-meeting-point-of-your-own)). Your browser carries along the part of the link that says who asks for what; no
+server is sent it. Pressed in a browser that has Tabrika, because the page was open before Tabrika started, the button
+opens Tabrika's own page.
 
 #### Site limits
 
@@ -615,9 +621,13 @@ saved, `tabrika meeting-point --off` turns remote pairing off. broker/README.md 
 deployed it sets once in Cloudflare: [broker/README.md](broker/README.md) has each step. Until then it pairs as before
 and answers no device.
 
-**Adding a phone or another browser (0.21.0).** In this version you can add one to a hub, see it and remove it; it
-cannot allow an agent. Tabrika's page lists them under **Phones and other browsers**, for the hubs that are on in this
-browser:
+**Deployed before 0.22.0?** A link opened on a phone has no **Allow from this device** there until whoever runs the
+meeting point deploys it once more: two commands, no setting to change, and the phones you added stay
+([broker/README.md](broker/README.md#update-a-hub-you-deployed-before-0220)). Until then everything else works as before.
+
+**Adding a phone or another browser (0.21.0).** You add it to a hub once, and it can then allow an agent from where you
+are (0.22.0, below). Tabrika's page lists them under **Phones and other browsers**, for the hubs that are on in this
+browser, with the day each was added and last used:
 
 1. **Add a device.** Your computer asks for Touch ID, your password or Windows Hello, then the page shows a QR code and
    **Copy the link**. They work for 5 minutes, and for one device.
@@ -629,11 +639,39 @@ browser:
   device that asks, or Tabrika stopping ends it. **Try again** makes a new one.
 - In your other browser profiles the page asks about that device once: **Yes, here too**, which asks your computer again,
   or **Not here**.
-- **Remove** takes it out of every browser of this computer at once. The passkey stays on the phone, among its passwords:
-  delete it there.
+- **Remove** takes it out of every browser of this computer at once. It names the agents that phone allowed here, with one
+  tick to stop them too, on at first, which also counts for your other browsers. The passkey stays on the phone, among its
+  passwords: delete it there.
 - Switching a hub off in a browser makes that browser forget the hub's devices. Your other browsers keep them.
 - **Its hub no longer knows this computer** means the server lost what it kept, or was set up again: remove the device,
   then add it again.
+
+**Allowing an agent from a phone (0.22.0).** Open the agent's link on a phone or a browser you added, and press **Allow
+from this device**. Confirm it is you with Face ID, Touch ID or Windows Hello, read what the agent asks, choose its sites
+and its time as you would on the computer, and allow it in one of your browsers. Your computer asks nothing: the phone's
+own check stands for it.
+
+- That browser must be open, hold that phone and have the hub on. It gives the agent what you allowed on the phone, on no
+  site its link did not ask, and checks both itself ([SECURITY.md](SECURITY.md)).
+- A phone allows only the agents that browser already knows. To let it allow a new one too, switch on **New agents may be
+  allowed from a device**, under your devices in Settings. It is off at first, for each hub and in each browser, and your
+  computer asks for Touch ID, your password or Windows Hello before it goes on. You then type the new agent's code on
+  the phone. It goes off again when you switch the hub off there, or remove the last device of that hub.
+- An agent allowed so says **Allowed from** and the phone's name under **Working now**, and **Stop** ends it as any other.
+
+**What the phone shows (0.22.0).** Nothing of your computer until you confirmed it is you, and then the question your
+computer would show, with the sentence beside **Allow** that says what that click gives.
+
+- Each Allow takes one more look at your face, your finger or its code. If what is asked changes meanwhile, nothing is sent
+  and the page says so.
+- A change on a site is still asked once more on the computer, unless you ticked **Skip the second question**.
+- With several browsers open, you pick the one that takes it. When none of them can, the page says to open the link on the
+  computer.
+- Allowed, it says until when, with **Stop it now**. Answered in another place, over, or refused, it says that.
+- With your computer asleep it waits and goes on by itself. After the phone slept, or 10 minutes, it asks you to confirm
+  again.
+- Open `/device` at the meeting point's address, with no link, to see the agents that wait and those that work, each with
+  **Stop**, and your devices, each other one with **Remove**. The agents a device allowed go on when you remove it there.
 
 **Several, kept apart (0.20.0).** Tabrika's own page calls a meeting point a **hub**: they are the same thing. Save one
 for work and one for yourself, each deployed on its own account, up to 20, each with a name of 1 to 40 characters:
@@ -662,8 +700,9 @@ tabrika meeting-point --off personal.example.net   # removes that one; with seve
 - They are kept in `~/.tabrika/hubs.json`. A list Tabrika cannot read is renamed beside it (`hubs.json.damaged-…`),
   never deleted, and the command says so: save your hubs again.
 - The phones and other browsers you add to them (0.21.0) are kept in `~/.tabrika/devices.json`, which only you can read,
-  up to 10 for each hub. Removing a hub removes its devices; renaming it keeps them. A list Tabrika cannot read is renamed
-  beside it in the same way, and the relay's log says so: add them again.
+  up to 10 for each hub. Removing a hub removes its devices; renaming it keeps them. One that was not used for 90 days is
+  removed by itself (0.22.0). A list Tabrika cannot read is renamed beside it in the same way, and the relay's log says
+  so: add them again.
 
 ### When the connection drops
 
@@ -781,8 +820,8 @@ patch` for a fix, `minor` for a feature, `major` for a change that breaks how ag
 the changelog section from the `feat:`, `fix:` and `perf:` commits since the last tag (read it before you commit). CI
 refuses a pull request that ships code with its base's version, and gives each new version on main its signed tag
 (`v0.4.0`) and its GitHub release. `tabrika version` prints the folder's version, the relay's and each browser's extension's; when one
-differs, `tabrika status` says how to bring it level (`pnpm run setup` restarts the relay; the extension reloads on its
-browser's extensions page, or when the browser restarts).
+differs, `tabrika status` says how it comes level: the relay restarts itself and the extension reloads itself once no agent
+works, and it asks you for something only where one cannot (a relay from before 0.2.0 needs `pnpm run setup`).
 
 The relay logs to `~/Library/Logs/tabrika-relay.log` on macOS, and to `logs` in Tabrika's folder on Windows.
 On macOS, `kill -USR1 <relay pid>` turns on logging of each command.

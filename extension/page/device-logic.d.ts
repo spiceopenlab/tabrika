@@ -27,10 +27,27 @@ export interface DeviceRow {
   remove?: DeviceButton;
 }
 
-/** The devices of every hub that is on here. */
+/** Something to switch or tick, with its press. */
+export interface DeviceSwitch {
+  key: string;
+  label: string;
+  text: string;
+  on: boolean;
+  press: DeviceButton;
+}
+
+/** An agent the device allowed. */
+export interface DeviceAgent {
+  key: string;
+  name: string;
+  until: string;
+}
+
+/** The devices of every hub that is on here, and for each hub with one whether it may allow new agents. */
 export interface DeviceList {
   text: string;
   rows: DeviceRow[];
+  switches: DeviceSwitch[];
   add?: DeviceButton;
 }
 
@@ -38,6 +55,8 @@ export interface DeviceDialog {
   title: string;
   about: string;
   text?: string;
+  agents?: { text: string; rows: DeviceAgent[] };
+  stop?: DeviceSwitch;
   choices?: DeviceButton[];
   alert?: { tone: 'info' | 'success' | 'danger'; head: string; text: string };
   scan?: { link: string; copy: DeviceButton; copied: string; aside: boolean };

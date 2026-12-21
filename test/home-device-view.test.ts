@@ -171,10 +171,9 @@ describe('a press on a button of the devices', () => {
 });
 
 describe('the list of the phones and other browsers', () => {
-  it('shows while a hub is on and the page shows it, and promises only what this version does', () => {
+  it('shows while a hub is on and the page shows it', () => {
     const page = new Page().wait();
-    assert.equal(page.list?.text, 'Add or remove a device here. In this version it cannot allow an agent.');
-    assert.deepEqual([page.list?.rows, page.list?.add?.text], [[], 'Add a device']);
+    assert.deepEqual([page.list?.rows, page.list?.switches, page.list?.add?.text], [[], [], 'Add a device']);
     page.listed = false;
     assert.equal(page.draw().list, undefined);
     assert.equal(page.shows({ adding: open() }).dialog.title, 'Add a device', 'the dialog shows over any part of it');

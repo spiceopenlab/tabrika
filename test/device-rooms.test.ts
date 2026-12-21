@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { WebSocketServer } from 'ws';
-import { INVITE_MS, KNOCKS } from '../extension/src/device-knock.ts';
+import { INVITE_MS, KNOCKS, newSecret } from '../extension/src/device-knock.ts';
 import * as words from '../src/relay/device-words.ts';
 import { HttpHomeHub } from '../src/relay/home-hub.ts';
 import { HANDSHAKE_MS, HELLO_MS, HomeRoom, PING_MS, SILENT_MS, SOCKET_MS, TEXTS_MAX } from '../src/relay/home-room.ts';
@@ -284,17 +284,48 @@ describe('a hub that is not to be trusted', () => {
     assert.equal(Rig.count(rig.a, 'connection'), 0);
   });
 
-  it('that lets another email in the room of a device has it dropped, as with no invite open', async () => {
+  it('that lets another email in the room of a device has it dropped, with an invite open or none', async () => {
     await rig.adds(p1);
-    const id = randomId();
-    hubSays(JSON.stringify({ open: id, email: ANA }));
-    await until(() => rig.a.heard.includes(`text {"drop":"${id}"}`) || undefined, 'the drop with no invite');
+    const dropped = async (email: string) => {
+      const id = randomId();
+      hubSays(JSON.stringify({ open: id, email }));
+      await until(() => rig.a.heard.includes(`text {"drop":"${id}"}`) || undefined, `the drop of ${email}`);
+    };
+    await dropped('eve@example.com');
     const open = await rig.invite(p1);
     assert.equal(await (await joins(open, 'eve@example.com')).ends(), 4403, 'the hub refuses it itself');
-    const other = randomId();
-    hubSays(JSON.stringify({ open: other, email: 'eve@example.com' }));
-    await until(() => rig.a.heard.includes(`text {"drop":"${other}"}`) || undefined, 'the drop of another email');
+    await dropped('eve@example.com');
     assert.equal(p1.sent('deviceHello').length, 1, 'the device it was added with');
+  });
+
+  it('has the right email dropped too while the room holds no device and its invite takes no more', async () => {
+    const open = await rig.invite(p1);
+    const { knock } = await rig.knocks(open);
+    // saved in the relay, and its browser did not say that it holds the key: it may not come back yet
+    assert.deepEqual(await rig.send(p1, { save: { hub: rig.work.id, knock } }), {});
+    const id = randomId();
+    hubSays(JSON.stringify({ open: id, email: ANA }));
+    await until(() => rig.a.heard.includes(`text {"drop":"${id}"}`) || undefined, 'the drop');
+  });
+
+  it('with no invite open, a device that says it holds one is closed, and no browser is asked', async () => {
+    const page = await rig.adds(p1);
+    const [home] = rig.kept() ?? [];
+    assert.ok(home !== undefined && page.closed !== undefined);
+    const { host, room, key }: { host: string; room: string; key: string } = home;
+    for (const say of [
+      (each: TestDevice) => each.hello(randomSecret()),
+      (each: TestDevice) => each.knock(),
+      (each: TestDevice) => each.say({ t: 'enter' }),
+    ]) {
+      const again: TestDevice = await (
+        await TestDevice.join(rig.a, { host, room, key, secret: newSecret() }, ANA)
+      ).shake();
+      await say(again);
+      await again.ends();
+      assert.deepEqual(again.heard, []);
+    }
+    assert.deepEqual([p1.sent('deviceHello').length, p1.sent('deviceKnock').length], [1, 1]);
   });
 
   it('may say anything on the control socket, and is cut off when it says too much', async () => {

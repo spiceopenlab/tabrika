@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tabrika: add this device</title>
+    <title>Tabrika</title>
     <link rel="stylesheet" href="/kit/font.css" />
     <link rel="stylesheet" href="/kit/reset.css" />
     <link rel="stylesheet" href="/kit/tokens.css" />
@@ -17,10 +17,17 @@
         <!-- what changes by itself is announced -->
         <div class="sp-stack" data-gap="5" aria-live="polite">
           <header class="sp-page-header">
-            <h1 id="title" tabindex="-1">Add this device</h1>
+            <h1 id="title" tabindex="-1">One moment…</h1>
+            <p id="calls" hidden></p>
             <!-- these words stay only in a browser too old to read the page's script -->
-            <p id="lead">One moment… If nothing comes, update this browser, or open Safari or Chrome.</p>
+            <p id="lead">If nothing comes, update this browser, or open Safari or Chrome.</p>
           </header>
+          <div id="failed" class="sp-alert sp-warning" hidden>
+            <div class="sp-stack" data-gap="2">
+              <b id="failed-head"></b>
+              <span id="failed-text"></span>
+            </div>
+          </div>
           <div id="notice" class="sp-alert sp-info" hidden>
             <div class="sp-stack" data-gap="2">
               <b id="notice-head"></b>
@@ -28,6 +35,8 @@
             </div>
           </div>
         </div>
+
+        <!-- a device being added (adding-page.ts) -->
         <form id="form" class="sp-stack" data-gap="5" novalidate hidden>
           <div class="sp-field">
             <label id="name-label" for="name">Name of this device</label>
@@ -54,7 +63,147 @@
           </div>
         </section>
         <button id="press" type="button" class="sp-btn" hidden></button>
+
+        <!-- a device that was added (visit-page.ts) -->
+        <div id="loading" class="sp-stack" data-gap="5" hidden>
+          <div class="sp-skeleton" role="status" aria-label="Waiting for your computer"></div>
+          <div class="sp-skeleton" aria-hidden="true"></div>
+        </div>
+        <section id="ways" class="sp-card sp-section" aria-labelledby="ways-title" hidden>
+          <header><h2 id="ways-title">Two ways to go on</h2></header>
+          <ul class="sp-list" data-variant="rows">
+            <li>
+              <div>
+                <b>Open the agent's link on your computer</b>
+                <div class="sp-muted">In the browser that has Tabrika</div>
+              </div>
+            </li>
+            <li>
+              <div>
+                <b>Add this device first</b>
+                <div class="sp-muted">On Tabrika's page on your computer, click Add a device</div>
+              </div>
+            </li>
+          </ul>
+        </section>
+        <div id="agent-code" class="sp-field" hidden>
+          <label id="agent-code-label" for="agent-code-input">The code the agent shows</label>
+          <input
+            id="agent-code-input"
+            class="sp-input"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="9"
+            aria-describedby="agent-code-note"
+          />
+          <p id="agent-code-note" class="sp-hint" role="status" hidden></p>
+        </div>
+        <div id="agent-name" class="sp-field" hidden>
+          <label for="agent-name-input">Save it as</label>
+          <input
+            id="agent-name-input"
+            class="sp-input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="200"
+            aria-describedby="agent-name-why"
+          />
+          <p id="agent-name-why" class="sp-error" role="status" hidden></p>
+        </div>
+        <div id="choice" class="sp-stack" data-gap="5" hidden>
+          <section class="sp-card sp-section" aria-labelledby="sites-title">
+            <header><h2 id="sites-title">What it may do on your signed-in sites</h2></header>
+            <div class="sp-stack" data-gap="5">
+              <div id="all" class="sp-row" data-gap="2" hidden>
+                <button id="all-read" type="button" class="sp-btn sp-secondary sp-sm">All to Read</button>
+                <button id="all-off" type="button" class="sp-btn sp-secondary sp-sm">All off</button>
+              </div>
+              <div id="sites" class="sp-stack" data-gap="5"></div>
+              <details id="more" class="sp-disclosure" hidden>
+                <summary id="more-text"></summary>
+                <div id="more-sites" class="sp-stack" data-gap="5"></div>
+              </details>
+              <p id="words" class="sp-muted"></p>
+              <p class="sp-muted">
+                Each site includes its subdomains. On these sites the agent can also use your computer's clipboard, and
+                turn on location, notifications, camera and microphone.
+              </p>
+            </div>
+          </section>
+          <div class="sp-stack" data-gap="1">
+            <details id="where" class="sp-disclosure" hidden>
+              <summary>In: <b id="where-text"></b></summary>
+              <fieldset>
+                <legend class="sp-sr">In which browser</legend>
+                <div id="browsers" class="sp-stack" data-gap="3"></div>
+              </fieldset>
+            </details>
+            <details class="sp-disclosure">
+              <summary>For: <b id="length"></b></summary>
+              <fieldset>
+                <legend class="sp-sr">For how long</legend>
+                <div id="lengths" class="sp-row" data-gap="5"></div>
+              </fieldset>
+            </details>
+            <p id="changed" class="sp-muted" hidden></p>
+          </div>
+        </div>
+        <div id="lists" class="sp-stack" data-gap="5" hidden>
+          <section class="sp-card sp-section" aria-labelledby="waiting-title">
+            <header><h2 id="waiting-title">Waiting for you</h2></header>
+            <div>
+              <div id="waiting-none" class="sp-stack" data-gap="1">
+                <b>No agent is waiting</b>
+                <span class="sp-muted">A link you open, here or on your computer, shows here until it is answered.</span>
+              </div>
+              <ul id="waiting" class="sp-list" data-variant="rows"></ul>
+            </div>
+          </section>
+          <section class="sp-card sp-section" aria-labelledby="working-title">
+            <header>
+              <h2 id="working-title">Working now</h2>
+              <div id="stop-all"></div>
+            </header>
+            <div>
+              <p id="working-none" class="sp-muted">No agent works now.</p>
+              <ul id="working" class="sp-list" data-variant="rows"></ul>
+            </div>
+          </section>
+          <section class="sp-card sp-section" aria-labelledby="devices-title">
+            <header><h2 id="devices-title">Phones and other browsers</h2></header>
+            <ul id="devices" class="sp-list" data-variant="rows"></ul>
+          </section>
+        </div>
+        <div id="detail" class="sp-stack sp-muted" data-gap="2" hidden></div>
+        <div id="buttons" class="sp-stack" data-gap="3" hidden></div>
+        <p id="copied" class="sp-muted" role="status"></p>
+        <div id="bar" class="sp-sticky-bar" data-side="bottom" data-stuck hidden>
+          <div class="sp-stack" data-gap="2">
+            <p id="summary" hidden><b id="summary-does"></b> <span id="summary-text"></span></p>
+            <p id="hint" class="sp-hint" hidden></p>
+            <p id="status" class="sp-hint" role="status" hidden></p>
+            <div id="bar-buttons" class="sp-row" data-gap="2"></div>
+          </div>
+        </div>
       </div>
+      <dialog id="dialog" class="sp-dialog" aria-labelledby="dialog-title">
+        <div class="sp-stack" data-gap="4">
+          <div class="sp-stack" data-gap="2">
+            <h2 id="dialog-title" tabindex="-1">Remove this device?</h2>
+            <div id="dialog-text" class="sp-stack sp-muted" data-gap="2"></div>
+          </div>
+          <div id="dialog-failed" class="sp-alert sp-warning" role="status" hidden>
+            <div class="sp-stack" data-gap="1">
+              <b id="dialog-failed-head"></b>
+              <span id="dialog-failed-text"></span>
+            </div>
+          </div>
+          <div id="dialog-buttons" class="sp-row" data-gap="2" data-justify="end"></div>
+        </div>
+      </dialog>
     </main>
     <script type="module" src="/device/device.js"></script>
   </body>

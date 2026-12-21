@@ -66,7 +66,7 @@
               maxlength="40"
               aria-describedby="name-hint"
             />
-            <span id="name-hint" class="sp-hint">Shown only on this page.</span>
+            <span id="name-hint" class="sp-hint">Your devices show this name too, and never your account.</span>
           </div>
           <section id="check-part" class="sp-stack" data-gap="2" aria-labelledby="check-title">
             <h2 id="check-title" class="sp-small">When you allow an agent</h2>
@@ -151,6 +151,18 @@
             <p id="device-about" class="sp-muted"></p>
           </div>
           <p id="device-text" hidden></p>
+          <!-- the agents a device allowed, asked about as it is removed -->
+          <div id="device-agents-part" class="sp-stack" data-gap="0" hidden>
+            <p id="device-agents-text"></p>
+            <ul id="device-agents" class="sp-list" data-variant="rows" aria-labelledby="device-agents-text"></ul>
+          </div>
+          <label id="device-stop-line" class="sp-row" data-gap="3" data-wrap="none" hidden>
+            <input id="device-stop" type="checkbox" class="sp-checkbox" aria-labelledby="device-stop-label" aria-describedby="device-stop-text" />
+            <span class="sp-stack" data-gap="0">
+              <b id="device-stop-label" class="sp-small"></b>
+              <span id="device-stop-text" class="sp-hint"></span>
+            </span>
+          </label>
           <div id="device-choices" class="sp-stack" data-gap="2" hidden></div>
           <div id="device-alert" class="sp-alert" role="status" hidden>
             <div class="sp-stack" data-gap="1">

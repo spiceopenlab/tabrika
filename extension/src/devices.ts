@@ -8,7 +8,8 @@ import type { HomeDevice } from './home.ts';
 import { isHubHost, isHubId } from './hubs.ts';
 import type { Device } from './protocol.ts';
 
-/** chrome.storage.local key: the devices this profile holds, and those the person said Not here to. */
+/** chrome.storage.local key: the devices this profile holds, those the person said Not here to, and the hubs whose
+ * devices may allow a new agent here. */
 export const DEVICES_KEY = 'devices';
 
 /** A device by its hub and its passkey's id, which no two of a hub share. */
@@ -31,10 +32,14 @@ export interface HeldDevice extends DeviceName {
   count: number;
 }
 
+/** `newAgents` (0.22.0): the hubs whose devices may allow an agent this profile does not know, by id. */
 export interface KeptDevices {
   list: HeldDevice[];
   notHere: DeviceName[];
+  newAgents: string[];
 }
+
+export const NO_DEVICES: KeptDevices = { list: [], notHere: [], newAgents: [] };
 
 /** A device's name in a set. */
 export const nameOf = ({ hub, credential }: DeviceName): string => `${hub} ${credential}`;
@@ -77,7 +82,7 @@ function deviceParts(value: unknown): DeviceParts | undefined {
 
 /** What was kept; anything that is no device or no answer is dropped, and so is a second one of a name. */
 export function keptDevicesIn(stored: unknown): KeptDevices {
-  const { list, notHere } = partsOf(stored);
+  const { list, notHere, newAgents } = partsOf(stored);
   const held: HeldDevice[] = [];
   for (const each of listIn(list)) {
     const parts = deviceParts(each);
@@ -90,7 +95,8 @@ export function keptDevicesIn(stored: unknown): KeptDevices {
     const { hub, credential } = partsOf(each);
     return isHubId(hub) && isCredential(credential) ? [{ hub, credential }] : [];
   });
-  return { list: held, notHere: refused };
+  const hubs = listIn(newAgents).filter(isHubId);
+  return followSwitches({ list: held, notHere: refused, newAgents: [...new Set(hubs)] });
 }
 
 /** A device as the relay says it; undefined for anything else. */
@@ -114,6 +120,12 @@ export function listedDevices(said: unknown): Device[] | undefined {
 
 // ---- what changes of it --------------------------------------------------------------------------------------------
 
+/** What lets a hub's devices allow new agents goes with the last of them held here: a device added later starts with it
+ * off, as the first did. */
+function followSwitches(kept: KeptDevices): KeptDevices {
+  return { ...kept, newAgents: kept.newAgents.filter((id) => kept.list.some(({ hub }) => hub === id)) };
+}
+
 /** Whether the relay means the device this profile holds: the very same key, in the same room. */
 export const isSame = (
   held: Pick<Device, 'hub' | 'credential' | 'room' | 'relayKey' | 'alg' | 'key'>,
@@ -129,41 +141,51 @@ export const isSame = (
  * profile holds (its adding stopped halfway), and when its hub is not on here (`on`); `safe` are the ones being added
  * now, which the relay lists only once it heard they are kept. An answer Not here goes with its device. */
 export function followDevices(
-  { list, notHere }: KeptDevices,
+  { list, notHere, newAgents }: KeptDevices,
   listed: readonly Device[],
   on: ReadonlySet<string>,
   safe: ReadonlySet<string>,
 ): KeptDevices {
-  return {
+  return followSwitches({
     list: list.filter(
       (held) =>
         on.has(held.hub) && (safe.has(nameOf(held)) || listed.some((device) => device.mine && isSame(held, device))),
     ),
     notHere: notHere.filter((name) => listed.some(isNamed(name))),
-  };
+    newAgents,
+  });
 }
 
 /** The devices once this one is held here, whatever was answered about it before. */
-export const withDevice = ({ list, notHere }: KeptDevices, device: HeldDevice): KeptDevices => ({
-  list: [...list.filter((each) => !isNamed(device)(each)), device],
-  notHere: notHere.filter((each) => !isNamed(device)(each)),
+export const withDevice = (kept: KeptDevices, device: HeldDevice): KeptDevices => ({
+  ...kept,
+  list: [...kept.list.filter((each) => !isNamed(device)(each)), device],
+  notHere: kept.notHere.filter((each) => !isNamed(device)(each)),
 });
 
-export const withoutDevice = ({ list, notHere }: KeptDevices, name: DeviceName): KeptDevices => ({
-  list: list.filter((each) => !isNamed(name)(each)),
-  notHere,
-});
+export const withoutDevice = (kept: KeptDevices, name: DeviceName): KeptDevices =>
+  followSwitches({ ...kept, list: kept.list.filter((each) => !isNamed(name)(each)) });
 
 /** The devices once a hub was switched off here: its own go. What was answered Not here stays for when it is on again. */
-export const withoutHub = ({ list, notHere }: KeptDevices, hub: string): KeptDevices => ({
-  list: list.filter((each) => each.hub !== hub),
-  notHere,
+export const withoutHub = (kept: KeptDevices, hub: string): KeptDevices =>
+  followSwitches({ ...kept, list: kept.list.filter((each) => each.hub !== hub) });
+
+export const withNotHere = (kept: KeptDevices, { hub, credential }: DeviceName): KeptDevices => ({
+  ...kept,
+  notHere: [...kept.notHere.filter((each) => !isNamed({ hub, credential })(each)), { hub, credential }],
 });
 
-export const withNotHere = ({ list, notHere }: KeptDevices, { hub, credential }: DeviceName): KeptDevices => ({
-  list,
-  notHere: [...notHere.filter((each) => !isNamed({ hub, credential })(each)), { hub, credential }],
-});
+/** The devices once a hub's may allow a new agent here, or no more (0.22.0). */
+export const withNewAgents = (kept: KeptDevices, hub: string, on: boolean): KeptDevices =>
+  followSwitches({ ...kept, newAgents: [...kept.newAgents.filter((id) => id !== hub), ...(on ? [hub] : [])] });
+
+/** The devices once this one's passkey answered with this count (0.22.0): above the kept one, or 0 for a passkey that
+ * counts nothing. Undefined when the device is gone or another now, or its passkey counted as far meanwhile. */
+export function withCount(kept: KeptDevices, device: HeldDevice, count: number): KeptDevices | undefined {
+  const held = kept.list.find(isNamed(device));
+  if (held?.key !== device.key || !(count > held.count || (count === 0 && held.count === 0))) return undefined;
+  return { ...kept, list: kept.list.map((each) => (each === held ? { ...held, count } : each)) };
+}
 
 /** The devices as the home page shows them, oldest first: those of the relay's list whose hub is on here, each as this
  * profile stands to it; or, with no list, the ones it holds. */
@@ -190,10 +212,10 @@ export function homeDevices(
   return listed
     .flatMap((device): HomeDevice[] => {
       if (!on.has(device.hub)) return [];
-      const { addedIn, lost } = device;
+      const { addedIn, lost, used } = device;
       const held = kept.list.find((each) => isSame(each, device));
       const here = held !== undefined ? 'yes' : kept.notHere.some(isNamed(device)) ? 'no' : 'ask';
-      return [{ ...shown(held ?? device), addedIn, lost, here }];
+      return [{ ...shown(held ?? device), used, addedIn, lost, here }];
     })
     .sort(oldestFirst);
 }

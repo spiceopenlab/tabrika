@@ -1,16 +1,11 @@
-// What test/device-page.test.ts runs the page of a device in (broker/page/talk.ts): a browser of the test's own, whose
-// clock moves when a test moves it, and the relay's end of each connection, played with the relay's own channel
-// (src/relay/noise.ts) and words (device-talk.ts).
+// What test/device-page.test.ts runs the page of a device in (broker/page/talk.ts), and test/device-visit-rig.ts the page
+// of one that was added: a browser of the test's own, whose clock moves when a test moves it, and the relay's end of
+// each connection, played with the relay's own channel (src/relay/noise.ts) and words (device-talk.ts).
 import assert from 'node:assert/strict';
-import {
-  type Hears,
-  KEPT,
-  type MadePasskey,
-  type PasskeyAsk,
-  type Shown,
-  Talk,
-  type Who,
-} from '../broker/page/talk.ts';
+import type { Browser, Hears, Who } from '../broker/page/connection.ts';
+import type { Home } from '../broker/page/kept.ts';
+import type { MadePasskey, NewPasskey } from '../broker/page/passkey.ts';
+import { KEPT, type Shown, Talk } from '../broker/page/talk.ts';
 import { type Bytes, toBase64url } from '../extension/src/bytes.ts';
 import {
   deviceCode,
@@ -30,7 +25,8 @@ const NOW = Date.parse('2026-12-21T12:00:00Z');
 export const UNTIL = '2026-12-21T12:05:00.000Z';
 export const TEST = { timeout: 20_000 };
 
-const own = await newKeyPair();
+/** The computer's key on this hub. */
+export const own = await newKeyPair();
 export const invite: Invite = {
   host: HOST,
   room: toBase64url(crypto.getRandomValues(new Uint8Array(16))),
@@ -131,76 +127,58 @@ type Answer = MadePasskey | null | Error;
 
 export const named = (name: string): Error => Object.assign(new Error(name), { name });
 
-/** The page in a browser of the test's own. */
-export class Page {
-  readonly kept = new Map<string, string>([[KEPT, PART]]);
+/** A tab of the test's own, for either half of the page: its clock moves when a test moves it, the relay's end of each of
+ * its sockets waits in `lines`, and what the page draws is kept. */
+export class Tab<Drawn> {
   readonly lines = new Inbox<RelayEnd>();
-  readonly asks: PasskeyAsk[] = [];
-  readonly drawn: Shown[] = [];
-  readonly talk: Talk;
+  readonly drawn: Drawn[] = [];
   opened = 0;
   now = NOW;
   who: Who = { email: 'ana@example.com' };
-  /** What the browser answers the next ask for a passkey with. */
-  answer: () => Answer | Promise<Answer> = () => passkey();
   #timers: { at: number; work: () => void }[] = [];
-  #waiting: { when: (shown: Shown) => boolean; done: (shown: Shown) => void }[] = [];
+  #waiting: { when: (drawn: Drawn) => boolean; done: (drawn: Drawn) => void }[] = [];
 
-  constructor(can: { passkeys?: boolean; talk?: boolean } = {}) {
-    this.talk = new Talk(
-      {
-        host: HOST,
-        signedIn: async () => this.who,
-        open: (room, hears) => {
-          this.opened += 1;
-          const end = new RelayEnd(room, hears);
-          this.lines.put(end);
-          return { send: (frame) => end.frames.put(frame), close: () => (end.closed = true) };
-        },
-        passkeys:
-          can.passkeys === false
-            ? undefined
-            : {
-                create: async (ask) => {
-                  this.asks.push(ask);
-                  const answer = await this.answer();
-                  if (answer instanceof Error) throw answer;
-                  return answer;
-                },
-              },
-        canTalk: async () => can.talk !== false,
-        kept: { getItem: (key) => this.kept.get(key) ?? null, removeItem: (key) => void this.kept.delete(key) },
-        now: () => this.now,
-        later: (ms, work) => {
-          const timer = { at: this.now + ms, work };
-          this.#timers.push(timer);
-          return () => {
-            this.#timers = this.#timers.filter((each) => each !== timer);
-          };
-        },
+  /** What the page takes from its browser, but the passkeys and what is kept. */
+  browser(canTalk = true): Browser {
+    return {
+      host: HOST,
+      signedIn: async () => this.who,
+      open: (room, hears) => {
+        this.opened += 1;
+        const end = new RelayEnd(room, hears);
+        this.lines.put(end);
+        return { send: (frame) => end.frames.put(frame), close: () => (end.closed = true) };
       },
-      (shown) => {
-        this.drawn.push(shown);
-        for (const each of this.#waiting) if (each.when(shown)) each.done(shown);
-        this.#waiting = this.#waiting.filter(({ when }) => !when(shown));
+      canTalk: async () => canTalk,
+      now: () => this.now,
+      later: (ms, work) => {
+        const timer = { at: this.now + ms, work };
+        this.#timers.push(timer);
+        return () => {
+          this.#timers = this.#timers.filter((each) => each !== timer);
+        };
       },
-    );
+    };
   }
 
-  get shown(): Shown {
+  readonly draw = (drawn: Drawn): void => {
+    this.drawn.push(drawn);
+    for (const each of this.#waiting) if (each.when(drawn)) each.done(drawn);
+    this.#waiting = this.#waiting.filter(({ when }) => !when(drawn));
+  };
+
+  get shown(): Drawn {
     const last = this.drawn.at(-1);
     if (last === undefined) throw new Error('nothing drawn');
     return last;
   }
 
   /** The page as it is once it is like this. */
-  until(when: (shown: Shown) => boolean): Promise<Shown> {
+  until(when: (drawn: Drawn) => boolean): Promise<Drawn> {
     const last = this.drawn.at(-1);
     if (last !== undefined && when(last)) return Promise.resolve(last);
     return new Promise((done) => this.#waiting.push({ when, done }));
   }
-  at = (step: Shown['step']['at']): Promise<Shown> => this.until((shown) => shown.step.at === step);
-  link = (link: Shown['link']): Promise<Shown> => this.until((shown) => shown.link === link);
 
   /** Moves the clock, and runs what was due by then, in its order. */
   pass(ms: number): void {
@@ -214,6 +192,49 @@ export class Page {
     }
     this.now = until;
   }
+
+  /** The next connection, after its wait. */
+  async again(ms = 1_000): Promise<RelayEnd> {
+    this.pass(ms);
+    return this.lines.take();
+  }
+}
+
+/** The page of a device being added, in a browser of the test's own. */
+export class Page extends Tab<Shown> {
+  readonly kept = new Map<string, string>([[KEPT, PART]]);
+  readonly asks: NewPasskey[] = [];
+  /** Where the page kept the computer, once it was added. */
+  readonly homes: Home[] = [];
+  readonly talk: Talk;
+  /** What the browser answers the next ask for a passkey with. */
+  answer: () => Answer | Promise<Answer> = () => passkey();
+
+  constructor(can: { passkeys?: boolean; talk?: boolean } = {}) {
+    super();
+    this.talk = new Talk(
+      {
+        ...this.browser(can.talk !== false),
+        passkeys:
+          can.passkeys === false
+            ? undefined
+            : {
+                create: async (ask) => {
+                  this.asks.push(ask);
+                  const answer = await this.answer();
+                  if (answer instanceof Error) throw answer;
+                  return answer;
+                },
+              },
+        kept: { getItem: (key) => this.kept.get(key) ?? null, removeItem: (key) => void this.kept.delete(key) },
+        added: (home) => this.homes.push(home),
+      },
+      this.draw,
+    );
+  }
+
+  at = (step: Shown['step']['at']): Promise<Shown> => this.until((shown) => shown.step.at === step);
+  link = (link: Shown['link']): Promise<Shown> => this.until((shown) => shown.link === link);
 
   /** Up to the name and the button, on a first connection. */
   async ready(): Promise<RelayEnd> {
@@ -233,17 +254,27 @@ export class Page {
     await this.at('code');
     return { end, code, credential };
   }
-
-  /** The next connection, after its wait. */
-  async again(ms = 1_000): Promise<RelayEnd> {
-    this.pass(ms);
-    return this.lines.take();
-  }
 }
 
-/** Whatever the page still does by itself is done: its own steps are promises alone, and no timer. */
+/** How many of the page's seals, signatures and digests are under way: they run on other threads, so no count of turns
+ * says that they ended. */
+let sealing = 0;
+const subtle = Object.getPrototypeOf(crypto.subtle) as Record<string, (...given: unknown[]) => Promise<unknown>>;
+for (const name of ['decrypt', 'deriveBits', 'deriveKey', 'digest', 'encrypt', 'importKey', 'sign', 'verify']) {
+  const real = subtle[name];
+  if (real === undefined) throw new Error(`no ${name}`);
+  subtle[name] = function (this: SubtleCrypto, ...given) {
+    sealing += 1;
+    return real.apply(this, given).finally(() => {
+      sealing -= 1;
+    });
+  };
+}
+
+/** Whatever the page still does by itself is done: its own steps are promises and what `sealing` counts, and no timer.
+ * A test that says "nothing was sent" is worth what this waits for. */
 export const settled = async (): Promise<void> => {
-  for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setImmediate(done));
+  for (let quiet = 0; quiet < 5; quiet = sealing === 0 ? quiet + 1 : 0) await new Promise((done) => setImmediate(done));
 };
 
 export const stoppedFor = ({ step }: Shown): string => (step.at === 'stopped' ? step.why : step.at);

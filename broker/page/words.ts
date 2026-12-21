@@ -1,6 +1,6 @@
-// What the page of a device says at each step (talk.ts, 0.21.0), as plain values: device.ts draws them, and the tests
-// read them in Node. Each way to stop says what to do next. "This page" promises nothing about what a device may do
-// later: here it is added, and no more.
+// What the page of a device says at each step of its adding (talk.ts, 0.21.0), as plain values: adding-page.ts draws
+// them, and the tests read them in Node. Each way to stop says what to do next. Once the device is added, the page goes on
+// to what a device is for (visit-words.ts).
 import type { Shown, Step, Stop } from './talk.ts';
 
 export type Tone = 'info' | 'success' | 'warning' | 'danger';
@@ -12,8 +12,8 @@ export interface View {
   /** The name's field and the button that makes the passkey. `busy`: the browser asks the person now. */
   form?: { label: string; text: string; press: string; busy: boolean; off: boolean };
   code?: { digits: string; text: string };
-  /** The one button of a way to stop that this same link gets out of. */
-  press?: { does: 'again' | 'sign-in' | 'other-email'; text: string };
+  /** The one button of a way to stop that this same link gets out of, or of a device that was added. */
+  press?: { does: 'again' | 'sign-in' | 'other-email' | 'go-on'; text: string };
 }
 
 /** What this device is, as its browser tells: the name to propose, and the word the page calls it by. */
@@ -185,8 +185,9 @@ export function viewOf(shown: Shown, it: string, clock: (iso: string) => string)
       notice: {
         tone: 'success',
         head: `Your computer lists it as ${name}`,
-        text: "You can close this page. To take it off the list, use Tabrika's page on your computer.",
+        text: "When an agent sends you a link, you can open it here and answer it. To take this device off the list, use Tabrika's page on your computer.",
       },
+      press: { does: 'go-on', text: 'See your agents' },
     };
   }
   const away = linkNotice(shown, it);

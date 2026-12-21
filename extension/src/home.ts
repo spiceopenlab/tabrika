@@ -36,9 +36,18 @@ export interface HomeAsk {
 
 /** An agent at work: a live pairing, with its sites, its end and those whose first change was allowed; or a local agent
  * with a tab it drives now, which has no pairing (`kept`: the person allowed its name, so Stop is to forget it);
- * `hub`, as in `HomeAsk`. */
+ * `hub`, as in `HomeAsk`; `device` (0.22.0): the device that allowed it, by its passkey's id, and its name then. */
 export type HomeAgent =
-  | { kind: 'paired'; pairing: string; agent: string; until: string; sites: Site[]; allowed: string[]; hub?: string }
+  | {
+      kind: 'paired';
+      pairing: string;
+      agent: string;
+      until: string;
+      sites: Site[];
+      allowed: string[];
+      hub?: string;
+      device?: { credential: string; name: string };
+    }
   | { kind: 'local'; agent: string; all: boolean; kept: boolean };
 
 /** An agent the person allowed before: a known key, with the hub it was first allowed through (the first saved one when
@@ -48,8 +57,9 @@ export type HomeKnown =
   | { kind: 'local'; name: string; all: boolean };
 
 /** A phone or another browser added to a hub that is on here (0.21.0). `here`: whether this profile holds it, was not
- * asked yet, or said no. `addedIn`: the browser it was added in, as the relay names it, absent while the relay's list is
- * not known; `lost`: its hub no longer knows this computer. `asking`: the relay was asked to change something of it. */
+ * asked yet, or said no. `addedIn`: the browser it was added in, as the relay names it, and `used` (0.22.0): when it was
+ * last used, the day it was added until then; both absent while the relay's list is not known. `lost`: its hub no longer
+ * knows this computer. `asking`: the relay was asked to change something of it. */
 export interface HomeDevice {
   hub: string;
   credential: string;
@@ -57,16 +67,28 @@ export interface HomeDevice {
   email: string;
   shared: boolean;
   added: string;
+  used?: string;
   addedIn?: string;
   lost: boolean;
   here: 'yes' | 'ask' | 'no';
   asking?: 'trust' | 'remove';
 }
 
-/** The devices of the hubs on here; `how`: the relay is older than 0.21.0 and has none, or cannot read its list now. */
+/** Whether a hub's devices may allow an agent this profile does not know (0.22.0): one for each hub a device of which is
+ * held here. `asking`: the computer's check of switching it on is asked. */
+export interface HomeSwitch {
+  hub: string;
+  on: boolean;
+  asking?: true;
+}
+
+/** The devices of the hubs on here; `how`: the relay is older than 0.21.0 and has none, or cannot read its list now;
+ * `allow` (0.22.0): a device of this relay's may allow an agent, and `newAgents` says which hub's a new one. */
 export interface HomeDevices {
   list: HomeDevice[];
   how?: 'older' | 'unread';
+  allow?: true;
+  newAgents?: HomeSwitch[];
 }
 
 /** The invite that adds a device, one at a time in a profile (0.21.0): the computer's check is asked (`asking`); it
@@ -164,7 +186,7 @@ export function homeState(
       }));
   });
   const paired = live.map((item): HomeAgent => {
-    const { id, agent, until, sites = [] } = item;
+    const { id, agent, until, sites = [], device } = item;
     return {
       kind: 'paired',
       pairing: id,
@@ -173,6 +195,7 @@ export function homeState(
       sites: [...sites].sort((a, b) => byText(a.host, b.host)),
       allowed: [...(parts.grants.find((grant) => grant.id === id)?.writeAllowed ?? [])],
       ...hubOf(item),
+      ...(device === undefined ? {} : { device: { credential: device.credential, name: device.name } }),
     };
   });
   // a pairing that just ended still owns its tabs while they close: its agent is not one of this computer's
@@ -280,7 +303,11 @@ export type DeviceAction =
   | { kind: 'deviceAdd'; hub: string; code: string; knock?: string }
   /** Cancel, and Close once it ended. */
   | { kind: 'deviceClose'; hub: string }
-  | { kind: 'deviceTrust' | 'deviceNotHere' | 'deviceRemove'; hub: string; credential: string };
+  | { kind: 'deviceTrust' | 'deviceNotHere'; hub: string; credential: string }
+  /** Remove; with `stop` (0.22.0) the agents it allowed stop too, in every browser of this computer. */
+  | { kind: 'deviceRemove'; hub: string; credential: string; stop?: boolean }
+  /** Whether that hub's devices may allow an agent this profile does not know (0.22.0). */
+  | { kind: 'deviceNewAgents'; hub: string; on: boolean };
 
 /** A message of the home page: it asks for its state (`home`), or for what the person clicked. */
 export type HomeMessage = { kind: 'home' } | HomeAction | HubAction | DeviceAction;
@@ -289,12 +316,13 @@ export type HomeMessage = { kind: 'home' } | HomeAction | HubAction | DeviceActi
 export function homeMessage(message: unknown): HomeMessage | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
   const parts = message as Record<string, unknown>;
-  const { kind, pairing, site, until, allow, what, which, on, name, hub, host, code, knock, credential } = parts;
+  const { kind, pairing, site, until, allow, what, which, on, name, hub, host, code, knock, credential, stop } = parts;
   switch (kind) {
     case 'home':
     case 'homeStopAll':
       return { kind };
     case 'homeHub':
+    case 'deviceNewAgents':
       return typeof hub === 'string' && typeof on === 'boolean' ? { kind, hub, on } : undefined;
     case 'hubAdd':
       return typeof name === 'string' && typeof host === 'string' ? { kind, name, host } : undefined;
@@ -311,8 +339,11 @@ export function homeMessage(message: unknown): HomeMessage | undefined {
       return { kind, hub, code, ...(knock === undefined ? {} : { knock }) };
     case 'deviceTrust':
     case 'deviceNotHere':
-    case 'deviceRemove':
       return typeof hub === 'string' && typeof credential === 'string' ? { kind, hub, credential } : undefined;
+    case 'deviceRemove':
+      if (typeof hub !== 'string' || typeof credential !== 'string') return undefined;
+      if (stop !== undefined && typeof stop !== 'boolean') return undefined;
+      return { kind, hub, credential, ...(stop === undefined ? {} : { stop }) };
     case 'homeAnswer':
       return typeof pairing === 'string' &&
         typeof site === 'string' &&

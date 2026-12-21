@@ -27,8 +27,16 @@ import type { HubChange } from './protocol.js';
 /** The home page's address. */
 export const HOME_PAGE = chrome.runtime.getURL('page/home.html');
 
-/** chrome.storage.local key: the name the person typed for this browser. Only the home page shows it. */
+/** chrome.storage.local key: the name the person typed for this browser. The home page shows it, and so do the person's
+ * own devices (0.22.0); no agent hears it. */
 const BROWSER_NAME_KEY = 'browserName';
+
+/** The name the person typed for this browser, empty when they typed none or it cannot be read. */
+export async function typedName(): Promise<string> {
+  const stored = await chrome.storage.local.get(BROWSER_NAME_KEY).catch((): Record<string, unknown> => ({}));
+  const typed: unknown = stored[BROWSER_NAME_KEY];
+  return typeof typed === 'string' ? cleanName(typed) : '';
+}
 
 /** The badge's colours: the action colour of the pages' theme and the text on it (extension/kit/theme.css, `--sp-action`
  * and `--sp-on-action` in light). A badge takes no style file, so they are named here, and nowhere else. */
@@ -136,13 +144,9 @@ export class Home {
   }
 
   private async state(): Promise<HomeState> {
-    const [parts, stored] = await Promise.all([
-      this.host.parts(),
-      chrome.storage.local.get(BROWSER_NAME_KEY).catch((): Record<string, unknown> => ({})),
-    ]);
-    const typed: unknown = stored[BROWSER_NAME_KEY];
+    const [parts, typed] = await Promise.all([this.host.parts(), typedName()]);
     return homeState(parts, {
-      typed: typeof typed === 'string' ? cleanName(typed) : '',
+      typed,
       version: chrome.runtime.getManifest().version,
       askMs: ASK_MS,
       now: Date.now(),
@@ -183,7 +187,8 @@ const isDeviceAction = (asked: HomeAction | HubAction | DeviceAction): asked is 
   asked.kind === 'deviceClose' ||
   asked.kind === 'deviceTrust' ||
   asked.kind === 'deviceNotHere' ||
-  asked.kind === 'deviceRemove';
+  asked.kind === 'deviceRemove' ||
+  asked.kind === 'deviceNewAgents';
 const isHubAction = (asked: HomeAction | HubAction): asked is HubAction =>
   asked.kind === 'hubAdd' || asked.kind === 'hubRename' || asked.kind === 'hubRemove';
 

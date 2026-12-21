@@ -14,7 +14,10 @@ const LINK = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/pair\/([A-Za-z0-9_
  * connection's key: a link edited to show another name, length or site never pairs. The fragment reads as its first
  * three dot-separated fields, and the rest as the sites, an IPv6 address among them in brackets (0.18.0); a link of the
  * older form has no sites part. */
-const REMOTE = /^https:\/\/([A-Za-z0-9.-]+)\/pair\/([A-Za-z0-9_-]{22})#([^#]+)$/;
+const REMOTE = /^https:\/\/([A-Za-z0-9.-]+)\/pair\/([A-Za-z0-9_-]{22})(?:\?here=1)?#([^#]+)$/;
+/** What "Allow from this device", the button of a hub's link page, adds to the link's address (0.22.0): broker/src/files.ts
+ * serves its next page at this very query. It is the same link still, and a browser with Tabrika never needs that page. */
+const HERE = '?here=1';
 const FRAGMENT = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{1,64})\.(\d{2,6})(?:\.([A-Za-z0-9.:,_[\]-]{1,2100}))?$/;
 
 /** A remote pairing's link, as the agent makes it and the browser reads it. */
@@ -110,8 +113,8 @@ export interface Swap {
 /** A navigation of a tab's own page to `https://<a hub the person saved>/pair/…` (0.13.0), on or off in this profile,
  * seen before it starts (`webNavigation.onBeforeNavigate`): the tab goes to the consent page instead, so the hub's page
  * never commits and its script never runs; its server may still see the request. Nothing for a frame, a page loaded ahead
- * (its tab is the one the person is on), another path or host, an address with a port, a user, a query, or no
- * fragment: the swap after the page loaded stays the way for those, as before 0.13.0. The consent page is not
+ * (its tab is the one the person is on), another path or host, an address with a port, a user, any query but `HERE`, or
+ * no fragment: the swap after the page loaded stays the way for those, as before 0.13.0. The consent page is not
  * web-accessible, so no web page sends a tab there with parameters of its own; `swappedLink` reads them back and
  * `pairingLinkIn` checks them as it checks a link the tab loaded. */
 export function meetingPointSwap(
@@ -128,13 +131,16 @@ export function meetingPointSwap(
   }
   if (parsed.protocol !== 'https:' || !hubs.includes(parsed.hostname)) return undefined;
   if (parsed.port !== '' || parsed.username !== '' || parsed.password !== '') return undefined;
-  if (!parsed.pathname.startsWith('/pair/') || parsed.search !== '' || parsed.hash.length < 2) return undefined;
+  if (!parsed.pathname.startsWith('/pair/') || parsed.hash.length < 2) return undefined;
+  if (parsed.search !== '' && parsed.search !== HERE) return undefined;
   const params = new URLSearchParams({
     meetingPoint: parsed.hostname,
     path: parsed.pathname,
     fragment: parsed.hash.slice(1),
   });
-  return { tabId: details.tabId, url: `${page}?${params}`, address: `https://${parsed.hostname}${parsed.pathname}` };
+  // the address as the tab would show it, which the swap after the load passes over (allow-tabs.ts)
+  const address = `https://${parsed.hostname}${parsed.pathname}${parsed.search}`;
+  return { tabId: details.tabId, url: `${page}?${params}`, address };
 }
 
 /** Whether a message comes from the consent page (`page`, its full address), with or without a query or a fragment.
@@ -488,7 +494,7 @@ export interface LengthOption {
   asked: boolean;
 }
 
-const validLength = (ms: unknown): ms is number =>
+export const validLength = (ms: unknown): ms is number =>
   typeof ms === 'number' && Number.isInteger(ms) && ms >= MINUTE && ms <= 7 * DAY;
 
 /** The length the agent asked, or the default an agent asks when it names none. */
@@ -1479,6 +1485,12 @@ export function pageView(model: PageModel, now = new Date()): PageView {
         ...(prompt?.why === undefined ? {} : { why: prompt.why }),
       };
     case 'used':
+      if (prompt?.by !== undefined)
+        return said(
+          `Already answered from ${prompt.by}`,
+          'You can close this tab. If that was not you, right-click the Tabrika icon and choose End, then remove that ' +
+            "device on Tabrika's page.",
+        );
       return said(
         'This link was already answered',
         'A link works once. If you did not answer it, right-click the Tabrika icon and choose End, or run tabrika ' +

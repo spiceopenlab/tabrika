@@ -3,7 +3,8 @@
 // its clock.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { KEPT, type MadePasskey, type Shown } from '../broker/page/talk.ts';
+import type { MadePasskey } from '../broker/page/passkey.ts';
+import { KEPT, type Shown } from '../broker/page/talk.ts';
 import { kindOf, viewOf } from '../broker/page/words.ts';
 import { toBase64url } from '../extension/src/bytes.ts';
 import { newSalt, passkeyChallenge } from '../extension/src/device-knock.ts';
@@ -47,11 +48,13 @@ describe('a device that is added', () => {
     const shown = await page.at('code');
     assert.deepEqual(shown.step, { at: 'code', code, again: false });
     assert.match(code, /^\d{3} \d{3}$/);
+    assert.equal(page.homes.length, 0);
     await end.say({ t: 'added' });
     await page.at('added');
     assert.equal(end.closed, true);
     page.pass(3_600_000);
     assert.deepEqual([page.shown.step.at, page.opened], ['added', 1], 'nothing more is tried');
+    assert.deepEqual(page.homes, [{ room: invite.room, key: invite.key, credential: knock.credential }]);
   });
 
   it('asks for exactly the passkey of the contract', TEST, async () => {
@@ -490,8 +493,15 @@ describe('the words of the page', () => {
     (['up', 'lost', 'away'] as const).map((link) => viewOf({ ...base, step, link }, 'iPhone', clock)),
   );
 
-  it('promise nothing but "added"', () => {
-    for (const view of views) assert.doesNotMatch(JSON.stringify(view), /allow|agent|will be able|\u2014/i);
+  it('say what the device is for once it was added, and nothing of it before', () => {
+    const added = viewOf({ ...base, step: { at: 'added' } }, 'iPhone', clock);
+    assert.match(added.notice?.text ?? '', /an agent sends you a link, you can open it here/);
+    assert.deepEqual(added.press, { does: 'go-on', text: 'See your agents' });
+    for (const view of views) {
+      const text = JSON.stringify(view);
+      assert.doesNotMatch(text, /will be able|notif|\u2014/i);
+      if (view.title !== added.title) assert.doesNotMatch(text, /allow|agent/i);
+    }
   });
 
   it('say what to do next at each way to stop, each in words of its own', () => {

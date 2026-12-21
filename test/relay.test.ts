@@ -2032,6 +2032,40 @@ describe('a program on this computer with the relay token', () => {
     assert.ok(await (await agent('claude-1')).run('Target.getTargets'), 'its own tabs stay allowed');
   });
 
+  it("says in its status how the person's word on a name stands, and nothing when it is something else", async () => {
+    const word = async (name: string, at = relay) =>
+      (
+        (await (
+          await fetch(`http://127.0.0.1:${at.config.port}/status?agent=${name}`, { headers: AUTH })
+        ).json()) as RelayStatus
+      ).agent?.word;
+    extension.localAnswer = undefined;
+    assert.equal(await word('claude-1'), undefined, 'nobody was asked');
+    await refusedWith(relay.url('/devtools/browser/claude-1'));
+    assert.deepEqual(await word('claude-1'), { own: 'asked' });
+    assert.equal(await word('claude-9'), undefined, 'of its own name alone');
+    extension.answerLocal(true);
+    await until(() => extension.localAllowed.has('claude-1'), 'the Allow');
+    await until(async () => (await word('claude-1')) === undefined, 'the word gone');
+    await refusedWith(relay.url('/devtools/browser/claude-1?tabs=all'));
+    assert.deepEqual(await word('claude-1'), { all: 'asked' });
+    extension.answerLocal(false);
+    await until(async () => (await word('claude-1'))?.all === 'refused', 'the refusal');
+    assert.deepEqual(await word('claude-1'), { all: 'refused' });
+    extension.localAnswer = false;
+    await refusedWith(relay.url('/devtools/browser/refused-2'));
+    assert.deepEqual(await word('refused-2'), { own: 'refused', all: 'refused' });
+
+    const alone = await startRelay();
+    try {
+      const { status, text } = await refusedWith(alone.url('/devtools/browser/claude-1'));
+      assert.deepEqual([status, text], [503, 'tabrika: no browser is connected; is the extension on?']);
+      assert.equal(await word('claude-1', alone), undefined, 'no browser: the next try may find one');
+    } finally {
+      await alone.stop();
+    }
+  });
+
   it('answers 403 on Refuse, and when nobody answers in time', async () => {
     extension.localAnswer = false;
     assert.equal((await refusedWith(relay.url('/devtools/browser/refused-1'))).status, 403);

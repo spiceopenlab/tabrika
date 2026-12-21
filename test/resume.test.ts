@@ -5,6 +5,12 @@ import { type Connection, RECONNECT_WAITS_MS, type Result, runResuming } from '.
 const ok: Result = { status: 0, stdout: 'done\n', stderr: '' };
 const closed: Result = { status: 1, stdout: '', stderr: '✗ CDP connection closed\n' };
 const refused: Result = { status: 1, stdout: '', stderr: '✗ server response: 503 Service Unavailable\n' };
+/** What agent-browser says of a connection the relay refused: the status alone, never the relay's own words. */
+const notYet: Result = {
+  status: 1,
+  stdout: '',
+  stderr: '✗ CDP connection failed: CDP WebSocket connect failed: HTTP error: 503 Service Unavailable\n',
+};
 const detached: Result = { status: 1, stdout: '', stderr: '✗ Target closed: CDP session tabrika-3 detached\n' };
 
 /** A connection whose runs answer in turn, and that counts its reconnects and waits. */
@@ -64,6 +70,22 @@ describe('a command on a lost connection', () => {
     assert.deepEqual(await runResuming(['get', 'url'], fake), ok);
     assert.equal(log.reconnects, 1);
     assert.deepEqual(log.waits, RECONNECT_WAITS_MS.slice(0, 3));
+  });
+
+  it('says at once that the name waits for the person, and tries no more', async () => {
+    const { fake, log } = connection([notYet]);
+    const said: [string, number][] = [];
+    fake.notAllowed = async (text, tries) => {
+      said.push([text, tries]);
+      return tries === 2 ? 'tabrika: allow a in the browser' : undefined;
+    };
+    const result = await runResuming(['open', 'https://a.example'], fake);
+    assert.deepEqual(result, { status: 1, stdout: '', stderr: 'tabrika: allow a in the browser\n' });
+    assert.deepEqual(said, [
+      [notYet.stderr, 1],
+      [notYet.stderr, 2],
+    ]);
+    assert.equal(log.runs, 2);
   });
 
   it('gives up after ten tries, and says what to run', async () => {

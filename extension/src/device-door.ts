@@ -17,13 +17,16 @@ import {
   type KeptDevices,
   keptDevicesIn,
   listedDevices,
+  NO_DEVICES,
   nameOf,
+  withCount,
   withDevice,
+  withNewAgents,
   withNotHere,
   withoutDevice,
   withoutHub,
 } from './devices.js';
-import type { DeviceAction, DeviceResult, HomeAdding, HomeDevices } from './home.js';
+import type { DeviceAction, DeviceResult, HomeAdding, HomeDevices, HomeSwitch } from './home.js';
 import { plain } from './home-view.js';
 import type { Device, DeviceChange, ExtensionMessage, Hub, Operations } from './protocol.js';
 
@@ -41,6 +44,7 @@ const LATE = 'Tabrika did not answer. Look at your devices, then try again.';
 const CUT_SHORT = 'Tabrika stopped before it answered. Look at your devices, then try again.';
 const NOT_KEPT = 'This browser could not keep the device, so it was not added. Try again.';
 const NOT_NOTED = 'This browser could not keep your answer. Try again.';
+const NOT_SWITCHED = 'This browser could not keep the switch. Try again.';
 const NOT_THE_ONE = 'Tabrika answered with another device, so nothing was added. Remove it, then add it again.';
 const NO_INVITE = 'Tabrika did not answer as it should. Update it: run in a terminal: tabrika update';
 
@@ -72,6 +76,8 @@ export class Devices {
   private listed: readonly Device[] | undefined;
   /** The relay is older than 0.21.0, and knows no device. */
   private older = false;
+  /** It is 0.22.0 or later: a device may allow an agent through it. */
+  private allows = false;
   /** What storage holds, once it was read. */
   private kept: KeptDevices | undefined;
   /** The changes of what is kept, one at a time. */
@@ -83,6 +89,8 @@ export class Devices {
   private readonly holding = new Set<string>();
   /** The devices the relay was asked to change, by name. */
   private readonly changing = new Map<string, 'trust' | 'remove'>();
+  /** The hubs whose switch for new agents waits for the computer's check, by id. */
+  private readonly switching = new Set<string>();
 
   constructor(host: DevicesHost) {
     this.host = host;
@@ -94,6 +102,7 @@ export class Devices {
    * neither them nor its version. What is kept follows a list alone. */
   async heard({ relay, devices }: Pick<Operations['pairings']['request'], 'relay' | 'devices'>): Promise<void> {
     this.older = typeof relay !== 'string';
+    this.allows = takesAllow(relay);
     const listed = listedDevices(devices);
     this.listed = listed;
     // one being added is in no list before the relay heard it is kept: this list may be of before that
@@ -115,6 +124,7 @@ export class Devices {
   lost(): void {
     this.listed = undefined;
     this.older = false;
+    this.allows = false;
     this.holding.clear();
     const { adding } = this;
     if (adding?.step === 'asking' || adding?.step === 'open') this.close(adding, 'away');
@@ -164,7 +174,7 @@ export class Devices {
 
   /** The devices and the invite as the home page shows them, `on` being the hubs on here as it shows them. */
   async forPage(on: ReadonlySet<string>): Promise<{ devices: HomeDevices; adding: HomeAdding | undefined }> {
-    const kept = (await this.settled()) ?? { list: [], notHere: [] };
+    const kept = (await this.settled()) ?? NO_DEVICES;
     this.follow();
     const up = this.host.connected();
     const list = homeDevices(kept, up ? this.listed : undefined, on).map((device) => {
@@ -172,7 +182,19 @@ export class Devices {
       return asking === undefined ? device : { ...device, asking };
     });
     const how = !up ? undefined : this.older ? 'older' : this.listed === undefined ? 'unread' : undefined;
-    return { devices: { list, ...(how === undefined ? {} : { how }) }, adding: this.addingShown() };
+    // one that is on can always be switched off, whatever the relay is
+    const newAgents = [...on].flatMap((hub): HomeSwitch[] => {
+      const isOn = kept.newAgents.includes(hub);
+      if (!kept.list.some((held) => held.hub === hub) || !(isOn || this.allows)) return [];
+      return [{ hub, on: isOn, ...(this.switching.has(hub) ? { asking: true } : {}) }];
+    });
+    const devices: HomeDevices = {
+      list,
+      ...(how === undefined ? {} : { how }),
+      ...(this.allows ? { allow: true } : {}),
+      ...(newAgents.length === 0 ? {} : { newAgents }),
+    };
+    return { devices, adding: this.addingShown() };
   }
 
   private addingShown(): HomeAdding | undefined {
@@ -203,14 +225,18 @@ export class Devices {
   /** The person clicked something of the devices: done against how things stand now, whatever the page showed. */
   async clicked(action: DeviceAction): Promise<DeviceResult> {
     if (action.kind === 'deviceClose') return this.closed(action.hub);
+    // off needs no one's word, and no relay
+    if (action.kind === 'deviceNewAgents' && !action.on) return this.switchNewAgents(action.hub, false);
     if (!this.host.connected()) return 'down';
     const hub = await this.hubHere(action.hub);
     if (hub === undefined || this.older) return 'gone';
     if (action.kind === 'deviceInvite') return this.invite(hub);
     if (action.kind === 'deviceAdd') return this.add(action);
+    if (action.kind === 'deviceNewAgents') return this.newAgentsOn(hub);
     const device = this.listed?.find(isNamed(action));
     if (device === undefined || this.changing.has(nameOf(device))) return 'gone';
-    if (action.kind === 'deviceRemove') return this.whileChanging(device, 'remove', () => this.remove(device));
+    if (action.kind === 'deviceRemove')
+      return this.whileChanging(device, 'remove', () => this.remove(device, action.stop));
     if (device.lost || (await this.settled())?.list.some((held) => isSame(held, device)) !== false) return 'gone';
     if (action.kind === 'deviceTrust') return this.whileChanging(device, 'trust', () => this.trust(hub, device));
     return (await this.tryChange((kept) => withNotHere(kept, device))) ? 'done' : { why: NOT_NOTED };
@@ -427,12 +453,68 @@ export class Devices {
     return told.why === undefined ? 'done' : { why: told.why };
   }
 
-  /** Remove: the relay drops it for every profile, then this one does. */
-  private async remove({ hub, credential }: Device): Promise<DeviceResult> {
-    const { why } = await this.ask({ remove: { hub, credential } });
+  /** Remove: the relay drops it for every profile, then this one does; with `stop`, the relay first ends the pairings it
+   * allowed. */
+  private async remove({ hub, credential }: Device, stop?: boolean): Promise<DeviceResult> {
+    const { why } = await this.ask({ remove: { hub, credential, ...(stop === undefined ? {} : { stop }) } });
     if (why !== undefined) return { why };
     await this.tryChange((kept) => withoutDevice(kept, { hub, credential }));
     return 'done';
+  }
+
+  // ---- an Allow from a device (0.22.0): device-allows.ts -------------------------------------------------------------
+
+  /** The device this profile holds of that name, as it keeps it itself and never as the relay says it; undefined when it
+   * holds none, its hub is off or gone here, or the person is removing it now. */
+  async held(name: DeviceName): Promise<HeldDevice | undefined> {
+    if ((await this.hubHere(name.hub)) === undefined || this.changing.get(nameOf(name)) === 'remove') return undefined;
+    return (await this.settled())?.list.find(isNamed(name));
+  }
+
+  /** The hub of a device this profile holds, on here. */
+  hubOf(name: DeviceName): Promise<Hub | undefined> {
+    return this.held(name).then((device) => (device === undefined ? undefined : this.hubHere(device.hub)));
+  }
+
+  /** Whether that hub's devices may allow an agent this profile does not know. */
+  async newAgents(hub: string): Promise<boolean> {
+    return (await this.settled())?.newAgents.includes(hub) === true;
+  }
+
+  /** Keeps the count this device's passkey answered with; false when it is gone, or counted as far meanwhile. Rejects
+   * when it could not be kept. */
+  async counted(device: HeldDevice, count: number): Promise<boolean> {
+    let counted = false;
+    await this.change((kept) => {
+      const next = withCount(kept, device, count);
+      counted = next !== undefined;
+      return next ?? kept;
+    });
+    return counted;
+  }
+
+  /** The person switches it on: the relay asks the computer first, and this profile keeps the switch itself. */
+  private async newAgentsOn(hub: Hub): Promise<DeviceResult> {
+    if (!this.allows || this.switching.has(hub.id)) return 'gone';
+    const kept = await this.settled();
+    if (kept?.list.some((held) => held.hub === hub.id) !== true || kept.newAgents.includes(hub.id)) return 'gone';
+    this.switching.add(hub.id);
+    this.host.moved();
+    try {
+      const { why } = await this.ask({ newAgents: { hub: hub.id } }, CHECK_WAIT_MS);
+      if (why !== undefined) return { why };
+      // switched off, or its devices removed, while the computer asked: nothing is left to switch on
+      if ((await this.hubHere(hub.id)) === undefined) return 'gone';
+      const done = await this.switchNewAgents(hub.id, true);
+      return done === 'done' && !(await this.newAgents(hub.id)) ? 'gone' : done;
+    } finally {
+      this.switching.delete(hub.id);
+      this.host.moved();
+    }
+  }
+
+  private async switchNewAgents(hub: string, on: boolean): Promise<DeviceResult> {
+    return (await this.tryChange((kept) => withNewAgents(kept, hub, on))) ? 'done' : { why: NOT_SWITCHED };
   }
 
   // ---- asking the relay, and what is kept ----------------------------------------------------------------------------
@@ -499,6 +581,12 @@ export class Devices {
     }
     return this.kept;
   }
+}
+
+/** Whether a relay of this version passes a device's Allow on: 0.22.0 or later. */
+function takesAllow(relay: string | undefined): boolean {
+  const [, major, minor] = /^(\d+)\.(\d+)\./.exec(String(relay)) ?? [];
+  return major !== undefined && (Number(major) > 0 || Number(minor) >= 22);
 }
 
 export function devicesFailed(error: unknown): void {

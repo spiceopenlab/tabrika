@@ -39,6 +39,7 @@ export function hubLabel(hubs: readonly HomeHub[], id: string): string {
 /** The longest name an agent may have (pairing.ts), the longest host there is, and the longest name of this browser the
  * page shows: the browser's, with the account it is signed in to. */
 const AGENT_MAX = 64;
+const DEVICE_NAME_MAX = 40;
 const HOST_MAX = 253;
 const OWN_MAX = 120;
 const MINUTE = 60_000;
@@ -262,6 +263,12 @@ function devicesChanged(before: HomeState, after: HomeState): string[] {
   for (const { hub, credential, name } of was)
     if (onIn(after, hub) && !now.some((each) => each.hub === hub && each.credential === credential))
       said.push(`${plain(name, AGENT_MAX)} is removed from ${hubLabel(after.hubs, hub)}.`);
+  // the check that switches it on may be answered long after the click
+  for (const { hub, on } of after.devices?.newAgents ?? []) {
+    const old = before.devices?.newAgents?.find((each) => each.hub === hub);
+    if (old === undefined || old.on === on) continue;
+    said.push(`A device of ${hubLabel(after.hubs, hub)} may ${on ? 'now' : 'no longer'} allow new agents.`);
+  }
   return said;
 }
 
@@ -482,7 +489,11 @@ function agentView(
     key: stopKey(each.pairing),
     name,
     ...(Number.isNaN(Date.parse(each.until)) ? {} : { until: `until ${at(each.until)}` }),
-    lines: [...sitesLines(each.sites), ...(from === '' ? [] : [from])],
+    lines: [
+      ...sitesLines(each.sites),
+      ...(from === '' ? [] : [from]),
+      ...(each.device === undefined ? [] : [`Allowed from ${plain(each.device.name, DEVICE_NAME_MAX)}`]),
+    ],
     stop: { ...button(stopKey(each.pairing)), action: { kind: 'homeStop', pairing: each.pairing } },
   };
 }

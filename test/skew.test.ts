@@ -1,14 +1,19 @@
 // The two sides of Tabrika are not always of one version: the extension is updated by the browser, or by hand, on
 // another day than the relay. Each side of this release works with an old one of the other, and sends it no message it
-// does not know. The old sides speak as 0.17.0 did (messages-0.17.0.ts); 0.20.0, the last with no devices, is tried too.
+// does not know. The old sides speak as 0.17.0 did (messages-0.17.0.ts); 0.20.0, the last with no devices, is tried too,
+// and 0.21.0, whose devices allow nothing.
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { INVITE_MS } from '../extension/src/device-knock.ts';
 import { DEVICE_START, deviceView } from '../extension/src/device-view.ts';
 import type { HomeState } from '../extension/src/home.ts';
 import { HOME_START } from '../extension/src/home-view.ts';
 import type { DeviceChange, PairingItem } from '../extension/src/protocol.ts';
-import { Rig } from './device-rig.ts';
+import { randomSecret, seatHash } from '../src/relay/remote.ts';
+import { A, Rig } from './device-rig.ts';
+import { BrowserPart, Link, Phone } from './device-side.ts';
 import { events, HOME, ID, OWN_TAB, pass, settled, startWorker, type Worker } from './fake-worker.ts';
 import {
   answer,
@@ -25,12 +30,19 @@ import {
   until,
 } from './helpers.ts';
 import { facts } from './home-hub.ts';
+import { MemoryMeetingPoint } from './meeting-point.ts';
 import { EVENTS_0170, OS_CHECK_0170, PAIRING_0170, REQUESTS_0170, unknownIn } from './messages-0.17.0.ts';
 
 /** The one part of a message that goes to an older extension all the same: since 0.19.0 the relay says `writeNow` with
  * every ask that names sites, whatever the extension's version. One of 0.17.0 reads a prompt by the parts it knows, so it
  * shows the same page, and its answer skips no second question. Nothing else may join this list unseen. */
 const HARMLESS = ['pairPrompt.writeNow'];
+
+/** What a 0.21.0 relay writes of a room and of a device in it, in devices.json. */
+const HOME_0210 = ['devices', 'host', 'hub', 'key', 'owner', 'room', 'seat', 'secret'];
+const DEVICE_0210 = ['added', 'addedIn', 'alg', 'credential', 'email', 'installs', 'key', 'name', 'shared', 'used'];
+/** The requests of 0.22.0, about a device that was added. */
+const OF_0220 = ['deviceEntered', 'deviceOpened', 'deviceNonce', 'deviceAllow'] as const;
 
 describe('a relay of this release with an extension that is older', () => {
   let rig: Rig;
@@ -109,11 +121,94 @@ describe('a relay of this release with an extension that is older', () => {
       assert.deepEqual(rig.devices(now)?.length, 1, 'still there');
       assert.equal(rig.verifier.asks().length, 2, 'asked for the two of this release alone');
       const ops = new Set(old.requests.map(({ op }) => op));
-      for (const op of ['deviceChanged', 'deviceHello', 'deviceKnock', 'inviteOver'] as const)
+      for (const op of ['deviceChanged', 'deviceHello', 'deviceKnock', 'inviteOver', ...OF_0220] as const)
         assert.ok(!ops.has(op), op);
       for (const list of old.sent('pairings')) assert.ok(!('devices' in list) && !('relay' in list));
     });
   }
+
+  it('of 0.21.0 holds its devices, and is asked nothing for an Allow from one, whose pairing it knows as any other', async () => {
+    const meeting = new MemoryMeetingPoint(A);
+    const mine = await Rig.start({ meetingPoint: meeting });
+    try {
+      const now = await mine.profile('p1', '0.22.0');
+      const part = new BrowserPart(mine, now, 'Work laptop');
+      const phone = await Phone.added(mine, part);
+      const old = await mine.profile('p2');
+      await phone.trustedIn(new BrowserPart(mine, old, 'Old one'));
+      const link = await Link.made(meeting);
+      for (const each of [now, old]) each.savedAgents.set(link.signer.fingerprint, { name: 'Bot', since: '' });
+      const { browsers } = await phone.enter();
+      assert.deepEqual(
+        browsers.map(({ name, open }) => [name, open]),
+        [
+          ['Work laptop', true],
+          ['A browser', false],
+        ],
+        'there, and not to be allowed in',
+      );
+      await phone.open(link);
+      await link.arrives(true);
+      const ask = await phone.ask(link, 'open');
+      assert.equal(ask.takers.length, 1);
+      await phone.allow(link, ask);
+      await phone.ask(link, 'allowed');
+      const listed = await until(() => now.sent('pairings').at(-1)?.list[0], 'its pairing');
+      assert.equal(listed.device?.name, 'iPhone');
+      // that profile goes back to 0.21.0: the same pairing, with no part it does not know
+      now.close();
+      const back = await mine.profile('p1');
+      const [again] = back.sent('pairings')[0]?.list ?? [];
+      assert.deepEqual([again?.id, again !== undefined && 'device' in again], [link.id, false]);
+      const ops = new Set([...old.requests, ...back.requests].map(({ op }) => op));
+      for (const op of OF_0220) assert.ok(!ops.has(op), op);
+    } finally {
+      await mine.stop();
+    }
+  });
+});
+
+describe('what an older relay kept', () => {
+  it("of 0.21.0 is read as it is: its devices come back, and its pairings are nobody's from a device", async () => {
+    const meeting = new MemoryMeetingPoint(A);
+    const rig = await Rig.start({ meetingPoint: meeting });
+    try {
+      const first = await rig.profile('p1');
+      const phone = await Phone.added(rig, new BrowserPart(rig, first, 'Work laptop'));
+      const at = (ms: number) => new Date(rig.now() + ms).toISOString();
+      const seat = randomSecret();
+      await meeting.create('R'.repeat(22), seatHash(randomSecret()), seatHash(seat));
+      // the parts a 0.21.0 relay writes, and no other
+      const pairing = {
+        ...{ id: 'R'.repeat(22), agent: 'research-bot', forMs: HOUR, created: at(0), codeUntil: at(0) },
+        ...{ codeHash: 'x', claimHash: '', state: 'allowed', install: 'p1'.padEnd(22, 'x'), browser: 'Brave (p1)' },
+        ...{ until: at(HOUR), tokenHash: 'x', acked: true, version: '0.21.0', sites: [CRM, MAIL] },
+        ...{ remote: { host: A, seat, key: 'k'.repeat(43) }, agentKey: phone.facts.key.slice(0, 43) },
+      };
+      const [home] = rig.kept() ?? [];
+      const parts = [Object.keys(home ?? {}).sort(), Object.keys(home?.devices[0] ?? {}).sort()];
+      assert.deepEqual(parts, [HOME_0210, DEVICE_0210]);
+      await rig.restart(() =>
+        writeFileSync(join(rig.folder, 'pairings.json'), JSON.stringify({ v: 1, pairings: [pairing] })),
+      );
+      const now = await rig.profile('p1', '0.22.0');
+      const [listed] = now.sent('pairings')[0]?.list ?? [];
+      assert.deepEqual([listed?.id, listed !== undefined && 'device' in listed], [pairing.id, false]);
+      new BrowserPart(rig, now, 'Work laptop').holds(phone.facts);
+      await until(() => rig.a.controls.length > 1 || undefined, 'the room again', 3000);
+      const { working, devices } = await phone.enter();
+      assert.deepEqual(
+        working.map((each) => [each.agent, 'from' in each]),
+        [['research-bot', false]],
+      );
+      assert.deepEqual(
+        devices.map(({ name }) => name),
+        ['iPhone'],
+      );
+    } finally {
+      await rig.stop();
+    }
+  });
 });
 
 describe('an extension of this release with a relay that is older', () => {
