@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Shadow</title>
+  </head>
+  <body>
+    <div id="open-host"></div>
+    <div id="closed-host"></div>
+    <script>
+      // a field in an open shadow root, and one in a closed root, which the page alone can reach
+      for (const mode of ['open', 'closed']) {
+        const root = document.getElementById(`${mode}-host`).attachShadow({ mode });
+        const field = document.createElement('input');
+        field.setAttribute('aria-label', `${mode} field`);
+        root.append(field);
+        window[`${mode}Field`] = field;
+      }
+    </script>
+  </body>
+</html>

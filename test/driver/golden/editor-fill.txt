@@ -1,0 +1,46 @@
+$ ["open","{origin}/editor"]
+> ✓ Editor
+>   {origin}/editor
+= 0
+$ ["fill","#second","x"]
+! ✗ not_editable: Element #second (<p>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["eval","document.getElementById(\"editor\").innerHTML"]
+> "<p id=\"first\">One</p><p id=\"second\">Two</p>"
+= 0
+$ ["click","#editor"]
+> ✓ Done
+= 0
+$ ["fill","#first","y"]
+! ✗ not_editable: Element #first (<p>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["eval","document.getElementById(\"editor\").innerHTML"]
+> "<p id=\"first\">One</p><p id=\"second\">Two</p>"
+= 0
+$ ["type","#second","z"]
+! ✗ not_editable: Element #second (<p>) cannot be typed into: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["eval","document.getElementById(\"editor\").innerHTML"]
+> "<p id=\"first\">One</p><p id=\"second\">Two</p>"
+= 0
+$ ["fill","#ghost","x"]
+! ✗ not_editable: Element #ghost (<p>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["fill","#shade","x"]
+! ✗ not_editable: Element #shade (<p>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["eval","document.activeElement.id"]
+> "editor"
+= 0
+$ ["fill","#editor","Hello"]
+> ✓ Done
+= 0
+$ ["eval","document.getElementById(\"editor\").innerHTML"]
+> "<p id=\"first\">Hello</p>"
+= 0
+$ ["fill","#gone","x"]
+! ✗ not_editable: Element #gone (<div>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["fill","#unseen","x"]
+! ✗ not_editable: Element #unseen (<div>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1

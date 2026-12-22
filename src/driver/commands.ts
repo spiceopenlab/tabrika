@@ -1,0 +1,177 @@
+// The driver's commands, and what runs one: its name looked up (with its first word, for `get url` and the like), its
+// words read with its flags (args.ts), refused while a dialog holds the page unless it answers dialogs, and every error
+// it throws said in agent-browser's words. A command of agent-browser's that the driver does not have yet says so,
+// with the release that brings it and what the driver has. `help`, `--help` and `-h` list what it has (help.ts). Each
+// module of commands is registered here by one line.
+import { commandName, has, parse, strange } from './args.ts';
+import { BASIC_COMMANDS, type BasicSession } from './basics.ts';
+import { CdpClosed, CdpError } from './cdp.ts';
+import { ELEMENT_COMMANDS } from './elements.ts';
+import { HELP_LINES, wrapped } from './help.ts';
+import { DialogOpen, dialogBlocking, Failure, failed, NotYet, PageError, printed, refused } from './output.ts';
+import { READ_COMMANDS } from './read.ts';
+import type { Command, Output } from './types.ts';
+
+/** `help`: the driver's commands and flags, and what comes later. */
+const HELP: Command = {
+  whileDialog: true,
+  async run() {
+    return printed(...driverHelp());
+  },
+};
+
+/** Every command the driver has, by name, or by name and first word (`get url`). */
+export const COMMANDS: Readonly<Record<string, Command>> = {
+  ...BASIC_COMMANDS,
+  ...ELEMENT_COMMANDS,
+  ...READ_COMMANDS,
+  help: HELP,
+};
+
+/** agent-browser 0.45's commands that Tabrika's driver does not have yet, and the release that brings each. None of
+ * them is a command of COMMANDS: one the driver has runs, and the line that says what it has names it. */
+const LATER: Readonly<Record<string, string>> = Object.fromEntries(
+  [
+    'pushstate',
+    'drag',
+    'tap',
+    'keyboard',
+    'keydown',
+    'keyup',
+    'upload',
+    'download',
+    'pdf',
+    'record',
+    'frame',
+    'highlight',
+    'console',
+    'errors',
+    'trace',
+    'profiler',
+    'state',
+    'network',
+    'flow',
+    'react',
+    'vitals',
+    'inspect',
+    'connect',
+    'find',
+    'mouse',
+    'set',
+    'cookies',
+    'storage',
+    'diff',
+    'clipboard',
+    'stream',
+    'webmcp',
+    'batch',
+    'auth',
+    'plugin',
+    'confirm',
+    'deny',
+    'mcp',
+    'chat',
+    'dashboard',
+    'install',
+    'upgrade',
+    'doctor',
+    'profiles',
+    'skills',
+    'a11y',
+    'removeinitscript',
+  ].map((name) => [name, '0.26.0']),
+);
+
+/** The commands agent-browser has and Tabrika's driver does not have yet, by name. */
+export const laterNames = (): string[] => Object.keys(LATER).sort();
+
+/** The commands the driver has, by name, for the line that names them. */
+export function commandNames(): string[] {
+  return [...new Set(Object.keys(COMMANDS).map((key) => key.split(' ')[0] ?? key))].sort();
+}
+
+/** The commands of agent-browser's that `tabrika` runs itself, whatever the driver (src/cli/main.ts): help never says
+ * they come later. */
+const TABRIKA_RUNS = new Set(['download', 'install', 'mcp']);
+
+/** What `help` prints: the driver's commands and flags, then agent-browser's commands that come later. */
+export function driverHelp(): string[] {
+  const later = laterNames()
+    .filter((name) => !TABRIKA_RUNS.has(name))
+    .map((name, at, all) => `${name}${at === all.length - 1 ? '.' : ','}`);
+  return [...HELP_LINES, ...wrapped("agent-browser's other commands come in 0.26.0:", later)];
+}
+
+/** What a command the driver does not have yet prints. */
+export function notYet(command: string, release: string): Output {
+  return failed(`${command} is not in Tabrika's own driver yet (${release}); it has: ${commandNames().join(', ')}`);
+}
+
+/** What the host's session gives the dispatcher, beside what a command reaches. */
+export interface Dispatch {
+  session: BasicSession;
+  cwd: string;
+  stdin?: string;
+  /** The caller's variables a command reads (types.ts `CALLER_VARIABLES`). */
+  env?: Readonly<Record<string, string>>;
+}
+
+/** The command in `argv`, and its key among the commands. */
+function lookup(argv: readonly string[]): { name: string; key?: string; command?: Command } {
+  const name = commandName(argv) ?? '';
+  const first = parse(argv.slice(argv.indexOf(name) + 1)).name;
+  for (const key of [`${name} ${first}`, name]) {
+    const command = Object.hasOwn(COMMANDS, key) ? COMMANDS[key] : undefined;
+    if (command !== undefined) return { name, key, command };
+  }
+  return { name };
+}
+
+/** Runs one command, as agent-browser would: what to print, and the exit status. */
+export async function dispatch(argv: readonly string[], { session, cwd, stdin, env }: Dispatch): Promise<Output> {
+  const { name, command } = lookup(argv);
+  if (command === undefined) {
+    if (name === '' && has(parse(argv), '--help', '-h')) return printed(...driverHelp());
+    if (name === '') return refused('Missing command');
+    const release = Object.hasOwn(LATER, name) ? LATER[name] : undefined;
+    return release === undefined ? refused(`Unknown command: ${name}`) : notYet(name, release);
+  }
+  const call = {
+    ...parse(argv, command.flags, cwd),
+    ...(stdin === undefined ? {} : { stdin }),
+    ...(env === undefined ? {} : { env }),
+  };
+  // flags only before `--`: `fill @e5 -- --json` fills in that text
+  if (has(call, '--help', '-h')) return printed(...driverHelp());
+  if (has(call, '--json')) return notYet('--json', '0.26.0');
+  const unknown = command.usage === undefined ? undefined : strange(call, command.flags);
+  if (unknown !== undefined) {
+    return refused(`unknown flag '${unknown}' for ${call.name}`, `Usage: agent-browser ${command.usage}`);
+  }
+  const waiting = session.tabs.waiting();
+  if (waiting !== undefined && command.whileDialog !== true) return failed(new DialogOpen(waiting).message);
+  let output: Output;
+  try {
+    output = await command.run(call, session);
+  } catch (error) {
+    return said(error);
+  }
+  // an action that opened a dialog ended at once: the dialog now holds the page until the agent answers it
+  const opened = command.whileDialog !== true && output.status === 0 ? session.tabs.waiting() : undefined;
+  return opened === undefined ? output : { ...output, stderr: `${output.stderr}${dialogBlocking(opened)}\n` };
+}
+
+/** An error, as agent-browser says it. */
+export function said(error: unknown): Output {
+  if (error instanceof NotYet) return notYet(error.command, error.release);
+  if (error instanceof Failure || error instanceof PageError || error instanceof DialogOpen) {
+    return failed(error.message);
+  }
+  if (error instanceof CdpClosed) return failed(error.message);
+  if (error instanceof CdpError) {
+    // the relay's own refusals are said as it says them
+    if (error.message.startsWith('tabrika: ') || error.method === '') return failed(error.message);
+    return failed(`CDP error (${error.method}): ${error.message}`);
+  }
+  return failed(error instanceof Error ? error.message : String(error));
+}

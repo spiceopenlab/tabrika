@@ -95,8 +95,9 @@ export function installGuide({
 ${signers.map((fingerprint) => `     ${fingerprint}`).join('\n')}`;
   const blocked = windows
     ? `
-   When the install ended with "Windows' Smart App Control blocks agent-browser", agents on this PC cannot browse yet:
-   say so, and that the browser works for an agent on another computer, by a remote link. Leave Smart App Control on.`
+   When the install ended with "Windows' Smart App Control blocks agent-browser", agents on this PC browse with
+   Tabrika's own driver, with the same tabrika commands: say so, and that the browser also works for an agent on
+   another computer, by a remote link. Leave Smart App Control on.`
     : '';
   return `Tabrika lets AI agents use this person's own browser (Chrome, Brave or Edge), with their sign-ins, in
 background tabs that never take their screen. ${

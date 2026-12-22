@@ -61,6 +61,7 @@ PowerShell, as above).
 | `TABRIKA_BROWSER`    | The browser or profile to use when several are connected, by any part of its name that only it has: `brave`, `edge`, a profile's account. |
 | `TABRIKA_PACE`       | `polite` spaces the agent's page loads of one site 3 s apart (shared by every polite agent). The default, `fast`, loads at once.          |
 | `TABRIKA_TOKEN_FILE` | A paired agent's token file ([pairing.md](pairing.md)): the agent works with it alone, never with `~/.tabrika/token`.                     |
+| `TABRIKA_DRIVER`     | `own` runs Tabrika's own driver (below) on any computer, `agent-browser` runs agent-browser. Unset: agent-browser, unless it is blocked.  |
 
 ## Modes
 
@@ -79,6 +80,30 @@ PowerShell, as above).
   --profile "Profile 1"` adds Tabrika to another profile.
 - **Pace:** fast or polite (above). Every agent leaves a site alone when it answers "too many requests" (429, or 503 with
   Retry-After), for the time it gives or 30 s doubling; a load in that time fails with how long is left.
+
+## Tabrika's own driver
+
+On a PC whose Smart App Control blocks agent-browser ([Installing on Windows](install-windows.md)), `tabrika` runs an
+agent's commands with a driver of its own instead: a Node program of Tabrika's that takes agent-browser 0.45's commands
+and prints its words, so agents and the skill change nothing. It runs there by itself: the install writes a file `driver` in Tabrika's
+folder when it finds agent-browser blocked (and removes it once it is not), and a command whose agent-browser Windows
+refuses runs at once on the driver, which the agent never sees. `TABRIKA_DRIVER=own` runs it on any computer,
+`TABRIKA_DRIVER=agent-browser` keeps agent-browser. Everywhere else agent-browser stays.
+
+In 0.25.0 it has `open` (`goto`, `navigate`), `back`, `forward`, `reload`, `snapshot` (`-i`, `-c`, `-d`, `-s`), `click`,
+`dblclick`, `hover`, `focus`, `fill`, `type`, `press`, `select`, `check`, `uncheck`, `scroll`, `scrollintoview`, `get`
+(`text`, `html`, `value`, `attr`, `count`, `title`, `url`), `is` (`visible`, `enabled`, `checked`), `read`, `wait` (an
+element, `--text`, `--url`, `--load`, `--fn` or a time), `eval` (`-b`, `--stdin`), `screenshot` (`--full`, an
+element), `tab` (`new`, `list`, a tab's label, `close`, `keep live`), `dialog` (`accept`, `dismiss`, `status`),
+`session list`, `close` and `done`. `tabrika help` lists them with their flags, and any other command says it is not in
+the driver yet and which release brings it. 0.26.0 brings the rest: `console` and `errors`, `network` (requests, HAR,
+routes), `set` (viewport, device, media, geolocation, headers, offline), `pdf`, `record`, `upload`, `find`, frames,
+`cookies` and `storage`, `drag`, `mouse` and `keyboard`, `highlight`, `screenshot --annotate`, `batch` and the
+`--json` output.
+
+The driver is one small process per agent, which keeps the agent's connection to the relay between commands as
+agent-browser does. It ends at `tabrika done`, after 30 minutes with no command, and when the relay closes the
+connection; [SECURITY.md](../SECURITY.md) says how only your `tabrika` reaches it.
 
 ## The Tabrika page: who is at work, and Stop
 

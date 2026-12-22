@@ -114,8 +114,12 @@ describe('the install guide an agent reads from npx tabrika', () => {
 
   it('says on a PC what Smart App Control stops and what still works, and never to turn it off', () => {
     const guide = installGuide(WINDOWS_PLACES);
-    assert.match(guide, /Smart App Control blocks agent-browser", agents on this PC cannot browse yet/);
-    assert.match(guide, /works for an agent on another computer, by a remote link/);
+    assert.match(
+      guide,
+      /Smart App Control blocks agent-browser", agents on this PC browse with\s+Tabrika's own driver/,
+    );
+    assert.doesNotMatch(guide, /cannot browse/);
+    assert.match(guide, /works for an agent on\s+another computer, by a remote link/);
     assert.match(guide, /Leave Smart App Control on/);
     assert.doesNotMatch(guide, /turn (?:it|Smart App Control) off|turn off Smart/i);
     assert.doesNotMatch(installGuide(MAC_PLACES), /Smart App Control|spawn UNKNOWN/);

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Asks</title>
+  </head>
+  <body>
+    <label
+      >Plan
+      <select id="plan">
+        <option value="free">Free</option>
+        <option value="pro">Pro</option>
+      </select></label
+    >
+    <label>Email <input type="email" id="email" /></label>
+    <label>Note <input type="text" id="note" value="old" /></label>
+    <button type="button" id="ask">Delete</button>
+    <div id="hot">Hover here</div>
+    <span tabindex="0" id="spot">Focusable spot</span>
+    <label><input type="checkbox" id="agree" style="display: none" /> I agree</label>
+    <script>
+      // each element asks once, the first time its event comes, and the page's title says the answer
+      const asks = [
+        ['plan', 'change', 'Change the plan?'],
+        ['email', 'input', 'Keep this email?'],
+        ['note', 'input', 'Change the note?'],
+        ['ask', 'click', 'Delete it?'],
+        ['hot', 'mouseover', 'Hovering?'],
+        ['spot', 'focus', 'Focused?'],
+        ['agree', 'change', 'Agree?'],
+      ];
+      for (const [id, event, question] of asks) {
+        let asked = false;
+        document.getElementById(id).addEventListener(event, () => {
+          if (asked) return;
+          asked = true;
+          document.title = `${id} ${confirm(question) ? 'yes' : 'no'}`;
+        });
+      }
+    </script>
+  </body>
+</html>

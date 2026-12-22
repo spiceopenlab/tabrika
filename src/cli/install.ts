@@ -158,7 +158,7 @@ export function installed(
   }: {
     key: string;
     version: string;
-    /** Smart App Control blocks agent-browser, so no agent of this computer can browse. */
+    /** Smart App Control blocks agent-browser: agents of this computer browse with Tabrika's own driver. */
     blocked: boolean;
     /** Other browsers are connected too. */
     several: boolean;
@@ -170,7 +170,6 @@ export function installed(
   const { app } = browser;
   const lines = [`✓ Tabrika ${version} is connected to ${app}.`, `If you have not yet: ${FILE_ACCESS}`];
   const restart = `If no web page loads, restart ${app} once`;
-  if (blocked) return [...lines, `${restart}.`, BLOCKED_INSTALL].join('\n');
   lines.push(
     '',
     'Try it. The first time, a tab asks you to click Allow: click it, then run the first line again.',
@@ -184,6 +183,7 @@ export function installed(
     lines.push(
       `Several browsers are connected: with the variable TABRIKA_BROWSER set to ${key}, an agent uses ${app}.`,
     );
+  if (blocked) lines.push('', BLOCKED_INSTALL);
   if (advice !== undefined) lines.push('', advice);
   return lines.join('\n');
 }

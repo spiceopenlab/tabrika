@@ -18,9 +18,9 @@ changed that; the same for `npx` and `agent-browser`. The `.cmd` beside each (`n
 `tabrika.cmd`, run in PowerShell, in cmd and in Git Bash.
 
 **With Smart App Control on**, as on many new Windows 11 PCs, Windows starts only programs that are signed or that
-Microsoft knows. Tabrika installs and runs, and your browser is ready for agents on another computer, by a remote link.
-Agents on this PC cannot browse yet: they run agent-browser, which its makers do not sign yet, so Windows may block it.
-The install says so at its end. Leave Smart App Control on.
+Microsoft knows, so it may block agent-browser, which its makers do not sign yet. Tabrika installs and runs all the
+same, and agents on this PC browse with [Tabrika's own driver](use.md#tabrikas-own-driver), which takes agent-browser's
+commands. The install says so at its end. Leave Smart App Control on.
 
 **If your PC has a company policy.** A policy can turn off Developer mode or user-level native hosts. Tabrika then cannot
 load, and does not work around it: ask whoever manages the PC.
@@ -30,7 +30,7 @@ load, and does not work around it: ask whoever manages the PC.
 In Windows PowerShell, opened from the Start menu with a plain click, never as administrator:
 
 ```powershell
-npx.cmd --yes tabrika@0.24.2 install chrome
+npx.cmd --yes tabrika@0.25.0 install chrome
 ```
 
 1. **It checks first, and changes nothing yet:** Node, git, agent-browser, the browser and its version, whether this is an
@@ -87,7 +87,7 @@ PC's) and says so. A terminal opened before has the old PATH: open a new one, or
 
 ## With an agent
 
-`npx.cmd --yes tabrika@0.24.2 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
+`npx.cmd --yes tabrika@0.25.0 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
 extension's folder to paste, the full path of `tabrika.cmd`) and the fingerprint of each release key the package carries.
 The install waits up to 10 minutes for your clicks, so the agent starts it in the background or with a longer timeout. An
 agent never runs the install as administrator, never turns off an antivirus or unblocks files, and never clicks in the
@@ -133,7 +133,7 @@ Each stop ends with the line to run again. Its exit code: 2, the command is not 
 | `cannot be installed from inside this app`           | Run the line it gives in Windows PowerShell from the Start menu ([why](#inside-the-claude-desktop-app))                                                                             |
 | `not as administrator`                               | Close that window, and open Windows PowerShell with a plain click                                                                                                                   |
 | `running scripts is disabled on this system`         | You typed `npx`, `npm` or `agent-browser`: type `npx.cmd`, `npm.cmd` or `agent-browser.cmd`. Change no policy                                                                       |
-| `Windows' Smart App Control blocks agent-browser`    | Nothing on this PC: use this browser from an agent on another computer, by a remote link. Agents here can browse once agent-browser's makers sign it                                |
+| `Windows' Smart App Control blocks agent-browser`    | Nothing: agents on this PC browse with [Tabrika's own driver](use.md#tabrikas-own-driver), with the same commands                                                                   |
 | `agent-browser is installed` and `did not start`     | Run `agent-browser.cmd --version` and read what it says; `npm.cmd install --global agent-browser@latest` puts a new copy, then the install line again                               |
 | `Git for Windows' own ssh-keygen` … `does not start` | Do what the line says: add **OpenSSH Client** in Windows' **Settings**, **Optional features**, or install Windows' updates when its own is too old; then run the install line again |
 | `ssh-keygen … is too old to check a signed release`  | Update Git for Windows from its own installer, then run the install line again                                                                                                      |

@@ -1,0 +1,10 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["get","title"]
+> Sign up
+= 0
+$ ["get","url"]
+> {origin}/form
+= 0

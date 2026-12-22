@@ -1,0 +1,115 @@
+$ ["open","{origin}/parts"]
+> ✓ Parts
+>   {origin}/parts
+= 0
+$ ["get","text","h1"]
+> Parts of a page
+= 0
+$ ["get","text","#intro"]
+> Some bold words and a link.
+= 0
+$ ["get","text","#hidden"]
+> Hidden text
+= 0
+$ ["get","text","#faint"]
+> Faint text
+= 0
+$ ["get","text","#empty"]
+> 
+= 0
+$ ["get","text","#items"]
+> One
+> Two
+> Three
+= 0
+$ ["get","text","li"]
+> One
+= 0
+$ ["get","text","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["get","text"]
+! Missing arguments for: get text
+! Usage: agent-browser get text <selector>
+= 1
+$ ["get","html","#intro"]
+> Some <b>bold</b> words and   <a id="link" href="/next" data-kind="nav">a link</a>.
+= 0
+$ ["get","html","#items"]
+> 
+>       <li>One</li>
+>       <li>Two</li>
+>       <li>Three</li>
+>     
+= 0
+$ ["get","value","#email"]
+> ana@example.com
+= 0
+$ ["get","value","#notes"]
+> Line one
+> Line two
+= 0
+$ ["get","value","#plan"]
+> pro
+= 0
+$ ["get","value","h1"]
+> 
+= 0
+$ ["get","value","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["get","attr","#link","href"]
+> /next
+= 0
+$ ["get","attr","#link","data-kind"]
+> nav
+= 0
+$ ["get","attr","#link","title"]
+> ✓ Done
+= 0
+$ ["get","attr","#link"]
+! Missing arguments for: get attr
+! Usage: agent-browser get attr <selector> <attribute>
+= 1
+$ ["get","attr","href","#link"]
+! ✗ Element not found: href. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["get","count","li"]
+> 3
+= 0
+$ ["get","count",".none"]
+> 0
+= 0
+$ ["get","count","input[type=checkbox]"]
+> 2
+= 0
+$ ["get","count"]
+! Missing arguments for: get count
+! Usage: agent-browser get count <selector>
+= 1
+$ ["get","text","@e1"]
+! ✗ Unknown ref: e1
+= 1
+$ ["get","text","xpath=//h1"]
+> Parts of a page
+= 0
+$ ["get","value","#email","--bogus"]
+> ana@example.com
+= 0
+$ ["get","html"]
+! Missing arguments for: get html
+! Usage: agent-browser get html <selector>
+= 1
+$ ["get","value"]
+! Missing arguments for: get value
+! Usage: agent-browser get value <selector>
+= 1
+$ ["get","attr","#off","disabled"]
+> 
+= 0
+$ ["get","count","xpath=//li"]
+> 3
+= 0
+$ ["get","count","@e1"]
+> 0
+= 0

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Focus asks</title>
+  </head>
+  <body>
+    <label>Name <input type="text" id="name" /></label>
+    <label>City <input type="text" id="city" value="old" /></label>
+    <script>
+      // each field asks once, the first time it is focused, and the page's title says the answer
+      for (const [id, question] of [
+        ['name', 'Fill in the name?'],
+        ['city', 'Type the city?'],
+      ]) {
+        let asked = false;
+        document.getElementById(id).addEventListener('focus', () => {
+          if (asked) return;
+          asked = true;
+          document.title = `${id} ${confirm(question) ? 'yes' : 'no'}`;
+        });
+      }
+    </script>
+  </body>
+</html>

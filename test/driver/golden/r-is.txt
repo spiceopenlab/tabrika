@@ -1,0 +1,70 @@
+$ ["open","{origin}/parts"]
+> ✓ Parts
+>   {origin}/parts
+= 0
+$ ["is","visible","h1"]
+> true
+= 0
+$ ["is","visible","#hidden"]
+> false
+= 0
+$ ["is","visible","#faint"]
+> false
+= 0
+$ ["is","visible","#flat"]
+> false
+= 0
+$ ["is","visible","#empty"]
+> false
+= 0
+$ ["is","visible","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["is","enabled","#go"]
+> true
+= 0
+$ ["is","enabled","#off"]
+> false
+= 0
+$ ["is","enabled","#inner"]
+> false
+= 0
+$ ["is","enabled","h1"]
+> true
+= 0
+$ ["is","enabled","#ariaoff"]
+> true
+= 0
+$ ["is","checked","#yes"]
+> true
+= 0
+$ ["is","checked","#no"]
+> false
+= 0
+$ ["is","checked","#pick"]
+> true
+= 0
+$ ["is","checked","#aria"]
+> true
+= 0
+$ ["is","checked","h1"]
+> false
+= 0
+$ ["is","checked","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["is","visible"]
+! Missing arguments for: is visible
+! Usage: agent-browser is visible <selector>
+= 1
+$ ["is","bogus","h1"]
+! Unknown subcommand: bogus
+! Valid options: visible, enabled, checked
+= 1
+$ ["is"]
+! Missing arguments for: is
+! Usage: agent-browser is <visible|enabled|checked> <selector>
+= 1
+$ ["is","visible","li"]
+> true
+= 0

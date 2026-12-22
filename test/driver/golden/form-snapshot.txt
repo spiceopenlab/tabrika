@@ -1,0 +1,112 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["snapshot"]
+> - heading "Sign up" [level=1, ref=e1]
+> - form
+>   - LabelText
+>     - StaticText "Email "
+>     - textbox "Email" [ref=e5]
+>   - checkbox "I agree" [checked=false, ref=e2]
+>   - LabelText
+>     - StaticText "Plan "
+>     - combobox "Plan" [expanded=false, ref=e6]: Free
+>       - MenuListPopup
+>         - option "Free" [selected, ref=e7]
+>         - option "Pro" [ref=e8]
+>   - button "Send" [ref=e3]
+> - paragraph
+>   - link "Next page" [ref=e4]
+= 0
+$ ["snapshot","-c"]
+> - heading "Sign up" [level=1, ref=e1]
+> - form
+>   - LabelText
+>     - StaticText "Email "
+>     - textbox "Email" [ref=e5]
+>   - checkbox "I agree" [checked=false, ref=e2]
+>   - LabelText
+>     - StaticText "Plan "
+>     - combobox "Plan" [expanded=false, ref=e6]: Free
+>       - MenuListPopup
+>         - option "Free" [selected, ref=e7]
+>         - option "Pro" [ref=e8]
+>   - button "Send" [ref=e3]
+> - paragraph
+>   - link "Next page" [ref=e4]
+= 0
+$ ["snapshot","-d","2"]
+> - heading "Sign up" [level=1, ref=e1]
+> - form
+>   - LabelText
+>     - StaticText "Email "
+>     - textbox "Email" [ref=e5]
+>   - checkbox "I agree" [checked=false, ref=e2]
+>   - LabelText
+>     - StaticText "Plan "
+>     - combobox "Plan" [expanded=false, ref=e6]: Free
+>   - button "Send" [ref=e3]
+> - paragraph
+>   - link "Next page" [ref=e4]
+= 0
+$ ["snapshot","-d","0"]
+> - heading "Sign up" [level=1, ref=e1]
+> - form
+> - paragraph
+= 0
+$ ["snapshot","-s","form"]
+> - form
+>   - LabelText
+>     - StaticText "Email "
+>     - textbox "Email" [ref=e5]
+>   - checkbox "I agree" [checked=false, ref=e2]
+>   - LabelText
+>     - StaticText "Plan "
+>     - combobox "Plan" [expanded=false, ref=e6]: Free
+>       - MenuListPopup
+>         - option "Free" [selected, ref=e7]
+>         - option "Pro" [ref=e8]
+>   - button "Send" [ref=e3]
+= 0
+$ ["snapshot","-i","-s","form"]
+> - textbox "Email" [ref=e5]
+> - checkbox "I agree" [checked=false, ref=e2]
+> - combobox "Plan" [expanded=false, ref=e6]: Free
+>   - option "Free" [selected, ref=e7]
+>   - option "Pro" [ref=e8]
+> - button "Send" [ref=e3]
+= 0
+$ ["snapshot","-s","#nothing"]
+! ✗ Selector '#nothing' did not match any element
+= 1
+$ ["snapshot","-d"]
+! Missing arguments for: snapshot --depth
+! Usage: agent-browser snapshot [options]
+= 1
+$ ["snapshot","-d","x"]
+! --depth expects an integer, got 'x'
+! Usage: agent-browser snapshot [options]
+= 1
+$ ["snapshot","--bogus"]
+! unknown flag '--bogus' for snapshot
+! Usage: agent-browser snapshot [options]
+= 1
+$ ["open","{origin}/late"]
+> ✓ Late
+>   {origin}/late
+= 0
+$ ["snapshot","-i"]
+> (no interactive elements)
+= 0
+$ ["open","{origin}/next"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["snapshot"]
+> - heading "Next" [level=1, ref=e9]
+> - paragraph
+>   - StaticText "The second page."
+> - paragraph
+>   - link "Back to the form" [ref=e10]
+= 0

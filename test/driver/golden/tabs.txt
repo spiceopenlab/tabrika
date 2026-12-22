@@ -1,0 +1,78 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["tab","new","{origin}/next"]
+> {origin}/next
+= 0
+$ ["tab","t1"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["tab","t2"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["tab","list"]
+>   [t1] Sign up - {origin}/form (live)
+> → [t2] Next - {origin}/next
+= 0
+$ ["tab","t1"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["get","title"]
+> Sign up
+= 0
+$ ["tab","close","t2"]
+> ✓ Tab [t2] closed
+= 0
+$ ["tab","list"]
+> → [t1] Sign up - {origin}/form (live)
+= 0
+$ ["tab","new"]
+> about:blank
+= 0
+$ ["tab"]
+>   [t1] Sign up - {origin}/form (live)
+> → [t3] about:blank - about:blank
+= 0
+$ ["tab","close"]
+> ✓ Tab [t3] closed
+= 0
+$ ["tab","list"]
+> → [t1] Sign up - {origin}/form (live)
+= 0
+$ ["tab","t9"]
+! ✗ Tab t9 not found; run `agent-browser tab` to list open tabs
+= 1
+$ ["tab","2"]
+! ✗ Expected a tab id like `t2` or a label; positional integers are not accepted (run `agent-browser tab` to list stable tab ids)
+= 1
+$ ["tab","keep","live"]
+> ✓ Tab [t1] stays live in the background
+= 0
+$ ["tab","list"]
+> → [t1] Sign up - {origin}/form (live)
+= 0
+$ ["tab","new","--label","docs","{origin}/next"]
+> {origin}/next
+= 0
+$ ["tab","t1"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["tab","docs"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["tab","list"]
+>   [t1] Sign up - {origin}/form (live)
+> → [t4] docs Next - {origin}/next
+= 0
+$ ["tab","close","docs"]
+> ✓ Tab [t4] closed
+= 0
+$ ["tab","list"]
+> → [t1] Sign up - {origin}/form (live)
+= 0

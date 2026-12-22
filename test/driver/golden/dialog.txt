@@ -1,0 +1,39 @@
+$ ["open","{origin}/confirm"]
+> ✓ Confirm
+>   {origin}/confirm
+= 0
+$ ["dialog","status"]
+> ✓ No dialog is currently open
+= 0
+$ ["eval","setTimeout(() => document.getElementById(\"ask\").click(), 50); 1"]
+> 1
+= 0
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Delete it?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> yes
+= 0
+$ ["eval","setTimeout(() => document.getElementById(\"ask\").click(), 50); 2"]
+> 2
+= 0
+$ ["dialog","dismiss"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> no
+= 0
+$ ["dialog","accept"]
+! ✗ CDP error (Page.handleJavaScriptDialog): No dialog is showing
+= 1
+$ ["eval","setTimeout(() => document.getElementById(\"tell\").click(), 50); 3"]
+> 3
+= 0
+$ ["get","title"]
+> told
+= 0

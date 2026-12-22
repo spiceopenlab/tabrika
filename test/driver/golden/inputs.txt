@@ -1,0 +1,63 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e1]
+> - textbox "Email" [ref=e5]
+> - checkbox "I agree" [checked=false, ref=e2]
+> - combobox "Plan" [expanded=false, ref=e6]: Free
+>   - option "Free" [selected, ref=e7]
+>   - option "Pro" [ref=e8]
+> - button "Send" [ref=e3]
+> - link "Next page" [ref=e4]
+= 0
+$ ["check","@e2"]
+> ✓ Done
+= 0
+$ ["check","@e2"]
+> ✓ Done
+= 0
+$ ["uncheck","@e2"]
+> ✓ Done
+= 0
+$ ["uncheck","@e2"]
+> ✓ Done
+= 0
+$ ["fill","@e2","x"]
+! ✗ not_editable: Element @e2 (<input type="checkbox">) cannot be filled; use check or uncheck
+= 1
+$ ["type","@e3","x"]
+! ✗ not_editable: Element @e3 (<button>) cannot be typed into
+= 1
+$ ["select","@e6","pro","--by","value"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector(\"select\").value"]
+> "pro"
+= 0
+$ ["select","@e6","Free"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector(\"select\").value"]
+> "free"
+= 0
+$ ["select","@e6","nope"]
+! ✗ option_not_found: No option matched ["nope"]. The select has 2 options
+! Available options:
+! {"label":"Free","value":"free"}
+! {"label":"Pro","value":"pro"}
+= 1
+$ ["select","@e6","Pro","--by","value"]
+! ✗ option_not_found: No option matched ["Pro"] by value. The select has 2 options
+! Available options:
+! {"label":"Free","value":"free"}
+! {"label":"Pro","value":"pro"}
+= 1
+$ ["select","@e6","Pro","Free"]
+! ✗ not_multiple: 2 values requested but <select> does not allow multiple selection
+= 1
+$ ["select","@e6","Pro","--by","text"]
+! --by must be 'value' or 'label', got 'text'
+! Usage: agent-browser select <selector> <value...> [--by value|label]
+= 1

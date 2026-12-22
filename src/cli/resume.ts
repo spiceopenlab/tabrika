@@ -22,7 +22,7 @@ export interface Result {
 
 export interface Connection {
   /** Runs one agent-browser command in the agent's session. */
-  run(args: string[]): Result;
+  run(args: string[]): Result | Promise<Result>;
   /** Whether the relay answers with a browser connected, after asking launchd to start it. */
   relayUp(): Promise<boolean>;
   /** Drops the session's connection and opens a new one; the agent's tabs stay open. */
@@ -45,7 +45,7 @@ const lost = ({ status, stdout, stderr }: Result): boolean => status !== 0 && CO
 export async function runResuming(argv: string[], connection: Connection): Promise<Result> {
   const command = argv.find((arg) => !arg.startsWith('-')) ?? '';
   const own = (line: string): string => connection.own?.(line) ?? line;
-  let result = connection.run(argv);
+  let result = await connection.run(argv);
   for (const [tries, wait] of RECONNECT_WAITS_MS.entries()) {
     if (!lost(result)) return result;
     const why = await connection.notAllowed?.(result.stdout + result.stderr, tries + 1);
@@ -60,7 +60,7 @@ export async function runResuming(argv: string[], connection: Connection): Promi
         stderr: `${result.stderr}tabrika: the connection dropped during the command and is back. Check the page before trying again.\n`,
       };
     }
-    result = connection.run(argv);
+    result = await connection.run(argv);
   }
   if (!lost(result)) return result;
   return {

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sign up</title>
+  </head>
+  <body>
+    <h1>Sign up</h1>
+    <form id="signup">
+      <label>Email <input type="email" name="email" /></label>
+      <label><input type="checkbox" name="terms" /> I agree</label>
+      <label
+        >Plan
+        <select name="plan">
+          <option value="free">Free</option>
+          <option value="pro">Pro</option>
+        </select></label
+      >
+      <button type="submit">Send</button>
+    </form>
+    <p><a href="/next">Next page</a></p>
+    <script>
+      document.getElementById('signup').addEventListener('submit', (event) => {
+        event.preventDefault();
+        document.title = 'sent';
+      });
+    </script>
+  </body>
+</html>

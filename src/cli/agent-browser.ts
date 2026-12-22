@@ -6,14 +6,13 @@ import type { Command } from '../platform/command.ts';
 import type { Env, System } from '../platform/system.ts';
 import { agentBrowserProblem } from './prerequisites.ts';
 
-const BLOCKED =
-  "agents on this PC cannot browse yet, because Windows' Smart App Control blocks agent-browser, which its makers do not sign yet";
+const BLOCKED = "Windows' Smart App Control blocks agent-browser, which its makers do not sign yet";
 
-/** The last line of an install on a PC whose Smart App Control blocks agent-browser: what works, and what does not. */
-export const BLOCKED_INSTALL = `This browser is ready for agents on another computer, by a remote link; ${BLOCKED}.`;
+/** The last line of an install on a PC whose Smart App Control blocks agent-browser: how agents browse there. */
+export const BLOCKED_INSTALL = `${BLOCKED}, so agents on this PC browse with Tabrika's own driver, with the same commands. This browser is also ready for agents on another computer, by a remote link.`;
 
-/** What a command answers there, with what to do instead. */
-export const BLOCKED_COMMAND = `tabrika: ${BLOCKED}: use this browser from an agent on another computer, by a remote link (\`tabrika pair <agent> --remote …\`, run there).`;
+/** What a command answers there when TABRIKA_DRIVER=agent-browser keeps Tabrika's own driver from taking over. */
+export const BLOCKED_COMMAND = `tabrika: ${BLOCKED}. Agents on this PC browse with Tabrika's own driver: TABRIKA_DRIVER=agent-browser asks for agent-browser instead, so leave it unset.`;
 
 export interface Computer {
   system: System;

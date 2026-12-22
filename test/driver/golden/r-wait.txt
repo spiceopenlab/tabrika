@@ -1,0 +1,100 @@
+$ ["open","{origin}/late"]
+> ✓ Late
+>   {origin}/late
+= 0
+$ ["wait","--text","Loaded"]
+> Loaded
+= 0
+$ ["wait","--text","Never","--timeout","500"]
+! ✗ Wait timed out after 500ms
+= 1
+$ ["wait","100"]
+> ✓ Done
+= 0
+$ ["wait","#state"]
+> ✓ Done
+= 0
+$ ["wait","#nothing","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["wait","--url","**/late"]
+> {origin}/late
+= 0
+$ ["wait","--url","**/nope","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["wait","--load","load"]
+> ✓ Done
+= 0
+$ ["wait","--load","domcontentloaded"]
+> ✓ Done
+= 0
+$ ["wait","--load","bogus"]
+> ✓ Done
+= 0
+$ ["wait","--fn","document.title === \"Late\""]
+> true
+= 0
+$ ["wait","--fn","false","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["wait","#state","--state","hidden","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["wait","#nothing","--state","detached"]
+> ✓ Done
+= 0
+$ ["wait"]
+! Missing arguments for: wait
+! Usage: agent-browser wait <selector|ms|--url|--load|--fn|--text>
+= 1
+$ ["wait","--bogus","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["wait","--text","oade"]
+> oade
+= 0
+$ ["wait","--url","late","--timeout","300"]
+> {origin}/late
+= 0
+$ ["wait","--url","{origin}/late"]
+> {origin}/late
+= 0
+$ ["wait","--load","networkidle"]
+> ✓ Done
+= 0
+$ ["wait","--fn","7"]
+> 7
+= 0
+$ ["wait","--fn","\"x\""]
+> "x"
+= 0
+$ ["wait","0"]
+> ✓ Done
+= 0
+$ ["wait","#state","--state","bogus"]
+! --state expects visible, hidden, attached, or detached, got 'bogus'. To load a state file, put --state <path> before wait.
+! Usage: agent-browser wait <selector> --state <visible|hidden|attached|detached>
+= 1
+$ ["wait","@e99","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["open","{origin}/parts"]
+> ✓ Parts
+>   {origin}/parts
+= 0
+$ ["wait","#hidden","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["wait","#hidden","--state","attached"]
+> ✓ Done
+= 0
+$ ["wait","#hidden","--state","hidden"]
+> ✓ Done
+= 0
+$ ["wait","--text","Hidden text","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1
+$ ["wait","--text","Faint","--timeout","300"]
+! ✗ Wait timed out after 300ms
+= 1

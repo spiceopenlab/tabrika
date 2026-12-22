@@ -1,0 +1,39 @@
+$ ["open","{origin}/load-asks"]
+! ✗ Timed out after 25000ms waiting for load state 'load'
+! ⚠ A JavaScript confirm dialog is blocking the page: "Stay on this page?" — use `dialog accept` or `dialog dismiss` to resolve it
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Stay on this page?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> stayed
+= 0
+$ ["reload"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","dismiss"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> left
+= 0
+$ ["tab","new","{origin}/load-asks"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ✓ No dialog is currently open
+= 0
+$ ["dialog","accept"]
+! ✗ CDP error (Page.handleJavaScriptDialog): No dialog is showing
+= 1
+$ ["get","title"]
+> left
+= 0

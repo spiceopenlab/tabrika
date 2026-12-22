@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Confirm</title>
+  </head>
+  <body>
+    <button id="ask" type="button">Delete</button>
+    <button id="tell" type="button">Tell</button>
+    <script>
+      document.getElementById('ask').addEventListener('click', () => {
+        document.title = confirm('Delete it?') ? 'yes' : 'no';
+      });
+      document.getElementById('tell').addEventListener('click', () => {
+        alert('Saved');
+        document.title = 'told';
+      });
+    </script>
+  </body>
+</html>

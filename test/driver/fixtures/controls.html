@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Controls</title>
+    <style>
+      body { margin: 8px; }
+      #out { position: fixed; left: -500px; top: 10px; }
+      #far { position: absolute; top: 2400px; left: 8px; }
+      .pointer { cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <h2>Controls</h2>
+    <nav aria-label="Main"><a href="/next">Next</a></nav>
+    <main>
+      <button type="button" id="hidden" style="display: none">Hidden</button>
+      <button type="button" id="invisible" style="visibility: hidden">Invisible</button>
+      <button type="button" id="off" disabled>Off</button>
+      <button type="button" id="out" onclick="document.title = 'out'">Out</button>
+      <button type="button" id="menu" aria-expanded="false" ondblclick="document.title = 'twice'">Menu</button>
+      <div class="pointer" id="tile" onclick="document.title = 'tile'">Pointer tile</div>
+      <span tabindex="0" id="spot" onfocus="document.title = 'focused'">Focusable spot</span>
+      <div id="hot" onmouseover="document.title = 'hovered'">Hover here</div>
+      <label>Name <input type="text" id="name" value="Bo" required /></label>
+      <label>Code <input type="text" id="code" disabled /></label>
+      <textarea aria-label="Note" id="note"></textarea>
+      <fieldset>
+        <legend>Size</legend>
+        <label><input type="radio" name="size" value="s" checked /> Small</label>
+        <label><input type="radio" name="size" value="l" /> Large</label>
+      </fieldset>
+      <ul>
+        <li>One</li>
+        <li>Two</li>
+      </ul>
+      <input type="range" aria-label="Volume" min="0" max="10" value="3" />
+      <button type="button" id="far" onclick="document.title = 'far'">Far</button>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,256 @@
+$ ["open","{origin}/controls"]
+> ✓ Controls
+>   {origin}/controls
+= 0
+$ ["snapshot"]
+> - heading "Controls" [level=2, ref=e1]
+> - navigation "Main" [ref=e2]
+>   - link "Next" [ref=e3]
+> - main
+>   - button "Off" [disabled, ref=e4]
+>   - button "Out" [ref=e5]
+>   - button "Menu" [expanded=false, ref=e6]
+>   - generic [ref=e7] clickable [cursor:pointer, onclick]
+>     - StaticText "Pointer tile"
+>   - generic [ref=e8] focusable [tabindex]
+>     - StaticText "Focusable spot"
+>   - StaticText "Hover here"
+>   - LabelText
+>     - StaticText "Name "
+>     - textbox "Name" [required, ref=e12]: Bo
+>       - StaticText "Bo"
+>   - LabelText
+>     - StaticText "Code "
+>     - textbox "Code" [disabled, ref=e13]
+>   - textbox "Note" [ref=e9]
+>   - group "Size"
+>     - Legend
+>       - StaticText "Size"
+>     - radio "Small" [checked=true, ref=e14]
+>     - radio "Large" [checked=false, ref=e15]
+>   - list
+>     - listitem [level=1]
+>       - ListMarker "• "
+>       - StaticText "One"
+>     - listitem [level=1]
+>       - ListMarker "• "
+>       - StaticText "Two"
+>   - slider "Volume" [ref=e10]: 3
+>   - button "Far" [ref=e11]
+= 0
+$ ["snapshot","-i"]
+> - heading "Controls" [level=2, ref=e1]
+> - navigation "Main" [ref=e2]
+>   - link "Next" [ref=e3]
+> - button "Off" [disabled, ref=e4]
+> - button "Out" [ref=e5]
+> - button "Menu" [expanded=false, ref=e6]
+> - generic "Pointer tile" [ref=e7] clickable [cursor:pointer, onclick]
+> - generic "Focusable spot" [ref=e8] focusable [tabindex]
+> - textbox "Name" [required, ref=e12]: Bo
+> - textbox "Code" [disabled, ref=e13]
+> - textbox "Note" [ref=e9]
+> - radio "Small" [checked=true, ref=e14]
+> - radio "Large" [checked=false, ref=e15]
+> - slider "Volume" [ref=e10]: 3
+> - button "Far" [ref=e11]
+= 0
+$ ["open","{origin}/props"]
+> ✓ Props
+>   {origin}/props
+= 0
+$ ["snapshot"]
+> - banner
+>   - heading "Props \"quoted\"" [level=3, ref=e35]
+> - region "Empty region" [ref=e16]
+> - navigation
+> - list
+> - article
+>   - heading "Story" [level=4, ref=e36]
+>   - paragraph
+>     - StaticText "Body text"
+> - button "Bold" [ref=e17]
+> - button "Open" [expanded=true, ref=e18]
+> - checkbox "Some" [checked=mixed, ref=e19]
+> - tablist
+>   - tab "First" [selected, ref=e37]
+>   - tab "Second" [ref=e38]
+> - textbox "Locked" [ref=e20]: fixed
+>   - StaticText "fixed"
+> - textbox "Both" [disabled, required, ref=e21]
+> - textbox "Wrong" [ref=e22]
+> - searchbox "Find" [ref=e23]
+> - spinbutton "Count" [ref=e24]: 4
+>   - StaticText "4"
+> - generic [ref=e25] editable [contenteditable]: Write here
+>   - StaticText "Write here"
+> - button "Edit" [ref=e26]
+> - button "Edit" [ref=e27]
+> - button [ref=e28]
+> - link "Here" [ref=e29]
+> - switch "Wifi" [checked=true, ref=e30]
+> - image "Logo"
+> - table
+>   - row
+>     - columnheader "Key" [ref=e42]
+>     - columnheader "Value" [ref=e43]
+>   - row
+>     - cell "a" [ref=e44]
+>     - cell "1" [ref=e45]
+> - group
+>   - DisclosureTriangle "More" [expanded=false, ref=e39]
+>     - StaticText "More"
+> - paragraph
+>   - StaticText "Line with "
+>   - link "a link" [ref=e40]
+>   - StaticText " inside."
+> - generic [ref=e31] clickable [cursor:pointer]
+>   - StaticText "Pointer only"
+> - generic [ref=e32] clickable [onclick]
+>   - StaticText "Click span"
+> - LabelText
+>   - StaticText "Far label"
+> - textbox "Far label" [ref=e33]
+> - heading [level=5]
+> - list
+>   - listitem "Named item" [level=1, ref=e41]
+>     - ListMarker "1. "
+>     - StaticText "Item"
+> - region "Zone" [ref=e34]
+>   - paragraph
+>     - StaticText "In zone"
+= 0
+$ ["snapshot","-i"]
+> - heading "Props \"quoted\"" [level=3, ref=e35]
+> - region "Empty region" [ref=e16]
+> - heading "Story" [level=4, ref=e36]
+> - button "Bold" [ref=e17]
+> - button "Open" [expanded=true, ref=e18]
+> - checkbox "Some" [checked=mixed, ref=e19]
+> - tab "First" [selected, ref=e37]
+> - tab "Second" [ref=e38]
+> - textbox "Locked" [ref=e20]: fixed
+> - textbox "Both" [disabled, required, ref=e21]
+> - textbox "Wrong" [ref=e22]
+> - searchbox "Find" [ref=e23]
+> - spinbutton "Count" [ref=e24]: 4
+> - generic "Write here" [ref=e25] editable [contenteditable]: Write here
+> - button "Edit" [ref=e26]
+> - button "Edit" [ref=e27]
+> - button [ref=e28]
+> - link "Here" [ref=e29]
+> - switch "Wifi" [checked=true, ref=e30]
+> - columnheader "Key" [ref=e42]
+> - columnheader "Value" [ref=e43]
+> - cell "a" [ref=e44]
+> - cell "1" [ref=e45]
+> - DisclosureTriangle "More" [expanded=false, ref=e39]
+> - link "a link" [ref=e40]
+> - generic "Pointer only" [ref=e31] clickable [cursor:pointer]
+> - generic "Click span" [ref=e32] clickable [onclick]
+> - textbox "Far label" [ref=e33]
+> - listitem "Named item" [level=1, ref=e41]
+> - region "Zone" [ref=e34]
+= 0
+$ ["snapshot","-c"]
+> - banner
+>   - heading "Props \"quoted\"" [level=3, ref=e35]
+> - region "Empty region" [ref=e16]
+> - article
+>   - heading "Story" [level=4, ref=e36]
+>   - paragraph
+>     - StaticText "Body text"
+> - button "Bold" [ref=e17]
+> - button "Open" [expanded=true, ref=e18]
+> - checkbox "Some" [checked=mixed, ref=e19]
+> - tablist
+>   - tab "First" [selected, ref=e37]
+>   - tab "Second" [ref=e38]
+> - textbox "Locked" [ref=e20]: fixed
+>   - StaticText "fixed"
+> - textbox "Both" [disabled, required, ref=e21]
+> - textbox "Wrong" [ref=e22]
+> - searchbox "Find" [ref=e23]
+> - spinbutton "Count" [ref=e24]: 4
+>   - StaticText "4"
+> - generic [ref=e25] editable [contenteditable]: Write here
+>   - StaticText "Write here"
+> - button "Edit" [ref=e26]
+> - button "Edit" [ref=e27]
+> - button [ref=e28]
+> - link "Here" [ref=e29]
+> - switch "Wifi" [checked=true, ref=e30]
+> - image "Logo"
+> - table
+>   - row
+>     - columnheader "Key" [ref=e42]
+>     - columnheader "Value" [ref=e43]
+>   - row
+>     - cell "a" [ref=e44]
+>     - cell "1" [ref=e45]
+> - group
+>   - DisclosureTriangle "More" [expanded=false, ref=e39]
+>     - StaticText "More"
+> - paragraph
+>   - StaticText "Line with "
+>   - link "a link" [ref=e40]
+>   - StaticText " inside."
+> - generic [ref=e31] clickable [cursor:pointer]
+>   - StaticText "Pointer only"
+> - generic [ref=e32] clickable [onclick]
+>   - StaticText "Click span"
+> - LabelText
+>   - StaticText "Far label"
+> - textbox "Far label" [ref=e33]
+> - list
+>   - listitem "Named item" [level=1, ref=e41]
+>     - ListMarker "1. "
+>     - StaticText "Item"
+> - region "Zone" [ref=e34]
+>   - paragraph
+>     - StaticText "In zone"
+= 0
+$ ["snapshot","-c","-d","1"]
+> - banner
+>   - heading "Props \"quoted\"" [level=3, ref=e35]
+> - region "Empty region" [ref=e16]
+> - article
+>   - heading "Story" [level=4, ref=e36]
+> - button "Bold" [ref=e17]
+> - button "Open" [expanded=true, ref=e18]
+> - checkbox "Some" [checked=mixed, ref=e19]
+> - tablist
+>   - tab "First" [selected, ref=e37]
+>   - tab "Second" [ref=e38]
+> - textbox "Locked" [ref=e20]: fixed
+>   - StaticText "fixed"
+> - textbox "Both" [disabled, required, ref=e21]
+> - textbox "Wrong" [ref=e22]
+> - searchbox "Find" [ref=e23]
+> - spinbutton "Count" [ref=e24]: 4
+>   - StaticText "4"
+> - generic [ref=e25] editable [contenteditable]: Write here
+>   - StaticText "Write here"
+> - button "Edit" [ref=e26]
+> - button "Edit" [ref=e27]
+> - button [ref=e28]
+> - link "Here" [ref=e29]
+> - switch "Wifi" [checked=true, ref=e30]
+> - image "Logo"
+> - group
+>   - DisclosureTriangle "More" [expanded=false, ref=e39]
+> - paragraph
+>   - StaticText "Line with "
+>   - link "a link" [ref=e40]
+>   - StaticText " inside."
+> - generic [ref=e31] clickable [cursor:pointer]
+>   - StaticText "Pointer only"
+> - generic [ref=e32] clickable [onclick]
+>   - StaticText "Click span"
+> - LabelText
+>   - StaticText "Far label"
+> - textbox "Far label" [ref=e33]
+> - list
+>   - listitem "Named item" [level=1, ref=e41]
+> - region "Zone" [ref=e34]
+= 0

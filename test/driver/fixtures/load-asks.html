@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Load asks</title>
+    <script>
+      // the page asks while it loads, every time, and its load waits for the answer
+      document.title = confirm('Stay on this page?') ? 'stayed' : 'left';
+    </script>
+  </head>
+  <body>
+    <p>Loaded</p>
+  </body>
+</html>

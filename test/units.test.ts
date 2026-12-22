@@ -403,11 +403,11 @@ describe('the wait for the clicks of an install', () => {
     assert.doesNotMatch(text, /TABRIKA_BROWSER/);
     assert.match(installed(chrome, { ...end, several: true }), /TABRIKA_BROWSER set to chrome/);
     assert.ok(installed(chrome, { ...end, advice: 'It is not on your PATH.' }).endsWith('\nIt is not on your PATH.'));
-    // no agent of this computer can open that page: the restart is said, and what works
+    // agents of this computer browse with Tabrika's own driver: the same first page, and why at the end
     const blocked = installed(chrome, { ...end, blocked: true });
     assert.match(blocked, /restart Google Chrome once/);
     assert.ok(blocked.endsWith(BLOCKED_INSTALL));
-    assert.doesNotMatch(blocked, /tabrika\.cmd open/);
+    assert.match(blocked, /tabrika\.cmd open/);
   });
 });
 

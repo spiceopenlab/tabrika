@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Parts</title>
+    <style>
+      .gone { display: none; }
+    </style>
+  </head>
+  <body>
+    <h1 id="top">Parts of a page</h1>
+    <p id="intro">Some <b>bold</b> words and   <a id="link" href="/next" data-kind="nav">a link</a>.</p>
+    <p id="hidden" class="gone">Hidden text</p>
+    <p id="faint" style="visibility: hidden">Faint text</p>
+    <div id="empty"></div>
+    <ul id="items">
+      <li>One</li>
+      <li>Two</li>
+      <li>Three</li>
+    </ul>
+    <input id="email" type="email" value="ana@example.com" />
+    <textarea id="notes">Line one
+Line two</textarea>
+    <select id="plan">
+      <option value="free">Free</option>
+      <option value="pro" selected>Pro</option>
+    </select>
+    <input id="yes" type="checkbox" checked />
+    <input id="no" type="checkbox" />
+    <input id="pick" type="radio" name="size" checked />
+    <div id="aria" role="checkbox" aria-checked="true" tabindex="0">Custom box</div>
+    <button id="go" type="button">Go</button>
+    <button id="off" type="button" disabled>Off</button>
+    <div id="ariaoff" role="button" aria-disabled="true">Not now</div>
+    <fieldset disabled><input id="inner" /></fieldset>
+    <div id="flat" style="width: 0; height: 0; overflow: hidden">Flat</div>
+    <h3>Small print</h3>
+    <p>Read <a href="/form">the form</a> first.</p>
+  </body>
+</html>

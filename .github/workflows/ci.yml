@@ -1,9 +1,11 @@
 name: ci
 
 # `check` is the one check main's ruleset requires: it passes only when both systems' jobs pass. `linux` runs the
-# typecheck, the lint and the tests (the relay, protocol, update and setup tests, against a fake extension; no browser
-# runs here); `windows` runs test/windows, which drives Windows' own icacls, whoami, reg and cmd and Git for Windows'
-# ssh-keygen, the parts no Mac or Linux test can reach. Both run on GitHub's own runners. A pull request from a fork runs
+# typecheck, the lint and the tests (the relay, protocol, update and setup tests, against a fake extension, and
+# test/driver, whose rig starts the runner's own Chrome headless on a temporary profile behind that fake extension);
+# `windows` runs test/windows, which drives Windows' own icacls, whoami, reg and cmd and Git for Windows' ssh-keygen,
+# and Tabrika's own driver on the runner's Chrome, the parts no Mac or Linux test can reach. On both, a test that
+# needs Chrome fails rather than skips when the runner has none (TABRIKA_TEST_CHROME_REQUIRED). Both run on GitHub's own runners. A pull request from a fork runs
 # with a read-only token and no secret; GitHub's own secret scanning watches every push.
 on:
   pull_request:
@@ -40,6 +42,8 @@ jobs:
         run: pnpm -s check
       - name: Tests
         run: pnpm -s test
+        env:
+          TABRIKA_TEST_CHROME_REQUIRED: "1"
       # The hub's Worker, built and run here by the tool that deploys it (the `hub` job, below), then tested as the live one
       # is: no key, and nothing is deployed. A first deploy with a new kind of room cannot be taken back.
       - name: The hub runs
@@ -80,6 +84,8 @@ jobs:
       - name: Windows tests
         shell: bash
         run: node --test --test-concurrency=1 'test/windows/*.test.ts'
+        env:
+          TABRIKA_TEST_CHROME_REQUIRED: "1"
 
   # The status the ruleset requires, under the name it has always had: green only when both jobs succeeded. It runs
   # even when one failed or was cancelled, so a red or missing job can never read as a skipped, passing `check`.

@@ -1,0 +1,279 @@
+$ ["open","{origin}/article"]
+> ✓ Field notes
+>   {origin}/article
+= 0
+$ ["read"]
+> Home Next
+> 
+> # Field notes
+> 
+> A short page with strong words, light words and a link.
+> 
+> ## Lists
+> 
+> - Apples
+> 
+> - Pears
+> 
+> - Green
+> 
+> - Red
+> 
+> - The form
+> 
+> - First
+> 
+> - Second
+> 
+> ## Table
+> 
+> FruitCount
+> 
+> Apples3
+> 
+> Pears5
+> 
+> ### Quoted
+> 
+> Keep it short.
+> 
+> ```
+> let x = 1;
+> x += 2;
+> ```
+> 
+> Never shown
+> 
+> Last line.
+> 
+> Made for tests
+= 0
+$ ["read","--outline"]
+> # Outline
+> 
+> Source: {origin}/article
+> 
+> - Field notes
+>   - Lists
+>   - Table
+>     - Quoted
+= 0
+$ ["read","--filter","table"]
+> ## Table
+> 
+> FruitCount
+> 
+> Apples3
+> 
+> Pears5
+> 
+> ### Quoted
+> 
+> Keep it short.
+> 
+> ```
+> let x = 1;
+> x += 2;
+> ```
+> 
+> Never shown
+> 
+> Last line.
+> 
+> Made for tests
+= 0
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["read"]
+> # Sign up
+> 
+> Email
+> I agree
+> Plan
+> 
+> Free
+> Pro
+> 
+> Send
+> 
+> Next page
+= 0
+$ ["open","{origin}/next"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["read"]
+> # Next
+> 
+> The second page.
+> 
+> Back to the form
+= 0
+$ ["open","{origin}/article"]
+> ✓ Field notes
+>   {origin}/article
+= 0
+$ ["read","--filter","apples"]
+> ## Lists
+> 
+> - Apples
+> 
+> - Pears
+> 
+> - Green
+> 
+> - Red
+> 
+> - The form
+> 
+> - First
+> 
+> - Second
+> 
+> ## Table
+> 
+> FruitCount
+> 
+> Apples3
+> 
+> Pears5
+= 0
+$ ["read","--filter","LISTS"]
+> ## Lists
+> 
+> - Apples
+> 
+> - Pears
+> 
+> - Green
+> 
+> - Red
+> 
+> - The form
+> 
+> - First
+> 
+> - Second
+= 0
+$ ["read","--filter","zzz"]
+> No matching page sections
+= 0
+$ ["read","--outline","--filter","list"]
+> # Outline
+> 
+> Source: {origin}/article
+> 
+>   - Lists
+= 0
+$ ["open","{origin}/parts"]
+> ✓ Parts
+>   {origin}/parts
+= 0
+$ ["read"]
+> # Parts of a page
+> 
+> Some bold words and a link.
+> 
+> Hidden text
+> 
+> Faint text
+> 
+> - One
+> 
+> - Two
+> 
+> - Three
+> 
+> Line one
+> Line two
+> 
+> Free
+> Pro
+> 
+> Custom box
+> 
+> Go
+> Off
+> 
+> Not now
+> 
+> Flat
+> 
+> ### Small print
+> 
+> Read the form first.
+= 0
+$ ["read","--outline"]
+> # Outline
+> 
+> Source: {origin}/parts
+> 
+> - Parts of a page
+>     - Small print
+= 0
+$ ["open","{origin}/late"]
+> ✓ Late
+>   {origin}/late
+= 0
+$ ["read","--outline"]
+> No headings found
+= 0
+$ ["open","{origin}/article"]
+> ✓ Field notes
+>   {origin}/article
+= 0
+$ ["read","--filter","home"]
+> Home Next
+= 0
+$ ["read","--outline","--filter","zzz"]
+> No matching headings
+= 0
+$ ["open","{origin}/prose"]
+> ✓ Prose
+>   {origin}/prose
+= 0
+$ ["read"]
+> One sentence
+> over two lines, with spaces.
+> 
+> AB XY
+> 
+> Run make then
+> stop.
+> 
+> Left
+> Right
+> 
+> - Tight one
+> 
+> - Tight two
+> 
+> TermMeaning
+> 
+> after the picture
+> 
+> Outer
+> 
+> inner
+> 
+> tail
+> 
+> #### Deep heading
+> 
+> ###### Deepest
+= 0
+$ ["read","--outline"]
+> # Outline
+> 
+> Source: {origin}/prose
+> 
+>       - Deep heading
+>           - Deepest
+= 0
+$ ["read","--filter","deep"]
+> #### Deep heading
+> 
+> ###### Deepest
+= 0

@@ -52,7 +52,7 @@ brew install git node agent-browser
 1. **Install.** This line first checks the Mac and says at once all that is missing:
 
    ```sh
-   npx --yes tabrika@0.24.2 install chrome
+   npx --yes tabrika@0.25.0 install chrome
    ```
 
 2. **Make the clicks it shows** on the browser's extensions page: turn on **Developer mode**, and leave it on; click **Load
@@ -76,7 +76,7 @@ npm.cmd install --global agent-browser
 1. **Install.** This line first checks the PC and says at once all that is missing:
 
    ```powershell
-   npx.cmd --yes tabrika@0.24.2 install chrome
+   npx.cmd --yes tabrika@0.25.0 install chrome
    ```
 
 2. **Make the clicks it shows** in the browser: type `chrome://extensions` in the address bar; turn on **Developer mode**,
@@ -92,7 +92,7 @@ to remove it.
 
 Give this to a coding agent (Claude Code, Codex, any agent with a shell), on a Mac or on Windows:
 
-> Install Tabrika on this computer: run `npx --yes tabrika@0.24.2 guide` (`npx.cmd` for `npx` in PowerShell) and follow
+> Install Tabrika on this computer: run `npx --yes tabrika@0.25.0 guide` (`npx.cmd` for `npx` in PowerShell) and follow
 > what it prints. Ask me before you install anything else, tell me the clicks to make in the browser, and wait for them.
 
 The guide installs nothing: it prints the steps for this computer, with its own folders.
@@ -228,6 +228,11 @@ agent is attached to any tab.
   downloads bubble is quiet during an agent's download (the relay's log says so at each one), so something else in the
   browser does it; the cause is not found yet. Keep typing in another app in mind while an agent downloads.
 - **Only Chromium browsers.** Safari and Firefox need other routes.
+- **A screenshot on a computer with no graphics card can come late:** Chrome there at times draws no picture of a
+  background tab until a capture asks again (seen on GitHub's Ubuntu and Windows runners, Chrome 158 and 159; never on
+  a Mac). Tabrika's own driver asks again after 1 s, and the picture comes about a second late; agent-browser 0.45 does
+  not, and its screenshot fails after 30 s. If the driver's still has none after 30 s, run it again, or read the page
+  with `snapshot` or `read`.
 - **Tested with agent-browser.** Playwright and Puppeteer expect browser contexts and browser-wide auto-attach, which
   the relay does not emulate yet.
 - **macOS, and Windows 10 (1809 or later) and 11 on x64.** Windows on ARM works only through x64 emulation, which is untested.

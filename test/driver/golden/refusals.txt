@@ -1,0 +1,102 @@
+$ ["open","{origin}/controls"]
+> ✓ Controls
+>   {origin}/controls
+= 0
+$ ["snapshot","-i"]
+> - heading "Controls" [level=2, ref=e1]
+> - navigation "Main" [ref=e2]
+>   - link "Next" [ref=e3]
+> - button "Off" [disabled, ref=e4]
+> - button "Out" [ref=e5]
+> - button "Menu" [expanded=false, ref=e6]
+> - generic "Pointer tile" [ref=e7] clickable [cursor:pointer, onclick]
+> - generic "Focusable spot" [ref=e8] focusable [tabindex]
+> - textbox "Name" [required, ref=e12]: Bo
+> - textbox "Code" [disabled, ref=e13]
+> - textbox "Note" [ref=e9]
+> - radio "Small" [checked=true, ref=e14]
+> - radio "Large" [checked=false, ref=e15]
+> - slider "Volume" [ref=e10]: 3
+> - button "Far" [ref=e11]
+= 0
+$ ["click","#hidden"]
+! ✗ Element '#hidden' is not visible, so the click would not reach it
+= 1
+$ ["click","#invisible"]
+! ✗ Element '#invisible' is not visible, so the click would not reach it
+= 1
+$ ["click","#off"]
+! ✗ Element '#off' is disabled, so the click would not reach it
+= 1
+$ ["click","#out"]
+! ✗ Element '#out' is outside the viewport, so the click would not reach it
+= 1
+$ ["click","@e4"]
+! ✗ Element '@e4' is disabled, so the click would not reach it
+= 1
+$ ["click","@e5"]
+! ✗ Element '@e5' is outside the viewport, so the click would not reach it
+= 1
+$ ["dblclick","@e4"]
+! ✗ Element '@e4' is disabled, so the click would not reach it
+= 1
+$ ["fill","@e13","x"]
+! ✗ disabled: Element @e13 (<input type="text">) is disabled and cannot be filled
+= 1
+$ ["type","@e13","x"]
+! ✗ disabled: Element @e13 (<input type="text">) is disabled and cannot be typed into
+= 1
+$ ["fill","@e4","x"]
+! ✗ disabled: Element @e4 (<button>) is disabled and cannot be filled
+= 1
+$ ["fill","h2","x"]
+! ✗ not_editable: Element h2 (<h2>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["check","@e4"]
+! ✗ not_checkable: Element <button> is not a checkbox, radio or element with a checkbox-like role, so it cannot be checked
+= 1
+$ ["uncheck","@e4"]
+! ✗ not_checkable: Element <button> is not a checkbox, radio or element with a checkbox-like role, so it cannot be unchecked
+= 1
+$ ["uncheck","@e14"]
+! ✗ not_checkable: A checked radio cannot be unchecked by clicking; select another radio in its group instead
+= 1
+$ ["select","@e12","x"]
+! ✗ not_editable: select target is not a <select> or a role=combobox/listbox element
+= 1
+$ ["click"]
+! Missing arguments for: click
+! Usage: agent-browser click <selector> [--button <left|right|middle|back|forward>] [--modifiers <alt,control,meta,shift>] [--new-tab] [--human]
+= 1
+$ ["fill"]
+! Missing arguments for: fill
+! Usage: agent-browser fill <selector> <text>
+= 1
+$ ["type"]
+! Missing arguments for: type
+! Usage: agent-browser type <selector> <text> [--clear] [--delay <ms>]
+= 1
+$ ["select","@e12"]
+! Missing arguments for: select
+! Usage: agent-browser select <selector> <value...> [--by value|label]
+= 1
+$ ["check"]
+! Missing arguments for: check
+! Usage: agent-browser check <selector>
+= 1
+$ ["hover"]
+! Missing arguments for: hover
+! Usage: agent-browser hover <selector>
+= 1
+$ ["press"]
+! Missing arguments for: press
+! Usage: agent-browser press <key>
+= 1
+$ ["click","@e4","--bogus"]
+! unknown flag '--bogus' for click
+! Usage: agent-browser click <selector> [--button <left|right|middle|back|forward>] [--modifiers <alt,control,meta,shift>] [--new-tab] [--human]
+= 1
+$ ["scroll","sideways"]
+! Invalid scroll direction: sideways
+! Usage: agent-browser scroll [direction] [amount] [--selector <sel>]
+= 1

@@ -5,6 +5,31 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.25.0 (2026-12-22)
+
+- **Agents on a Windows PC with Smart App Control on can browse.** Windows blocks agent-browser there, as its makers do
+  not sign it yet, so `tabrika` runs their commands with a driver of its own: a Node program, which Windows lets run,
+  that takes agent-browser 0.45's commands and prints its words, so agents and the skill change nothing. Smart App
+  Control stays on.
+- It runs only where it is needed, by itself: the install picks it when it finds agent-browser blocked, and a command
+  Windows refuses to agent-browser runs on it at once, without the agent seeing it. Everywhere else agent-browser
+  stays. `TABRIKA_DRIVER=own` runs the driver on any computer; `TABRIKA_DRIVER=agent-browser` keeps agent-browser.
+- This release has agent-browser's core: open, back, forward, reload, snapshot, click, dblclick, hover, focus, fill,
+  type, press, select, check, uncheck, scroll, scrollintoview, get, is, read, wait, eval, screenshot, tab, dialog and
+  done. `tabrika help` lists them with their flags. Any other command says it is not in the driver yet, and 0.26.0
+  brings the rest.
+- A dialog the page opens as the agent fills, chooses, hovers, focuses or checks ends that command at once and waits
+  for the agent's `dialog accept` or `dialog dismiss`; one a field opens as it takes focus says that none of the text
+  went in, and one a page opens as it loads ends `open`, `reload` or `tab new` once it asks. A field the browser does
+  not focus is refused, as agent-browser refuses it, never typed into the one focused before. Two things are read
+  out of the page's reach, in a world of the driver's own that the page's scripts cannot change: the point a click
+  lands on, and the check that no other element covers it there. The page's content is still the page's, which may
+  change between that check and the click.
+- Each agent gets one small process of the driver's on this computer, reached only with a token in Tabrika's folder.
+  It sends the browser only what the relay already allowed (SECURITY.md).
+- `screenshot` works on a computer with no graphics card, where Chrome at times draws no picture of a background tab:
+  the driver asks again after a second, and gets one.
+
 ## 0.24.2 (2026-12-22)
 
 - **Security: an agent's blank page has no rights of Tabrika's own.** Up to 0.24.1, a tab an agent sent to `about:blank`

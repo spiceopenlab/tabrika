@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Late</title>
+  </head>
+  <body>
+    <p id="state">Waiting</p>
+    <script>
+      setTimeout(() => {
+        document.getElementById('state').textContent = 'Loaded';
+      }, 300);
+    </script>
+  </body>
+</html>

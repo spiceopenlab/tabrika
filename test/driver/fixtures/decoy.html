@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Decoy</title>
+  </head>
+  <body>
+    <button type="button" id="real" onclick="document.title = 'real'">Real</button>
+    <button type="button" id="decoy" style="margin-left: 200px" onclick="document.title = 'decoy'">Decoy</button>
+    <script>
+      // the page says the real button is where the decoy is, and that the real button is at the decoy's place
+      const real = document.getElementById('real');
+      const decoy = document.getElementById('decoy');
+      const box = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function () {
+        return box.call(this === real ? decoy : this);
+      };
+      const at = Document.prototype.elementFromPoint;
+      Document.prototype.elementFromPoint = function (x, y) {
+        const found = at.call(this, x, y);
+        return found === decoy ? real : found;
+      };
+    </script>
+  </body>
+</html>

@@ -1,0 +1,29 @@
+$ ["goto","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["navigate","{origin}/next"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["back"]
+> {origin}/form
+= 0
+$ ["get","title"]
+> Sign up
+= 0
+$ ["forward"]
+> {origin}/next
+= 0
+$ ["get","title"]
+> Next
+= 0
+$ ["reload"]
+> {origin}/next
+= 0
+$ ["open"]
+> ✓ Done
+= 0
+$ ["get","url"]
+> {origin}/next
+= 0

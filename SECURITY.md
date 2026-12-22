@@ -152,6 +152,30 @@ public issue for it.
   after the packages are in, runs no pnpm: it runs Node, TypeScript's own compiler, a program Microsoft signs, taken
   from the code folder's packages alone (never from a folder above it), and the system tools it always ran (`launchctl`
   on a Mac; `reg` and PowerShell on Windows).
+- **Tabrika's own driver is one more process per agent, and asks the browser for nothing new (0.25.0).** Where Windows
+  blocks agent-browser, or with `TABRIKA_DRIVER=own`, an agent's commands run in a host process of Tabrika's, one per
+  agent (`node src/driver/host.ts <agent>`), that keeps its connection to the relay between commands, as
+  agent-browser's own does. It listens on 127.0.0.1 only, at a port of its own the system picks, and runs a command
+  only for a call that carries its token: 32 random bytes in `agents/<agent>.driver.json` in Tabrika's folder, mode 600
+  (on Windows, the access list of you and SYSTEM); a file another account may read is never trusted. The `tabrika`
+  command reads what it is given on stdin first, then, on one connection, has the host prove it holds the token with
+  an HMAC of a fresh nonce under a label of its own, and only then sends the token, with the call, on that same
+  connection: should the host close it in between, the call fails and no other connection is opened, so a program that
+  took the port gets nothing. The host checks the token in constant time. A host that loses its connection to the
+  relay gives up its file at once, so no later command reaches it. It answers no web page: a call with an `Origin` header, or for another host name (DNS rebinding), is
+  refused. It reaches the relay as agent-browser does, and the relay's headers, its token among them, are in the
+  host's environment alone, never in its arguments or a file, and nothing it starts inherits them. It sends only
+  methods `src/relay/policy.ts` already allows, and adds none to it (a test checks every method of its list, and every
+  one the tests' Chrome received); the relay judges each again. Two things are read in a JavaScript world of the
+  driver's own in the page, which the page's scripts cannot reach: the point a click lands on, and the check that no
+  other element covers it there, so a page that rewrites the functions they are read with changes neither. That is
+  all: the page's content stays the page's, which may move or cover an element after the check, and the rest of what
+  the driver reads (a snapshot, text, a title) is what the page shows. Its files, that one and the labels of its tabs, are in Tabrika's folder, never in the code
+  folder; a paired agent's sit beside its token file, in the `.tabrika-<agent>` folder next to it. A command
+  reads only the caller's own `AGENT_BROWSER_DEFAULT_TIMEOUT` and screenshot settings, sent with each call by name; the
+  default folder of screenshots and the pictures in it are yours alone (700 and 600). It ends at `tabrika done`, when the relay closes its connection, after
+  30 minutes with no command, a minute after its last command while it holds no connection to the relay, once its file
+  is gone or names another host, and when a `tabrika` of another version, or for another connection, replaces it.
 - **Signed updates only.** An installed copy updates itself only to a release tag that is that version's own tag
   object, signed with an SSH key in the `release-signers.txt` the installed copy already holds (checked by
   `git verify-tag`, with no other kind of signature accepted), naming a commit on `main` that comes after its own and
@@ -747,7 +771,7 @@ anyone who can act as one can read the token and use it. Tabrika does not run in
 an administrator window, and does not defend against one.
 
 **On Windows, a program that captures loopback traffic can read the token.** The link between an agent and the relay is
-plain HTTP on 127.0.0.1, as on the Mac. A packet-capture driver such as Npcap installed without its admin-only option
+plain HTTP on 127.0.0.1, as on the Mac, and so is the call to an agent's driver host, with the host's token. A packet-capture driver such as Npcap installed without its admin-only option
 lets any account on the PC read that traffic, and so the token an agent sends. A remote pairing keeps its own
 encryption.
 

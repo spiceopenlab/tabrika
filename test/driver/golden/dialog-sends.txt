@@ -1,0 +1,103 @@
+$ ["open","{origin}/asks"]
+> ✓ Asks
+>   {origin}/asks
+= 0
+$ ["select","#plan","pro"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Change the plan?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> plan yes
+= 0
+$ ["fill","#email","ana@example.com"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Keep this email?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> email yes
+= 0
+$ ["type","#note","x","--clear"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Change the note?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> note yes
+= 0
+$ ["click","#ask"]
+> ✓ Done
+! ⚠ A JavaScript confirm dialog is blocking the page: "Delete it?" — use `dialog accept` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Delete it?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","dismiss"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> ask no
+= 0
+$ ["hover","#hot"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Hovering?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> hot yes
+= 0
+$ ["focus","#spot"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Focused?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> spot yes
+= 0
+$ ["check","#agree"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Agree?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> agree yes
+= 0

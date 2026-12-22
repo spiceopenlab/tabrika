@@ -1,0 +1,38 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e1]
+> - textbox "Email" [ref=e5]
+> - checkbox "I agree" [checked=false, ref=e2]
+> - combobox "Plan" [expanded=false, ref=e6]: Free
+>   - option "Free" [selected, ref=e7]
+>   - option "Pro" [ref=e8]
+> - button "Send" [ref=e3]
+> - link "Next page" [ref=e4]
+= 0
+$ ["fill","@e5","ana@example.com"]
+> ✓ Done
+= 0
+$ ["type","@e5","xy"]
+> ✓ Done
+= 0
+$ ["press","Backspace"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector(\"input\").value"]
+> "ana@example.comx"
+= 0
+$ ["fill","@e5","--","--force"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector(\"input\").value"]
+> "--force"
+= 0
+$ ["fill","@e5",""]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector(\"input\").value"]
+> ""
+= 0

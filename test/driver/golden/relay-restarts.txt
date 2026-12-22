@@ -1,0 +1,16 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["get","title"]
+> Sign up
+= 0
+$ ["get","title"]
+> Sign up
+= 0
+$ ["eval","new Promise((done) => setTimeout(() => done(document.title), 1500))"]
+! ✗ CDP response channel closed
+= 1
+$ ["get","title"]
+> Sign up
+= 0

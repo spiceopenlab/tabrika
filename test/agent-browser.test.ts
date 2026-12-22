@@ -42,15 +42,15 @@ describe('an agent-browser that does not run', () => {
       assert.equal(notStarted(ran, COMMAND, pc(1)), BLOCKED_COMMAND);
     }
     for (const line of [BLOCKED_INSTALL, BLOCKED_COMMAND]) {
-      assert.match(
-        line,
-        /agents on this PC cannot browse yet, because Windows' Smart App Control blocks agent-browser/,
-      );
-      assert.match(line, /which its makers do not sign yet/);
-      assert.match(line, /agents? on another computer/);
+      assert.match(line, /Windows' Smart App Control blocks agent-browser, which its makers do not sign yet/);
+      assert.match(line, /agents on this PC browse with Tabrika's own driver/i);
+      assert.doesNotMatch(line, /cannot browse/);
       assert.ok(!line.includes('\n'));
       assert.doesNotMatch(line, /turn|disable|switch|unblock|administrator|antivirus|install /i);
     }
+    // the install says the browser also serves agents elsewhere; a command says what keeps the own driver away
+    assert.match(BLOCKED_INSTALL, /agents on another computer, by a remote link/);
+    assert.match(BLOCKED_COMMAND, /^tabrika: .*TABRIKA_DRIVER=agent-browser/);
   });
 
   it('stops an install when it did not start for another reason: what it said, and how to install it again', () => {

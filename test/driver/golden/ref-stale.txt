@@ -1,0 +1,88 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e1]
+> - textbox "Email" [ref=e5]
+> - checkbox "I agree" [checked=false, ref=e2]
+> - combobox "Plan" [expanded=false, ref=e6]: Free
+>   - option "Free" [selected, ref=e7]
+>   - option "Pro" [ref=e8]
+> - button "Send" [ref=e3]
+> - link "Next page" [ref=e4]
+= 0
+$ ["click","@e4"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> Next
+= 0
+$ ["click","@e3"]
+! ✗ Ref @e3 is from a document that is no longer loaded (the page navigated or the frame was removed). Take a new snapshot and use a fresh ref.
+= 1
+$ ["click","e3"]
+! ✗ Ref @e3 is from a document that is no longer loaded (the page navigated or the frame was removed). Take a new snapshot and use a fresh ref.
+= 1
+$ ["snapshot","-i"]
+> - heading "Next" [level=1, ref=e9]
+> - link "Back to the form" [ref=e10]
+= 0
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["click","@e9"]
+! ✗ Unknown ref: e9
+= 1
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e11]
+> - textbox "Email" [ref=e15]
+> - checkbox "I agree" [checked=false, ref=e12]
+> - combobox "Plan" [expanded=false, ref=e16]: Free
+>   - option "Free" [selected, ref=e17]
+>   - option "Pro" [ref=e18]
+> - button "Send" [ref=e13]
+> - link "Next page" [ref=e14]
+= 0
+$ ["eval","document.querySelector(\"button\").remove(); 1"]
+> 1
+= 0
+$ ["click","@e13"]
+! ✗ Could not locate element with role=button name=Send
+= 1
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e11]
+> - textbox "Email" [ref=e15]
+> - checkbox "I agree" [checked=false, ref=e12]
+> - combobox "Plan" [expanded=false, ref=e16]: Free
+>   - option "Free" [selected, ref=e17]
+>   - option "Pro" [ref=e18]
+> - link "Next page" [ref=e14]
+= 0
+$ ["back"]
+> {origin}/next
+= 0
+$ ["click","@e11"]
+! ✗ Unknown ref: e11
+= 1
+$ ["snapshot","-i"]
+> - heading "Next" [level=1, ref=e19]
+> - link "Back to the form" [ref=e20]
+= 0
+$ ["reload"]
+> {origin}/next
+= 0
+$ ["click","@e19"]
+! ✗ Unknown ref: e19
+= 1
+$ ["snapshot","-i"]
+> - heading "Next" [level=1, ref=e21]
+> - link "Back to the form" [ref=e22]
+= 0
+$ ["eval","setTimeout(() => { location.href = \"/form\"; }, 10); 1"]
+> 1
+= 0
+$ ["click","@e21"]
+! ✗ Ref @e21 is from a document that is no longer loaded (the page navigated or the frame was removed). Take a new snapshot and use a fresh ref.
+= 1

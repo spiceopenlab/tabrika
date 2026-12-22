@@ -1,0 +1,44 @@
+$ ["open","{origin}/focus-asks"]
+> ✓ Focus asks
+>   {origin}/focus-asks
+= 0
+$ ["fill","#name","Ana"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Fill in the name?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","accept"]
+> ✓ Done
+= 0
+$ ["eval","document.title + \" \" + document.getElementById(\"name\").value"]
+> "name yes "
+= 0
+$ ["fill","#name","Ana"]
+> ✓ Done
+= 0
+$ ["eval","document.getElementById(\"name\").value"]
+> "Ana"
+= 0
+$ ["type","#city","Rome"]
+! ✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+= 1
+$ ["dialog","status"]
+> ⚠ JavaScript confirm dialog is open: "Type the city?"
+>   Default prompt text: ""
+>   Use `dialog accept [text]` or `dialog dismiss` to resolve it
+= 0
+$ ["dialog","dismiss"]
+> ✓ Done
+= 0
+$ ["eval","document.title + \" \" + document.getElementById(\"city\").value"]
+> "city no old"
+= 0
+$ ["type","#city","Rome"]
+> ✓ Done
+= 0
+$ ["eval","document.getElementById(\"city\").value"]
+> "Romeold"
+= 0

@@ -1,0 +1,109 @@
+$ ["open","{origin}/controls"]
+> ✓ Controls
+>   {origin}/controls
+= 0
+$ ["snapshot","-i"]
+> - heading "Controls" [level=2, ref=e1]
+> - navigation "Main" [ref=e2]
+>   - link "Next" [ref=e3]
+> - button "Off" [disabled, ref=e4]
+> - button "Out" [ref=e5]
+> - button "Menu" [expanded=false, ref=e6]
+> - generic "Pointer tile" [ref=e7] clickable [cursor:pointer, onclick]
+> - generic "Focusable spot" [ref=e8] focusable [tabindex]
+> - textbox "Name" [required, ref=e12]: Bo
+> - textbox "Code" [disabled, ref=e13]
+> - textbox "Note" [ref=e9]
+> - radio "Small" [checked=true, ref=e14]
+> - radio "Large" [checked=false, ref=e15]
+> - slider "Volume" [ref=e10]: 3
+> - button "Far" [ref=e11]
+= 0
+$ ["type","@e12","x"]
+> ✓ Done
+= 0
+$ ["eval","document.getElementById(\"name\").value"]
+> "xBo"
+= 0
+$ ["fill","@e10","7"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector(\"input[type=range]\").value"]
+> "7"
+= 0
+$ ["check","@e15"]
+> ✓ Done
+= 0
+$ ["check","@e14"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector(\"input[value=s]\").checked"]
+> true
+= 0
+$ ["dblclick","#menu"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> twice
+= 0
+$ ["click","#tile"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> tile
+= 0
+$ ["focus","#spot"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> focused
+= 0
+$ ["hover","#hot"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> hovered
+= 0
+$ ["click","@e11"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> far
+= 0
+$ ["scrollintoview","#far"]
+> ✓ Done
+= 0
+$ ["eval","scrollY > 1000"]
+> true
+= 0
+$ ["open","{origin}/tall"]
+> ✓ Tall
+>   {origin}/tall
+= 0
+$ ["scroll","down","800"]
+> ✓ Done
+= 0
+$ ["eval","scrollY"]
+> 800
+= 0
+$ ["scroll","up","300"]
+> ✓ Done
+= 0
+$ ["eval","scrollY"]
+> 500
+= 0
+$ ["scroll"]
+> ✓ Done
+= 0
+$ ["eval","scrollY"]
+> 800
+= 0
+$ ["press","End"]
+> ✓ Done
+= 0
+$ ["press","Shift+Tab"]
+> ✓ Done
+= 0
+$ ["key","Escape"]
+> ✓ Done
+= 0

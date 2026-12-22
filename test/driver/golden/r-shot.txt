@@ -1,0 +1,35 @@
+$ ["open","{origin}/tall"]
+> ✓ Tall
+>   {origin}/tall
+= 0
+$ ["screenshot","shot.png"]
+> ✓ Screenshot saved to shot.png
+= 0
+$ ["screenshot","--full","f.png"]
+> ✓ Screenshot saved to f.png
+= 0
+$ ["screenshot","#tall","el.png"]
+> ✓ Screenshot saved to el.png
+= 0
+$ ["screenshot","#nothing","x.png"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["screenshot","-f","g.png"]
+> ✓ Screenshot saved to g.png
+= 0
+$ ["screenshot","nodir/x.png"]
+! ✗ Failed to save screenshot to nodir/x.png: No such file or directory (os error 2)
+= 1
+$ ["screenshot","@e99","x.png"]
+! ✗ Unknown ref: e99
+= 1
+$ ["screenshot","shot.png","extra.png"]
+! ✗ Element not found: shot.png. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["screenshot","--bogus"]
+! unknown flag '--bogus' for screenshot
+! Usage: agent-browser screenshot [selector] [path] [--full|-f] [--if-changed] [--threshold <0-1>]
+= 1
+$ ["eval","innerWidth"]
+> 1280
+= 0

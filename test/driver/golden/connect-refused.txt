@@ -1,0 +1,3 @@
+$ ["get","url"]
+! ✗ CDP connection failed: CDP WebSocket connect failed: HTTP error: 403 Forbidden
+= 1

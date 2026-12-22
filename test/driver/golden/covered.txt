@@ -1,0 +1,31 @@
+$ ["open","{origin}/covered"]
+> ✓ Covered
+>   {origin}/covered
+= 0
+$ ["snapshot","-i"]
+> - button "Go" [ref=e1]
+= 0
+$ ["click","@e1"]
+! ✗ Element '@e1' is covered by <div#veil> at its click point, so the input would land on that element instead. Dismiss or interact with the covering element first (it is often a dialog, banner, or sticky header).
+= 1
+$ ["hover","@e1"]
+! ✗ Element '@e1' is covered by <div#veil> at its click point, so the input would land on that element instead. Dismiss or interact with the covering element first (it is often a dialog, banner, or sticky header).
+= 1
+$ ["dblclick","e1"]
+! ✗ Element 'e1' is covered by <div#veil> at its click point, so the input would land on that element instead. Dismiss or interact with the covering element first (it is often a dialog, banner, or sticky header).
+= 1
+$ ["click","button"]
+! ✗ Element 'button' is covered by <div#veil> at its click point, so the input would land on that element instead. Dismiss or interact with the covering element first (it is often a dialog, banner, or sticky header).
+= 1
+$ ["focus","@e1"]
+> ✓ Done
+= 0
+$ ["eval","document.getElementById(\"veil\").remove(); 1"]
+> 1
+= 0
+$ ["click","@e1"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> clicked
+= 0

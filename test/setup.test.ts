@@ -105,6 +105,10 @@ describe('tabrika uninstall', () => {
     writeFileSync(join(state, 'token'), 'secret');
     writeFileSync(join(state, 'memory.json'), '{}');
     mkdirSync(join(state, 'agents'));
+    // Tabrika's own driver: the file that picks it, and an agent's host file and its tabs
+    writeFileSync(join(state, 'driver'), 'own\n');
+    writeFileSync(join(state, 'agents/tabrika-a.driver.json'), '{}');
+    writeFileSync(join(state, 'agents/tabrika-a.driver-tabs.json'), '{}');
     mkdirSync(join(state, 'update-pnpm-a1B2c3/bin'), { recursive: true }); // an update did not finish: its pnpm
     writeFileSync(join(state, 'update-unfinished'), '{}'); // and its mark
     writeFileSync(join(state, 'update.lock.taking'), ''); // an update died as it took a lock over
@@ -141,6 +145,7 @@ describe('tabrika uninstall', () => {
         '.claude/skills/tabrika',
         '.local/bin/tabrika',
         '.tabrika/agents',
+        '.tabrika/driver',
         '.tabrika/memory.json',
         '.tabrika/token',
         '.tabrika/update-pnpm-a1B2c3',
@@ -165,6 +170,9 @@ describe('tabrika uninstall', () => {
       assert.ok(done.includes('removed the tabrika MCP server from Claude Code'));
       assert.deepEqual(failed, []);
       assert.deepEqual(installedParts({ user, state, root }), []);
+      for (const name of ['driver', 'agents/tabrika-a.driver.json', 'agents/tabrika-a.driver-tabs.json']) {
+        assert.ok(!existsSync(join(state, name)), `${name} is removed`);
+      }
       assert.ok(existsSync(join(root, 'src/cli/main.ts')), 'the code folder stays');
       assert.ok(existsSync(join(state, 'notes.txt')), "the person's file in the state folder stays");
       assert.ok(existsSync(join(library, 'Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts')));
@@ -885,9 +893,13 @@ describe('tabrika uninstall on Windows', () => {
       'link-port',
       'port',
       'relay-starting',
+      'driver',
     ]) {
       writeFileSync(join(state, name), 'x');
     }
+    mkdirSync(join(state, 'agents'));
+    writeFileSync(join(state, 'agents/tabrika-a.driver.json'), '{}');
+    writeFileSync(join(state, 'agents/tabrika-a.driver-tabs.json'), '{}');
     writeFileSync(join(folders.bin, 'tabrika.cmd'), '@echo off\r\n');
     writeFileSync(join(folders.bin, 'tabrika'), '#!/bin/sh\n');
     writeFileSync(join(folders.logs, 'relay.log'), '');
@@ -927,9 +939,11 @@ describe('tabrika uninstall on Windows', () => {
           .map((path) => relative(user, path))
           .sort(),
         [
+          'Tabrika/agents',
           'Tabrika/bin/tabrika',
           'Tabrika/bin/tabrika.cmd',
           'Tabrika/dev.tabrika.json',
+          'Tabrika/driver',
           'Tabrika/host.bat',
           'Tabrika/link-port',
           'Tabrika/logs',

@@ -1,0 +1,45 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["eval","1+1"]
+> 2
+= 0
+$ ["eval","document.title"]
+> "Sign up"
+= 0
+$ ["eval","({a: 1, b: [1, \"x\"], c: null})"]
+> {
+>   "a": 1,
+>   "b": [
+>     1,
+>     "x"
+>   ],
+>   "c": null
+> }
+= 0
+$ ["eval","undefined"]
+> undefined
+= 0
+$ ["eval","null"]
+> null
+= 0
+$ ["eval","\"two\\nlines\""]
+> "two\nlines"
+= 0
+$ ["eval","[]"]
+> []
+= 0
+$ ["eval","Promise.resolve(7)"]
+> 7
+= 0
+$ ["eval","1+"]
+! ✗ Evaluation error: SyntaxError: Unexpected end of input
+= 1
+$ ["eval","nothing.here"]
+! ✗ Evaluation error: ReferenceError: nothing is not defined
+!     at <anonymous>:1:1
+= 1
+$ ["eval","-b","ZG9jdW1lbnQudGl0bGUubGVuZ3Ro"]
+> 7
+= 0

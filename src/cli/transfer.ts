@@ -37,8 +37,10 @@ export interface TransferRelay {
 
 /** What the transfer runs and prints. */
 export interface TransferIo {
-  /** agent-browser with these arguments, in the agent's own session. */
-  run(args: string[]): { status: number; stdout: string; stderr: string };
+  /** agent-browser (or Tabrika's own driver) with these arguments, in the agent's own session. */
+  run(
+    args: string[],
+  ): { status: number; stdout: string; stderr: string } | Promise<{ status: number; stdout: string; stderr: string }>;
   out(line: string): void;
   err(line: string): void;
 }
@@ -124,7 +126,7 @@ export async function upload(
     else io.err(said ?? `tabrika: the person's Tabrika did not keep ${file} (${status})`);
     return status === 404 ? 4 : status === 410 ? 3 : 6;
   }
-  const result = io.run(['upload', selector, ...sending.map(({ from }) => from)]);
+  const result = await io.run(['upload', selector, ...sending.map(({ from }) => from)]);
   if (result.stdout !== '') io.out(result.stdout.replace(/\n$/, ''));
   if (result.stderr !== '') io.err(result.stderr.replace(/\n$/, ''));
   return result.status;

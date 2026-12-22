@@ -7,7 +7,7 @@ browser (Chrome, Brave or Edge, 128 or later), with your sign-ins, in background
 
 ```sh
 brew install git node agent-browser
-npx --yes tabrika@0.24.2 install chrome
+npx --yes tabrika@0.25.0 install chrome
 ```
 
 **On Windows**, with [Node](https://nodejs.org) 24 or later and [Git for Windows](https://git-scm.com/download/win), in
@@ -15,7 +15,7 @@ Windows PowerShell from the Start menu (a plain click, never as administrator):
 
 ```powershell
 npm.cmd install --global agent-browser
-npx.cmd --yes tabrika@0.24.2 install chrome
+npx.cmd --yes tabrika@0.25.0 install chrome
 ```
 
 It checks the computer first and says at once all that is missing, then shows the clicks to make in the browser and waits
@@ -30,7 +30,7 @@ The full guide: [macOS](https://github.com/spiceopenlab/tabrika#install-macos),
 Run this first: it prints the steps for this computer, with its own folders, and installs nothing.
 
 ```sh
-npx --yes tabrika@0.24.2 guide
+npx --yes tabrika@0.25.0 guide
 ```
 
 In PowerShell write `npx.cmd`, `npm.cmd`, `agent-browser.cmd` and `tabrika.cmd`: it does not run the scripts npm puts under
@@ -55,8 +55,8 @@ itself. In short, the same steps:
 5. **Tell the person that agents get the `tabrika` skill from their next session.**
 
 On a PC whose Smart App Control is on, Windows may block agent-browser, which its makers do not sign yet. The install
-goes on and says so at its end: the browser is ready for agents on another computer, by a remote link, and agents on
-this PC cannot browse yet. Leave Smart App Control on.
+goes on and says so at its end: agents on this PC browse with Tabrika's own driver, which Node runs, and the browser is
+ready for agents on another computer too, by a remote link. Leave Smart App Control on.
 
 When it stops, it says why, what to do and the line to run again. Exit 2: the command is not written right. Exit 3:
 something to do first (a tool or the browser is missing or too old, the port is taken, or on Windows an administrator

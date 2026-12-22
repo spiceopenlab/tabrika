@@ -360,19 +360,23 @@ export class FakeExtension {
     socket.on('data', (chunk: Buffer) => {
       for (const request of this.reader.push(chunk)) void this.handle(request as Request);
     });
+    // a linked socket comes paused from its proofs (link-proof.ts `readExactly`), and a listener alone does not let a
+    // paused socket flow: as the native host pipes it (src/host/main.ts), the extension reads it
+    socket.resume();
   }
 
-  /** An extension of this version by default; `version: ''` stands for one older than 0.2.0, which sent none. */
+  /** An extension of this version by default; `version: ''` stands for one older than 0.2.0, which sent none. A socket
+   * already linked (Windows' loopback link, after its proof) stands for the relay's socket path. */
   static async connect(
-    socketPath: string,
+    socketPath: string | Socket,
     browser = 'Google Chrome',
     version = VERSION,
     profile?: string,
     build?: string,
     install?: string,
   ): Promise<FakeExtension> {
-    const socket = netConnect(socketPath);
-    await new Promise((resolve) => socket.once('connect', resolve));
+    const socket = typeof socketPath === 'string' ? netConnect(socketPath) : socketPath;
+    if (typeof socketPath === 'string') await new Promise((resolve) => socket.once('connect', resolve));
     const extension = new FakeExtension(socket);
     const userAgent = 'Mozilla/5.0 Chrome/150.0.7000.1 Safari/537.36';
     extension.send({
@@ -421,6 +425,9 @@ export class FakeExtension {
   };
   /** Commands of these CDP methods are never answered, as by a page that does not answer. */
   readonly unanswered = new Set<string>();
+  /** Answers a request before the stand-ins below do, as a real browser behind the fake extension does
+   * (test/driver/rig.ts); undefined leaves the request to them. */
+  forward: ((request: Request) => Promise<{ result: unknown } | { error: string } | undefined>) | undefined;
 
   /** Holds the answers to an operation until the returned function is called. */
   hold(op: Operation): () => void {
@@ -441,6 +448,11 @@ export class FakeExtension {
     this.requests.push(request);
     if (request.op === 'command' && this.unanswered.has(request.method)) return;
     await this.held.get(request.op);
+    const forwarded = await this.forward?.(request);
+    if (forwarded !== undefined) {
+      this.send({ id: request.id, ...forwarded });
+      return;
+    }
     if (request.op === 'localAsk' && !this.failures.has('localAsk')) {
       this.send({ id: request.id, result: await this.localAsk(request.agent, request.all, request.ask !== false) });
       return;

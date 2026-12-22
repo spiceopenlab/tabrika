@@ -1,0 +1,25 @@
+$ ["open","{origin}/unseen"]
+> ✓ Unseen
+>   {origin}/unseen
+= 0
+$ ["focus","#shown"]
+> ✓ Done
+= 0
+$ ["fill","#gone","x"]
+! ✗ not_editable: Element #gone (<input type="text">) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["fill","#unseen","x"]
+! ✗ not_editable: Element #unseen (<input type="text">) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["type","#gone","x"]
+! ✗ not_editable: Element #gone (<input type="text">) cannot be typed into: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["fill","#away","x"]
+! ✗ not_editable: Element #away (<textarea>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["fill","#pad","x"]
+! ✗ not_editable: Element #pad (<div>) cannot be filled: focusing it does not move focus, so the text would go to whatever was focused before
+= 1
+$ ["eval","document.getElementById(\"shown\").value"]
+> ""
+= 0

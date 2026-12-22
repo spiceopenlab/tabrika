@@ -24,7 +24,8 @@ import {
   privateAppText,
   stopText,
 } from '../../installer/src/checks.ts';
-import { argsOf, type Command, pathOf, spawnOptions } from '../platform/command.ts';
+import { OwnDriver } from '../driver/client.ts';
+import { argsOf, pathOf, spawnOptions } from '../platform/command.ts';
 import { requireSupported, systemOf, windowsFolders } from '../platform/system.ts';
 import type { Download } from '../relay/browser.ts';
 import { type Config, configIfValid, configOrExit, DEFAULT_PORT, homeOf, proofOf } from '../relay/config.ts';
@@ -49,8 +50,9 @@ import { apartLine, checkInBackground } from '../update/check.ts';
 import { updateRuns } from '../update/lock.ts';
 import { unfinishedLine } from '../update/unfinished.ts';
 import { VERSION } from '../version/version.ts';
-import { atInstall, notStarted } from './agent-browser.ts';
+import { atInstall } from './agent-browser.ts';
 import { agentName } from './agent-name.ts';
+import { type Driver, driverOf, useOwnDriver } from './drivers.ts';
 import {
   EXTENSION_FOLDER,
   installed,
@@ -345,68 +347,6 @@ class RelayClient {
   }
 }
 
-class AgentBrowser {
-  private readonly agent: string;
-  private readonly env: NodeJS.ProcessEnv;
-  private readonly cdpUrl: string;
-  private readonly home: string | undefined;
-  private found: Command | string | undefined;
-
-  /** `home`: Tabrika's folder, whose tools.json keeps agent-browser's full path on Windows; none for a paired agent. */
-  constructor(agent: string, cdpUrl: string, headers: Record<string, string>, home?: string) {
-    this.agent = agent;
-    this.cdpUrl = cdpUrl;
-    this.home = home;
-    // The token goes in a header, through the environment: never in a URL or on a command line.
-    this.env = { ...process.env, AGENT_BROWSER_CDP_HEADERS: JSON.stringify(headers) };
-  }
-
-  /** agent-browser by its name on macOS, by its full path on Windows (never one in the current folder), found once. */
-  private command(): Command | string {
-    this.found ??= toolCommand('agent-browser', {
-      system: SYSTEM,
-      env: process.env,
-      ...(this.home === undefined ? {} : { home: this.home }),
-    });
-    return this.found;
-  }
-
-  run(args: string[]): { status: number; stdout: string; stderr: string } {
-    const command = this.command();
-    if (typeof command === 'string') return fail(5, command);
-    const result = spawnSync(
-      command.file,
-      argsOf(command, ['--session', this.agent, '--cdp', this.cdpUrl, ...args]),
-      spawnOptions({ encoding: 'utf8', env: this.env, maxBuffer: 256 * 1024 * 1024 }),
-    );
-    const stopped = notStarted(result, command, { system: SYSTEM, env: process.env });
-    if (stopped !== undefined) return fail(5, stopped);
-    return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
-  }
-
-  /** What agent-browser printed for these arguments, or nothing when it cannot be found or run. */
-  private quietly(args: string[]): string {
-    const command = this.command();
-    if (typeof command === 'string') return '';
-    return spawnSync(command.file, argsOf(command, args), spawnOptions({ encoding: 'utf8' })).stdout ?? '';
-  }
-
-  isRunning(): boolean {
-    return this.quietly(['session', 'list'])
-      .split(/\r?\n/)
-      .some((line) => line.trim() === this.agent);
-  }
-
-  /** A background tab is throttled by the browser: keep the agent's tab running at full speed. */
-  begin(): void {
-    this.run(['tab', 'keep', 'live']);
-  }
-
-  end(): void {
-    this.quietly(['--session', this.agent, 'close']);
-  }
-}
-
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 /** A remote pairing's tunnel answers 410 once the pairing has ended. */
@@ -471,7 +411,7 @@ const said = (line: string): string => forTerminal(WINDOWS, line);
  * from the relay (transfer.ts, 0.15.0). */
 async function download(
   relay: RelayClient,
-  browser: AgentBrowser,
+  browser: Driver,
   agent: string,
   args: string[],
   transfer?: { relay: TransferRelay; io: TransferIo },
@@ -481,7 +421,7 @@ async function download(
     return fail(2, 'usage: tabrika download <selector> <path>');
   }
   const before = new Set((await relay.downloads(agent)).map(({ id }) => id));
-  const click = browser.run(['click', selector]);
+  const click = await browser.run(['click', selector]);
   if (click.status !== 0) {
     process.stderr.write(click.stdout + click.stderr);
     return click.status;
@@ -642,6 +582,7 @@ async function install(relay: RelayClient, args: string[], { key, profile, brows
   const again = lineOf(['install', ...args]);
   if (!setup())
     return fail(5, `tabrika: setup failed: the lines above say why. Once that is done, run this again:\n  ${again}`);
+  useOwnDriver(homeOf(), blocked); // where Windows blocks agent-browser, agents browse with Tabrika's own driver
   const ofBrowser = (name: string) => name.toLowerCase().includes(key);
   const named = async () => (await relay.start()).browsers.filter(({ name }) => ofBrowser(name));
   // Another profile: the extension that connects next, in a profile not connected before, is the one installed.
@@ -803,7 +744,16 @@ async function main(args: string[]): Promise<number> {
     process.env.TABRIKA_PACE === 'polite',
     process.env.TABRIKA_WEB_ONLY === '1',
   );
-  const browser = new AgentBrowser(agent, cdpUrl, relay.headers, paired === undefined ? config.home : undefined);
+  const browser = driverOf({
+    env: process.env,
+    home: config.home,
+    agent,
+    cdpUrl,
+    headers: relay.headers,
+    ...(paired === undefined ? { toolsHome: config.home } : {}),
+    system: SYSTEM,
+    agentBrowser: { fail },
+  });
   /** An update of this computer's Tabrika that did not finish: why the relay may not answer. */
   const sayUnfinished = (): void => {
     const line = paired === undefined ? unfinishedLine(config.home) : undefined;
@@ -820,6 +770,9 @@ async function main(args: string[]): Promise<number> {
     case '--help':
     case 'help':
       console.log(USAGE);
+      // where agent-browser cannot run, its own help cannot either: the commands of Tabrika's driver instead
+      if (browser instanceof OwnDriver)
+        console.log(`\n${(await import('../driver/commands.ts')).driverHelp().join('\n')}`);
       return 0;
     case 'name':
       console.log(agent);
@@ -889,7 +842,7 @@ async function main(args: string[]): Promise<number> {
     }
     case 'done': {
       const closed = (await relay.withBrowser()) ? await relay.done(agent) : 0;
-      browser.end();
+      await browser.end();
       rmSync(join(config.home, 'agents', `${agent}.connected`), { force: true });
       console.log(`tabrika: closed your ${closed} tab(s) and ended your session (${agent})`);
       return 0;
@@ -921,10 +874,11 @@ async function main(args: string[]): Promise<number> {
   mkdirSync(dirname(connectedTo), { recursive: true, mode: 0o700 });
   const current = connectionOf(status);
   const before = existsSync(connectedTo) ? readFileSync(connectedTo, 'utf8') : '';
-  if (!browser.isRunning()) browser.begin();
-  else if (before !== current) {
-    browser.end();
-    browser.begin();
+  // Tabrika's own driver follows its connection itself: of commands begun together, none ends another's new host
+  if (!(await browser.isRunning())) await browser.begin();
+  else if (before !== current && browser.followsConnection !== true) {
+    await browser.end();
+    await browser.begin();
   }
   writeFileSync(connectedTo, current);
   // A paired agent's files cross to the person's computer through the relay (0.15.0), local or through the tunnel:
@@ -949,8 +903,10 @@ async function main(args: string[]): Promise<number> {
     run: (args) => browser.run(args),
     relayUp: async () => hasBrowser(await relay.ensure()),
     reconnect: async () => {
-      browser.end();
-      browser.begin();
+      // a host of Tabrika's own driver whose connection dropped has ended by itself: the one there now may be another
+      // command's, just begun
+      if (browser.followsConnection !== true) await browser.end();
+      await browser.begin();
       const now = await relay.status();
       if (now !== undefined) writeFileSync(connectedTo, connectionOf(now));
     },
@@ -960,7 +916,9 @@ async function main(args: string[]): Promise<number> {
             const allTabs = process.env.TABRIKA_TABS === 'all';
             const word = async () => (await relay.status())?.agent?.word?.[allTabs ? 'all' : 'own'];
             const why = await notAllowed(said, tries, { agent, allTabs, word });
-            if (why !== undefined) browser.end(); // the next command connects anew
+            // the next command connects anew. A host of the own driver, which holds no connection now, ends by itself
+            // a while after its last command: another command of the agent may be waiting on it for the same click
+            if (why !== undefined && browser.followsConnection !== true) await browser.end();
             return why;
           },
         }

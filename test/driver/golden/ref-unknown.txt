@@ -1,0 +1,38 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["click","@e99"]
+! ✗ Unknown ref: e99
+= 1
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e1]
+> - textbox "Email" [ref=e5]
+> - checkbox "I agree" [checked=false, ref=e2]
+> - combobox "Plan" [expanded=false, ref=e6]: Free
+>   - option "Free" [selected, ref=e7]
+>   - option "Pro" [ref=e8]
+> - button "Send" [ref=e3]
+> - link "Next page" [ref=e4]
+= 0
+$ ["click","@e99"]
+! ✗ Unknown ref: e99
+= 1
+$ ["click","e99"]
+! ✗ Unknown ref: e99
+= 1
+$ ["click","ref=e99"]
+! ✗ Unknown ref: e99
+= 1
+$ ["click","@e0"]
+! ✗ Unknown ref: e0
+= 1
+$ ["click","@E1"]
+! ✗ Element not found: @E1. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["click","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["click","xpath=//nothing"]
+! ✗ Element not found: xpath=//nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1

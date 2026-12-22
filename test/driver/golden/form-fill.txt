@@ -1,0 +1,39 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e1]
+> - textbox "Email" [ref=e5]
+> - checkbox "I agree" [checked=false, ref=e2]
+> - combobox "Plan" [expanded=false, ref=e6]: Free
+>   - option "Free" [selected, ref=e7]
+>   - option "Pro" [ref=e8]
+> - button "Send" [ref=e3]
+> - link "Next page" [ref=e4]
+= 0
+$ ["fill","@e5","ana@example.com"]
+> ✓ Done
+= 0
+$ ["check","@e2"]
+> ✓ Done
+= 0
+$ ["select","@e6","Pro","--by","label"]
+> ✓ Done
+= 0
+$ ["click","@e3"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> sent
+= 0
+$ ["snapshot","-i"]
+> - heading "Sign up" [level=1, ref=e1]
+> - textbox "Email" [ref=e5]: ana@example.com
+> - checkbox "I agree" [checked=true, ref=e2]
+> - combobox "Plan" [expanded=false, ref=e6]: Pro
+>   - option "Free" [ref=e7]
+>   - option "Pro" [selected, ref=e8]
+> - button "Send" [ref=e3]
+> - link "Next page" [ref=e4]
+= 0
