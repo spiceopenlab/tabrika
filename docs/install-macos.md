@@ -17,7 +17,7 @@ No Homebrew? Get it at [brew.sh](https://brew.sh) first.
 ## What the install does
 
 ```sh
-npx --yes tabrika@0.25.0 install chrome
+npx --yes tabrika@0.25.1 install chrome
 ```
 
 1. **It checks first, and changes nothing yet:** Node, git, agent-browser, the browser and its version, and the port
@@ -73,7 +73,7 @@ Agents see the `tabrika` skill from their next session: one already running load
 
 ## With an agent
 
-`npx --yes tabrika@0.25.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders and
+`npx --yes tabrika@0.25.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders and
 the fingerprint of each release key the package carries (the npm page says the same). The install waits up to 10 minutes
 for your clicks, so the agent starts it in the background or with a longer timeout. It never clicks in the browser for
 you.

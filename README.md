@@ -52,7 +52,7 @@ brew install git node agent-browser
 1. **Install.** This line first checks the Mac and says at once all that is missing:
 
    ```sh
-   npx --yes tabrika@0.25.0 install chrome
+   npx --yes tabrika@0.25.1 install chrome
    ```
 
 2. **Make the clicks it shows** on the browser's extensions page: turn on **Developer mode**, and leave it on; click **Load
@@ -76,7 +76,7 @@ npm.cmd install --global agent-browser
 1. **Install.** This line first checks the PC and says at once all that is missing:
 
    ```powershell
-   npx.cmd --yes tabrika@0.25.0 install chrome
+   npx.cmd --yes tabrika@0.25.1 install chrome
    ```
 
 2. **Make the clicks it shows** in the browser: type `chrome://extensions` in the address bar; turn on **Developer mode**,
@@ -92,7 +92,7 @@ to remove it.
 
 Give this to a coding agent (Claude Code, Codex, any agent with a shell), on a Mac or on Windows:
 
-> Install Tabrika on this computer: run `npx --yes tabrika@0.25.0 guide` (`npx.cmd` for `npx` in PowerShell) and follow
+> Install Tabrika on this computer: run `npx --yes tabrika@0.25.1 guide` (`npx.cmd` for `npx` in PowerShell) and follow
 > what it prints. Ask me before you install anything else, tell me the clicks to make in the browser, and wait for them.
 
 The guide installs nothing: it prints the steps for this computer, with its own folders.

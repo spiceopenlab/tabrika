@@ -66,6 +66,50 @@ describe('a command on a lost connection', () => {
     }
   });
 
+  it('reads "never sent" in the error of the driver itself, its --json too', async () => {
+    const away = 'CDP connection failed: CDP WebSocket connect failed: IO error: Connection refused (os error 61)';
+    for (const answer of [
+      { status: 1, stdout: '', stderr: `✗ ${away}\n` },
+      { status: 1, stdout: '', stderr: `⚠ an older daemon was closed\n✗ Auto-launch failed: ${away}\n` },
+      { status: 1, stdout: `{"success":false,"data":null,"error":"${away}"}\n`, stderr: '' },
+    ]) {
+      const { fake, log } = connection([answer, ok]);
+      assert.deepEqual(await runResuming(['click', '@e1'], fake), ok);
+      assert.equal(log.runs, 2);
+    }
+  });
+
+  it("never runs a click again on a page's words", async () => {
+    for (const words of ['not connected', 'connection refused', 'server response: 503', 'no browser is connected']) {
+      for (const answer of [
+        { status: 1, stdout: '', stderr: `✗ A JavaScript alert dialog is blocking the page: "${words}"\n` },
+        { status: 1, stdout: '', stderr: `✗ Evaluation error: Error: ${words}\n` },
+        { status: 1, stdout: '', stderr: `✗ Element is covered by <div>\n✗ ${words}\n` },
+        { status: 1, stdout: `${words}\n`, stderr: '✗ Element not found: #t\n' },
+        { status: 1, stdout: JSON.stringify({ success: false, error: `covered by "${words}"` }), stderr: '' },
+      ]) {
+        const { fake, log } = connection([answer, ok]);
+        assert.equal((await runResuming(['click', '@e1'], fake)).status, 1);
+        assert.equal(log.runs, 1, `${words}: ${JSON.stringify(answer)}`);
+      }
+    }
+  });
+
+  it('never runs a batch again, whatever the error says', async () => {
+    for (const argv of [
+      ['batch', 'click @e1', 'get text @e2'],
+      ['--json', 'batch', 'click @e1'],
+    ]) {
+      for (const answer of [refused, closed, { status: 1, stdout: 'Status: not connected\n', stderr: '✗ failed\n' }]) {
+        const { fake, log } = connection([answer, ok]);
+        const result = await runResuming(argv, fake);
+        assert.equal(log.runs, 1, argv.join(' '));
+        assert.equal(log.reconnects, 1);
+        assert.match(result.stderr, /Check the page before trying again/);
+      }
+    }
+  });
+
   it('waits for a restarting relay before reconnecting', async () => {
     const { fake, log } = connection([closed, ok], [false, false, true]);
     assert.deepEqual(await runResuming(['get', 'url'], fake), ok);

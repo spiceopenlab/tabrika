@@ -151,6 +151,6 @@ extension attaches again, up to ten times with growing waits; a page that drops 
 left to the other extension ([How it works](../README.md#how-it-works)), and a reload or another page starts the count over. When the relay or a browser restarts, the agent's next
 command reconnects, up to ten times (about 30 s), to the browser it works in; the relay gives its tabs back the look
 it set (phone or desktop format, colours, user agent), kept in `~/.tabrika/memory.json`, and runs again a command that
-only reads or never reached the page. A click or a key that may have reached the page is never repeated: the agent is
-told to check the page. An update restarts the relay only once no agent is at work (none connected, or all silent for
+only reads or never reached the page. A click or a key that may have reached the page, and a `batch`, is
+never repeated: the agent is told to check the page. An update restarts the relay only once no agent is at work (none connected, or all silent for
 10 minutes).

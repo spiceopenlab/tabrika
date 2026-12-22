@@ -48,10 +48,10 @@ $env:TABRIKA_AGENT = 'research-1'                    # a variable first, on its 
 - **No web page loads** (`waiting for the page to start navigating`), most often just after an install: ask the person to
   restart the browser once, then run the command again.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.25.0 guide` (`npx.cmd` in PowerShell) and follow what it prints, the steps for that computer with
+  `npx --yes tabrika@0.25.1 guide` (`npx.cmd` in PowerShell) and follow what it prints, the steps for that computer with
   its own folders (the README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you
   install a tool (Homebrew on a Mac; Node and Git for Windows from their own installers on Windows); start
-  `npx --yes tabrika@0.25.0 install chrome` (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as
+  `npx --yes tabrika@0.25.1 install chrome` (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as
   it waits for the person's clicks; tell the person the clicks it prints and wait for them, never make them yourself;
   then open a first page, which asks them to click Allow once. On Windows, never as administrator, and never turn off an
   antivirus, unblock files or change the execution policy. When it says it `cannot be installed from inside this app`,

@@ -5,6 +5,14 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.25.1 (2026-12-22)
+
+- **A click is never made twice because of a page's words.** When a command fails and its answer holds words such as "not
+  connected", `tabrika` took it for a lost connection, even when the words were the page's own, and ran the command again,
+  up to ten times. A failed `batch` could so repeat its clicks and its sends. Now only the error of the driver itself, at
+  its start, says that a command never reached the page, and a `batch` is never run again by itself: `tabrika` gets the
+  connection back and tells the agent to check the page first. Versions up to 0.25.0 have this fault.
+
 ## 0.25.0 (2026-12-22)
 
 - **Agents on a Windows PC with Smart App Control on can browse.** Windows blocks agent-browser there, as its makers do

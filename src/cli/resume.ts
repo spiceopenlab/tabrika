@@ -6,9 +6,13 @@
 /** agent-browser's errors when the relay, the browser or the tab's debugging went away. */
 export const CONNECTION_LOST =
   /CDP connection|connection (closed|reset|refused)|not connected|no browser is connected|Target closed|detached|no response came back|server response: 503/i;
-/** The errors that say the command never reached the page: any command may then run again. A connection that closed
- * or was lost is not one of them: it may have closed after the click reached the page. */
-const NOT_SENT = /connection refused|not connected|no browser is connected|server response: 503/i;
+/** The errors that say the command never reached the page: it may then run again. A connection that closed or was lost
+ * is not one of them: it may have closed after the click reached the page. Read at the start of the error alone
+ * (`errorOf`): further on it may give a page's words, and a page can say "not connected" too. */
+const NOT_SENT =
+  /^(?:Auto-launch failed: )?(?:CDP connection failed: .*(?:connection refused|server response: 503)|connection refused|(?:browser )?not connected|no browser is connected|server response: 503)/i;
+/** Never run again by itself: some of its steps may have reached the page before one failed. */
+const BATCH = 'batch';
 /** How long each try waits before reconnecting. */
 export const RECONNECT_WAITS_MS = [250, 500, 1000, 2000, 3000, 4000, 5000, 5000, 5000, 5000];
 /** Commands that only read the page or go to an address: safe to run again once the connection is back. */
@@ -36,12 +40,25 @@ export interface Connection {
   sleep(ms: number): Promise<void>;
 }
 
+/** What the driver itself says went wrong: the first line it marks as an error, or the `error` of its `--json`. */
+function errorOf({ stdout, stderr }: Result): string {
+  const lines = stderr.split('\n');
+  const line = lines.find((each) => each.startsWith('✗ ')) ?? lines.find((each) => each.trim() !== '');
+  if (line !== undefined) return line.replace(/^✗ /, '');
+  try {
+    const { error } = JSON.parse(stdout) as { error?: unknown };
+    return typeof error === 'string' ? error : '';
+  } catch {
+    return '';
+  }
+}
+
 const lost = ({ status, stdout, stderr }: Result): boolean => status !== 0 && CONNECTION_LOST.test(stdout + stderr);
 
 /** Runs the command, and on a lost connection reconnects and runs it again when that is safe: a command that only
- * reads or goes to an address, or any command that never reached the page. A click or a key that may have reached it
- * is not repeated blindly: the agent gets its connection back and a word to check the page. A name the person has not
- * allowed is told so at once. */
+ * reads or goes to an address, or one that never reached the page. A click or a key that may have reached it, and a
+ * batch, is not repeated blindly: the agent gets its connection back and a word to check the page. A name the person
+ * has not allowed is told so at once. */
 export async function runResuming(argv: string[], connection: Connection): Promise<Result> {
   const command = argv.find((arg) => !arg.startsWith('-')) ?? '';
   const own = (line: string): string => connection.own?.(line) ?? line;
@@ -50,7 +67,7 @@ export async function runResuming(argv: string[], connection: Connection): Promi
     if (!lost(result)) return result;
     const why = await connection.notAllowed?.(result.stdout + result.stderr, tries + 1);
     if (why !== undefined) return { ...result, stderr: `${own(why)}\n` };
-    const again = REPEATABLE.has(command) || NOT_SENT.test(result.stdout + result.stderr);
+    const again = !argv.includes(BATCH) && (REPEATABLE.has(command) || NOT_SENT.test(errorOf(result)));
     await connection.sleep(wait);
     if (!(await connection.relayUp())) continue; // the relay is restarting: wait longer
     await connection.reconnect();
