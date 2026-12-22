@@ -166,15 +166,28 @@ public issue for it.
   refused. It reaches the relay as agent-browser does, and the relay's headers, its token among them, are in the
   host's environment alone, never in its arguments or a file, and nothing it starts inherits them. It sends only
   methods `src/relay/policy.ts` already allows, and adds none to it (a test checks every method of its list, and every
-  one the tests' Chrome received); the relay judges each again. Two things are read in a JavaScript world of the
-  driver's own in the page, which the page's scripts cannot reach: the point a click lands on, and the check that no
-  other element covers it there, so a page that rewrites the functions they are read with changes neither. That is
-  all: the page's content stays the page's, which may move or cover an element after the check, and the rest of what
-  the driver reads (a snapshot, text, a title) is what the page shows. Its files, that one and the labels of its tabs, are in Tabrika's folder, never in the code
+  one the tests' Chrome received); the relay judges each again. The point a click lands on, and the check that no other
+  element covers it there, are read in a JavaScript world of the driver's own in the page, which the page's scripts
+  cannot reach, so a page that rewrites the functions they are read with changes neither. Since 0.26.0 so are the
+  elements of a snapshot, those a selector or `find` names, and what is read of each (up to 0.25.1 a page could have a
+  snapshot show a button that was not there); the scripts an agent runs itself (`eval`, `wait --fn`) stay in the page's
+  world. The page's content is still the page's, which may move or cover an element after the check. The pages `read
+  <url>` fetches, the text `clipboard write` puts there, and what `state`, `a11y` and `vitals` read go through that world
+  too, so the page the tab shows learns nothing of them. `read <url>` follows no redirect from a public site to an
+  address of this computer or its network. What an agent sets for its pages (routes, offline, a recording) is never set on
+  a tab of the person's own; what a command run in such a tab sets there is taken back as the agent leaves it. A dialog
+  there is the person's: the driver answers one only at a `dialog` command run in that tab (up to 0.25.1 it answered the
+  tab's alerts, and its "leave this page?", once the agent had looked at the tab). Two things outlast it: a place given with `set geo` ends only once no agent
+  is in that tab, and a page that got a click or a key takes itself for the one with the focus until the person opens
+  the tab and leaves it, as the browser has no way to take that back. A password, or a header that signs in, is for one site. It goes with what the agent opens there and with what
+  a document of that site asks of it, as the browser says whose document asks: never with a request of another site's
+  page, nor past a redirect to another site; and the browser is never given the password, which it would keep for the
+  person's tabs. A saved state, a trace, a profile and a HAR are new files the person alone can read, put in place of
+  what was at the path, a link included. A saved state holds the sign-in it was asked for: whoever has the file has that sign-in. Its files, that one and the labels of its tabs, are in Tabrika's folder, never in the code
   folder; a paired agent's sit beside its token file, in the `.tabrika-<agent>` folder next to it. A command
   reads only the caller's own `AGENT_BROWSER_DEFAULT_TIMEOUT` and screenshot settings, sent with each call by name; the
   default folder of screenshots and the pictures in it are yours alone (700 and 600). It ends at `tabrika done`, when the relay closes its connection, after
-  30 minutes with no command, a minute after its last command while it holds no connection to the relay, once its file
+  30 minutes with no command (2 hours while it records), a minute after its last command while it holds no connection to the relay, once its file
   is gone or names another host, and when a `tabrika` of another version, or for another connection, replaces it.
 - **Signed updates only.** An installed copy updates itself only to a release tag that is that version's own tag
   object, signed with an SSH key in the `release-signers.txt` the installed copy already holds (checked by

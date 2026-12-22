@@ -1,0 +1,40 @@
+$ ["open","{origin}/drag"]
+> ✓ Drag
+>   {origin}/drag
+= 0
+$ ["eval","document.querySelector('#knob').textContent = ''; 1"]
+> 1
+= 0
+$ ["screenshot","#knob","base.png"]
+> ✓ Screenshot saved to base.png
+= 0
+$ ["diff","screenshot","-b","base.png","-s","#knob"]
+> ✓ Images match (0% difference)
+>   0 different / 10000 total pixels
+= 0
+$ ["eval","document.querySelector('#knob').style.background = 'linear-gradient(to right, red 50%, #ddd 50%)'; 1"]
+> 1
+= 0
+$ ["diff","screenshot","-b","base.png","-s","#knob","-o","d.png"]
+> ✗ 50.00% pixels differ
+>   Diff image: d.png
+>   5000 different / 10000 total pixels
+= 0
+$ ["diff","screenshot"]
+! Missing arguments for: diff screenshot
+! Usage: agent-browser diff screenshot --baseline <file>
+= 1
+$ ["diff","screenshot","-b","base.png","-t","x"]
+! Invalid threshold value: x
+! Usage: agent-browser diff screenshot --threshold <0-1>
+= 1
+$ ["diff","screenshot","-b","missing.png"]
+! ✗ Failed to read baseline: No such file or directory (os error 2)
+= 1
+$ ["diff","screenshot","-b","note.txt"]
+! ✗ Failed to decode baseline image: The image format could not be determined
+= 1
+$ ["diff","screenshot","-b","base.png","--bogus"]
+! Unknown flag: --bogus
+! Usage: agent-browser diff screenshot --baseline <file> [--output <file>] [--threshold <0-1>] [--selector <sel>] [--full/-f]
+= 1

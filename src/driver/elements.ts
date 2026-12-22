@@ -3,10 +3,13 @@
 // usage lines and refusals (test/driver/golden). Each finds its element through refs.ts, the one way a target is
 // resolved; snapshot.ts and input.ts do the work. Registered in commands.ts.
 import { flagValue, has } from './args.ts';
+import type { BasicSession } from './basics.ts';
+import { deltaOf, keepLast } from './delta.ts';
 import * as input from './input.ts';
-import { done, NotYet, printed, refused } from './output.ts';
-import { type Resolved, refNumber, resolve } from './refs.ts';
-import { snapshot } from './snapshot.ts';
+import { done, Failure, oneLine, printed, refused } from './output.ts';
+import { BUTTONS } from './pointer.ts';
+import { callOn, type Resolved, refNumber, resolve } from './refs.ts';
+import { readPage } from './snapshot.ts';
 import type { Call, Command, Output, Tab } from './types.ts';
 
 /** A command's usage refusal when a word it needs is missing. */
@@ -33,10 +36,12 @@ function onElement(
   usage: string,
   flags: Readonly<Record<string, 'switch' | 'value'>>,
   act: (tab: Tab, element: Resolved, target: string, call: Call) => Promise<unknown>,
+  dashWords = false,
 ): Command {
   return {
     usage,
     flags,
+    dashWords,
     async run(call, session) {
       const [target] = call.words;
       if (target === undefined || target === '') return missing(name, usage);
@@ -52,48 +57,91 @@ function onElement(
   };
 }
 
-/** The modifiers `--modifiers` names (`control,shift`, `control+shift`), as the bits of an event. */
-function modifiersOf(call: Call): number {
-  const given = flagValue(call, '--modifiers');
-  if (given === undefined || given === '') return 0;
-  const names: Readonly<Record<string, string>> = {
-    alt: 'Alt',
-    control: 'Control',
-    ctrl: 'Control',
-    meta: 'Meta',
-    cmd: 'Meta',
-    command: 'Meta',
-    shift: 'Shift',
-  };
-  return input.bits(
-    given.split(/[,+]/).map((word) => {
-      const name = names[word.trim().toLowerCase()];
-      if (name === undefined) throw new NotYet(`--modifiers ${word}`, '0.26.0');
-      return name;
-    }),
-  );
+/** The modifiers `--modifiers` takes, by the names agents give them. */
+const MODIFIER_NAMES: Readonly<Record<string, string>> = {
+  alt: 'Alt',
+  control: 'Control',
+  ctrl: 'Control',
+  meta: 'Meta',
+  cmd: 'Meta',
+  command: 'Meta',
+  shift: 'Shift',
+};
+
+/** What `--modifiers` names (`control,shift`, `control+shift`). */
+const modifierWords = (call: Call): string[] => {
+  const given = flagValue(call, '--modifiers') ?? '';
+  return given === '' ? [] : given.split(/[,+]/).map((word) => word.trim().toLowerCase());
+};
+
+const DBLCLICK_FLAGS = { '--button': 'value', '--modifiers': 'value', '--human': 'switch' } as const;
+const CLICK_FLAGS = { ...DBLCLICK_FLAGS, '--new-tab': 'switch' } as const;
+
+/** Runs in the page: where a link goes; null for any other element. */
+function linkOf(this: Element): string | null {
+  return this.hasAttribute('href') ? String((this as HTMLAnchorElement).href ?? '') || null : null;
 }
 
-const CLICK_FLAGS = {
-  '--button': 'value',
-  '--modifiers': 'value',
-  '--new-tab': 'switch',
-  '--human': 'switch',
-} as const;
+/** Where a link may take a new tab: a page of the web, or an empty one. The address is the page's to choose, so a file
+ * of the person's, a script or a page of the browser's own is refused. */
+const OPENS = /^(https?:\/\/|about:blank$)/i;
+
+/** `click <link> --new-tab`: its page opens in a new tab, which becomes the current one; it says the page's address. */
+async function openedLink(call: Call, session: BasicSession): Promise<Output> {
+  const [target = ''] = call.words;
+  const from = await session.tabs.current();
+  const element = await resolve(from, target);
+  // the page chose the address: who it is decides whether a sign-in goes with it
+  const frames = await from.frames?.now();
+  const by = (element.frame === undefined ? frames?.values().next().value : frames?.get(element.frame))?.origin ?? '';
+  let href: string | null;
+  try {
+    href = await callOn<string | null>(from, element.objectId, linkOf);
+  } finally {
+    input.done(from, element);
+  }
+  if (href === null) {
+    throw new Failure(`Element '${target}' does not have an href attribute. --new-tab only works on links.`);
+  }
+  if (!OPENS.test(href)) {
+    const kind = oneLine(href.split(':', 1)[0] ?? '').slice(0, 40);
+    throw new Failure(`Element '${target}' links to a ${kind}: address. --new-tab only opens http and https ones.`);
+  }
+  const tab = await session.tabs.go(href, await session.tabs.opened(), by);
+  const { url } = await tab.where();
+  return { ...printed(oneLine(url)), data: { clicked: target, newTab: true, url } };
+}
 
 /** `click` and `dblclick`: the pointer presses the element once or twice, where a person would. */
-const clicking = (name: 'click' | 'dblclick', count: number): Command =>
-  onElement(name, USAGE[name], CLICK_FLAGS, async (tab, element, target, call) => {
-    if (has(call, '--new-tab')) throw new NotYet(`${name} --new-tab`, '0.26.0');
+function clicking(name: 'click' | 'dblclick', count: number): Command {
+  const flags = name === 'click' ? CLICK_FLAGS : DBLCLICK_FLAGS;
+  const pointed = onElement(name, USAGE[name], flags, async (tab, element, target, call) => {
+    const modifiers = input.bits(modifierWords(call).map((word) => MODIFIER_NAMES[word] ?? ''));
     const button = flagValue(call, '--button') ?? 'left';
-    if (!Object.hasOwn(input.BUTTONS, button)) throw new NotYet(`${name} --button ${button}`, '0.26.0');
-    await input.click(tab, element, target, { button, count, modifiers: modifiersOf(call) });
+    await input.click(tab, element, target, { button, count, modifiers, human: has(call, '--human') });
   });
+  return {
+    ...pointed,
+    async run(call, session) {
+      const usage = `Usage: agent-browser ${USAGE[name]}`;
+      const button = flagValue(call, '--button') ?? 'left';
+      if (!Object.hasOwn(BUTTONS, button)) {
+        return refused(`Unknown mouse button '${button}'. Use left, right, middle, back, or forward`, usage);
+      }
+      const unknown = modifierWords(call).find((word) => !Object.hasOwn(MODIFIER_NAMES, word));
+      if (unknown !== undefined) {
+        return refused(`Unknown modifier '${unknown}'. Use alt, control, meta, or shift`, usage);
+      }
+      if (has(call, '--new-tab') && call.words[0]) return openedLink(call, session as BasicSession);
+      return pointed.run(call, session);
+    },
+  };
+}
 
 /** The words after the target, as one text. */
 const textOf = (call: Call): string => call.words.slice(1).join(' ');
 
-/** `snapshot [-i] [-c] [-d <n>] [-s <css>]`. */
+/** `snapshot [-i] [-c] [-d <n>] [-s <css>] [-u] [--delta] [--full]`. */
 const SNAPSHOT: Command = {
   usage: USAGE.snapshot,
   flags: {
@@ -111,9 +159,6 @@ const SNAPSHOT: Command = {
     '--full': 'switch',
   },
   async run(call, session) {
-    for (const later of ['-u', '--urls', '--delta', '--full']) {
-      if (has(call, later)) throw new NotYet(`snapshot ${later}`, '0.26.0');
-    }
     let depth: number | undefined;
     if (has(call, '-d', '--depth')) {
       const given = flagValue(call, '-d', '--depth') ?? '';
@@ -125,19 +170,26 @@ const SNAPSHOT: Command = {
     }
     const selector = flagValue(call, '-s', '--selector');
     const tab = await session.tabs.current();
-    const lines = await snapshot(tab, {
+    const options = {
       interactive: has(call, '-i', '--interactive'),
       compact: has(call, '-c', '--compact'),
+      urls: has(call, '-u', '--urls'),
       ...(depth === undefined ? {} : { depth }),
       ...(selector === undefined ? {} : { selector }),
-    });
-    return printed(...lines);
+    };
+    const read = await readPage(tab, options);
+    read.keep();
+    const { now, before } = keepLast(tab, read, options);
+    if (!has(call, '--delta')) return printed(...read.lines);
+    const { lines, data } = deltaOf(now, before, has(call, '--full'));
+    return { ...printed(...lines), data: { origin: (await tab.where()).url, snapshot: data } };
   },
 };
 
 /** `press <key>`: a key, or a chord (`Control+Shift+ArrowLeft`), to the focused element. */
 const PRESS: Command = {
   usage: USAGE.press,
+  dashWords: true,
   async run(call, session) {
     const [key] = call.words;
     if (key === undefined || key === '') return missing(call.name, USAGE.press);
@@ -151,6 +203,7 @@ const PRESS: Command = {
 const SELECT: Command = {
   usage: USAGE.select,
   flags: { '--by': 'value' },
+  dashWords: true,
   async run(call, session) {
     const [target, ...values] = call.words;
     if (target === undefined || target === '' || values.length === 0) return missing('select', USAGE.select);
@@ -205,8 +258,12 @@ const SCROLL: Command = {
   },
 };
 
-const FILL = onElement('fill', USAGE.fill, {}, (tab, element, target, call) =>
-  input.fill(tab, element, target, textOf(call)),
+const FILL = onElement(
+  'fill',
+  USAGE.fill,
+  {},
+  (tab, element, target, call) => input.fill(tab, element, target, textOf(call)),
+  true,
 );
 
 const TYPE = onElement(
@@ -220,6 +277,7 @@ const TYPE = onElement(
       delayMs: Number.isFinite(delay) && delay > 0 ? delay : 0,
     });
   },
+  true,
 );
 
 const HOVER = onElement('hover', 'hover <selector>', {}, (tab, element, target) =>

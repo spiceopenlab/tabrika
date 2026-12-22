@@ -121,6 +121,64 @@ describe('the element commands of tabrika on its own driver', withChrome, () => 
     assert.deepEqual(await rig.cli(['click', '#decoy'], agent), ok('✓ Done\n'));
     assert.deepEqual(await rig.cli(['get', 'title'], agent), ok('decoy\n'));
   });
+
+  it("says of a page what is in it, whatever its scripts put in the place of the browser's own", async () => {
+    const agent = 'el-forge';
+    const said = async (...args: string[]) => {
+      const { code, stdout, stderr } = await rig.cli(args, agent);
+      return `${code} ${stdout}${stderr}`;
+    };
+    const asked = [
+      ['snapshot'],
+      ['snapshot', '-i'],
+      ['snapshot', '-s', '#tile'],
+      ['read'],
+      ['get', 'text', '#tile'],
+      ['get', 'html', '#send'],
+      ['get', 'attr', '#send', 'id'],
+      ['get', 'value', '#email'],
+      ['get', 'count', 'button'],
+      ['get', 'count', 'xpath=//button'],
+      ['is', 'visible', '#gone'],
+      ['is', 'enabled', '#off'],
+      ['is', 'checked', '#agree'],
+      ['find', 'text', 'Tile', 'text'],
+      ['find', 'first', 'button', 'text'],
+      ['find', 'nth', '-1', 'button', 'text'],
+      ['click', '#tile'],
+      ['get', 'title'],
+      ['find', 'text', 'Send', 'click'],
+      ['get', 'title'],
+      ['check', '#agree'],
+      ['fill', '#email', 'bo@example.com'],
+      ['is', 'checked', '#agree'],
+      ['get', 'value', '#email'],
+    ];
+    const answers = async (page: string): Promise<string[]> => {
+      assert.equal((await rig.cli(['open', page], agent)).code, 0);
+      const all: string[] = [];
+      // a ref's number goes on from one page to the next
+      for (const args of asked) all.push(`${args.join(' ')}: ${(await said(...args)).replace(/ref=e\d+/g, 'ref')}`);
+      return all;
+    };
+    const honest = await answers(`${origin}/forges?honest`);
+    assert.match(honest[0] ?? '', /clickable \[cursor:pointer, onclick\]/);
+    assert.deepEqual(honest.slice(-2), ['is checked #agree: 0 true\n', 'get value #email: 0 bo@example.com\n']);
+    assert.deepEqual(await answers(`${origin}/forges`), honest);
+  });
+
+  it("reads the value a page's own script gives an element that has none", async () => {
+    const agent = 'el-kinds';
+    assert.equal((await rig.cli(['open', `${origin}/form`], agent)).code, 0);
+    const script = `customElements.define('my-field', class extends HTMLElement { get value() { return 'made'; } });
+      document.body.append(document.createElement('my-field'));
+      document.querySelector('h1').value = 'given'; 1`;
+    assert.equal((await rig.cli(['eval', script], agent)).code, 0);
+    assert.deepEqual(await rig.cli(['get', 'value', 'my-field'], agent), ok('made\n'));
+    assert.deepEqual(await rig.cli(['get', 'value', 'h1'], agent), ok('given\n'));
+    assert.deepEqual(await rig.cli(['get', 'value', 'form'], agent), ok('\n'));
+  });
+
   it('fills a field in a shadow root, an open one and a closed one', async () => {
     const agent = 'el-shadow';
     assert.equal((await rig.cli(['open', `${origin}/shadow`], agent)).code, 0);

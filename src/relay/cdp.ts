@@ -52,12 +52,11 @@ export function parseRequest(data: RawData): CdpRequest | undefined {
   return sessionId === undefined ? request : { ...request, sessionId };
 }
 
-/** The CDP error for anything thrown. chrome.debugger reports a CDP error as JSON in the error's message. */
-export function toCdpError(error: unknown): CdpErrorBody {
-  if (error instanceof CdpError) return { code: error.code, message: error.message };
-  const message = error instanceof Error ? error.message : String(error);
+/** The browser's own error in what was thrown, when that is what it is: chrome.debugger gives it as JSON in the error's
+ * message. A debugger that was lost, an extension that left and one that gave no answer in time are said in plain words. */
+export function browserError(error: unknown): CdpErrorBody | undefined {
   try {
-    const parsed: unknown = JSON.parse(message);
+    const parsed: unknown = JSON.parse(messageOf(error));
     if (typeof parsed === 'object' && parsed !== null && 'message' in parsed && typeof parsed.message === 'string') {
       return {
         code: 'code' in parsed && typeof parsed.code === 'number' ? parsed.code : -32000,
@@ -67,7 +66,15 @@ export function toCdpError(error: unknown): CdpErrorBody {
   } catch {
     // not JSON: a plain message
   }
-  return { code: -32000, message };
+  return undefined;
+}
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** The CDP error for anything thrown. */
+export function toCdpError(error: unknown): CdpErrorBody {
+  if (error instanceof CdpError) return { code: error.code, message: error.message };
+  return browserError(error) ?? { code: -32000, message: messageOf(error) };
 }
 
 export function stringParam(params: Params, name: string): string {

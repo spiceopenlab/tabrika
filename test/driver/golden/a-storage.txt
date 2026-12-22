@@ -1,0 +1,70 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["storage","local"]
+> No storage entries
+= 0
+$ ["storage","local","set","b","two words"]
+> ✓ Done
+= 0
+$ ["storage","local","set","a","1"]
+> ✓ Done
+= 0
+$ ["storage","local"]
+> a: 1
+> b: two words
+= 0
+$ ["storage","local","get","a"]
+> a: 1
+= 0
+$ ["storage","local","b"]
+> b: two words
+= 0
+$ ["storage","local","get","none"]
+> none: null
+= 0
+$ ["storage","session"]
+> No storage entries
+= 0
+$ ["storage","local","--json"]
+> {"success":true,"data":{"data":{"a":"1","b":"two words"}},"error":null}
+= 0
+$ ["storage","local","get","none","--json"]
+> {"success":true,"data":{"key":"none","value":null},"error":null}
+= 0
+$ ["storage","session","set","s","2","--json"]
+> {"success":true,"data":{"set":true},"error":null}
+= 0
+$ ["storage","session","clear","--json"]
+> {"success":true,"data":{"cleared":true},"error":null}
+= 0
+$ ["storage","local","clear"]
+> ✓ Storage cleared
+= 0
+$ ["storage","local"]
+> No storage entries
+= 0
+$ ["storage"]
+! Missing arguments for: storage
+! Usage: agent-browser storage <local|session> [get [key] | set <key> <value> | clear | <key>]
+= 1
+$ ["storage","bogus"]
+! Unknown subcommand: bogus
+! Valid options: local, session
+= 1
+$ ["storage","local","set","a"]
+! Missing arguments for: storage local set
+! Usage: agent-browser storage <local|session> set <key> <value>
+= 1
+$ ["storage","local","get","v","w"]
+! Unexpected argument: w
+! Usage: agent-browser storage <local|session> [get [key] | set <key> <value> | clear | <key>]
+= 1
+$ ["open","about:blank"]
+> ✓ 
+>   about:blank
+= 0
+$ ["storage","local"]
+! ✗ Storage error: Uncaught
+= 1

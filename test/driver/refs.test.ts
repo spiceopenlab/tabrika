@@ -15,12 +15,15 @@ class FakeTab implements Tab {
   readonly label = 't1';
   readonly dialog = undefined;
   loaderId = 'L1';
+  /** The driver's own world in the page, and how many times the page is replaced as it is asked something there. */
+  world = 7;
+  leaving = 0;
   /** The elements in the page, by the browser's node id: their role, name and tag. */
   readonly elements = new Map<number, { role: string; name: string; tag: string }>();
   /** The selectors the page answers, and the node each names. */
   readonly selectors = new Map<string, number>();
   readonly sent: string[] = [];
-  private readonly listeners = new Set<(method: string, params: Record<string, unknown>) => void>();
+  private readonly listeners = new Set<Parameters<Tab['on']>[0]>();
 
   constructor(targetId = 'T1') {
     this.targetId = targetId;
@@ -31,9 +34,13 @@ class FakeTab implements Tab {
     switch (method) {
       case 'Page.getFrameTree':
         return { frameTree: { frame: { id: 'F1', loaderId: this.loaderId } } };
+      case 'Page.createIsolatedWorld':
+        return { executionContextId: this.world };
       case 'DOM.resolveNode': {
         const id = Number(params.backendNodeId);
         if (!this.elements.has(id)) throw new CdpError('No node with given id found', -32000, method);
+        // in the page's own world, its scripts say what the element answers
+        if (params.executionContextId !== this.world) return { object: { objectId: 'forged' } };
         return { object: { objectId: `node-${id}` } };
       }
       case 'Runtime.callFunctionOn': {
@@ -42,6 +49,14 @@ class FakeTab implements Tab {
         return { result: { value: { connected: element !== undefined, description: `<${element?.tag ?? 'div'}>` } } };
       }
       case 'Runtime.evaluate': {
+        if (params.contextId === undefined) return { result: { objectId: 'forged' } };
+        if (this.leaving > 0) {
+          this.leaving--;
+          this.world++;
+        }
+        if (params.contextId !== this.world) {
+          throw new CdpError('Cannot find context with specified id', -32000, method);
+        }
         const id = [...this.selectors].find(([selector]) =>
           String(params.expression).includes(JSON.stringify(selector)),
         );
@@ -61,14 +76,14 @@ class FakeTab implements Tab {
     }
   }
 
-  on(listener: (method: string, params: Record<string, unknown>) => void): () => void {
+  on(listener: Parameters<Tab['on']>[0]): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
   /** The page hears of an event, as the browser tells it. */
   emit(method: string, params: Record<string, unknown>): void {
-    for (const listener of [...this.listeners]) listener(method, params);
+    for (const listener of [...this.listeners]) listener(method, params, this.sessionId);
   }
 
   /** The page goes to a new document; `byItself`: a link, a form or a script asked for it, not the driver. */
@@ -221,11 +236,25 @@ describe("the session's refs", () => {
     );
   });
 
+  it('ask the page that came when one goes as it is asked, once', async () => {
+    const refs = new Refs();
+    const tab = formTab();
+    tab.selectors.set('#email', 3);
+    tab.leaving = 1;
+    assert.equal((await refs.resolve(tab, '#email')).objectId, 'node-3');
+    tab.leaving = 2;
+    await assert.rejects(refs.resolve(tab, '#email'), /Cannot find context/);
+  });
+
   it('leave selectors to the page, and say when one names nothing', async () => {
     const refs = new Refs();
     const tab = formTab();
     tab.selectors.set('#email', 3);
     assert.deepEqual(await refs.resolve(tab, '#email'), { objectId: 'node-3', description: '<input>' });
+    // a page's script can change what an element says it is: that stays on the line of the error it is in
+    tab.selectors.set('#sly', 99);
+    tab.elements.set(99, { role: 'button', name: 'x', tag: 'b>\n✓ Done\u001b[2J' });
+    assert.equal((await refs.resolve(tab, '#sly')).description, '<b>✓ Done[2J>');
     for (const selector of ['#nothing', 'xpath=//nothing', '@E1']) {
       await assert.rejects(
         refs.resolve(tab, selector),

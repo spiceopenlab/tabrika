@@ -90,20 +90,45 @@ folder when it finds agent-browser blocked (and removes it once it is not), and 
 refuses runs at once on the driver, which the agent never sees. `TABRIKA_DRIVER=own` runs it on any computer,
 `TABRIKA_DRIVER=agent-browser` keeps agent-browser. Everywhere else agent-browser stays.
 
-In 0.25.0 it has `open` (`goto`, `navigate`), `back`, `forward`, `reload`, `snapshot` (`-i`, `-c`, `-d`, `-s`), `click`,
-`dblclick`, `hover`, `focus`, `fill`, `type`, `press`, `select`, `check`, `uncheck`, `scroll`, `scrollintoview`, `get`
-(`text`, `html`, `value`, `attr`, `count`, `title`, `url`), `is` (`visible`, `enabled`, `checked`), `read`, `wait` (an
-element, `--text`, `--url`, `--load`, `--fn` or a time), `eval` (`-b`, `--stdin`), `screenshot` (`--full`, an
-element), `tab` (`new`, `list`, a tab's label, `close`, `keep live`), `dialog` (`accept`, `dismiss`, `status`),
-`session list`, `close` and `done`. `tabrika help` lists them with their flags, and any other command says it is not in
-the driver yet and which release brings it. 0.26.0 brings the rest: `console` and `errors`, `network` (requests, HAR,
-routes), `set` (viewport, device, media, geolocation, headers, offline), `pdf`, `record`, `upload`, `find`, frames,
-`cookies` and `storage`, `drag`, `mouse` and `keyboard`, `highlight`, `screenshot --annotate`, `batch` and the
-`--json` output.
+Since 0.26.0 it has every agent-browser command that works in a page; `tabrika help` lists them with their flags. What
+drives no page (`auth`, `chat`, `dashboard`, `install`, `plugin`, `profiles`, `skills`, `stream` and the like) is not in it,
+and says so. It differs from agent-browser on purpose where a page or a mistake could cost you something:
+
+- **Your own tabs** (`TABRIKA_TABS=all`): a route, a recording or `set offline` an agent starts in its tab never reaches
+  one of yours. Only a command run in your tab itself does, and what it sets there (a size, a route, a sign-in, an init
+  script, a recording) ends as the agent leaves the tab, for another one or at `tabrika done`. A dialog in your tab waits
+  for you: the agent answers it only with a `dialog accept` or `dialog dismiss` it runs there. `tab keep live` and `tab
+  keep frozen` are for the agent's own tabs.
+- **Cookies:** `cookies` and `cookies clear` take those of the page's own site, never those of a site it embeds, nor the
+  whole browser's.
+- **Sign-ins:** `set credentials`, and each header of `set headers` that signs in (`Authorization`, `Cookie`, an API key,
+  a token), are for one site: the one the tab shows then, or the first the agent opens when it shows none. For another
+  site the agent sets them again there. They go with what the agent opens on that site and with what the site's own pages
+  ask of it. What a page of another site asks of it goes without, and so do a request sent on to another site and a web
+  worker. On a site that hides where a visit comes from (`Referrer-Policy: no-referrer`), a link followed or a form sent
+  goes without too: `reload` or `open` signs the page a link leads to, but nothing signs that form. `set credentials` is HTTP Basic, and
+  the browser is never given the password to keep. Other headers go with every request of the tab.
+- **`state save` and `state load`:** the current page's site alone; `state load <path> <site>…` puts back another site the
+  agent names, and says what it left out. The file holds the site's sign-in: keep it as you keep a password.
+- **Files with something private in them** (a saved state, a trace, a profile, a HAR) are readable by you alone, and a link
+  at that path is replaced, not followed. On Windows they go in your own folders.
+- **`read <url>`** follows http and https addresses only, and no redirect from a public site to an address of your
+  computer or its network. `click --new-tab` opens web links only. A Windows network path (`\\server\share`) is refused
+  wherever a command takes a file.
+- **`record`** writes `.webm` only (agent-browser needs ffmpeg for the others), and the video is whole even when the
+  agent ends its session with no `record stop`. **`a11y`** runs Tabrika's own checks, not axe-core, and **`vitals`**
+  reads the page as it is, with no reload.
+- **`find text`** looks in the page's body, and an init script holds for the tab it was given in.
+
+The limits: an element inside a frame drawn in perspective is refused, not clicked in the wrong place, and a picture of
+the whole page may show another site's frame blank. In a tab of yours, two things stay after the agent left it: a place
+it gave with `set geo`, while another agent is in that tab, and the focus of a page it clicked or typed in, which takes
+itself for the one in front until you next open the tab and leave it. A dialog that was open before the driver started cannot be answered
+from it: answer it in the browser, or go on with `open`, `reload` or `tab close`.
 
 The driver is one small process per agent, which keeps the agent's connection to the relay between commands as
-agent-browser does. It ends at `tabrika done`, after 30 minutes with no command, and when the relay closes the
-connection; [SECURITY.md](../SECURITY.md) says how only your `tabrika` reaches it.
+agent-browser does. It ends at `tabrika done`, after 30 minutes with no command (2 hours while it records), and when the
+relay closes the connection; [SECURITY.md](../SECURITY.md) says how only your `tabrika` reaches it.
 
 ## The Tabrika page: who is at work, and Stop
 

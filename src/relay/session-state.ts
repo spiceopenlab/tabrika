@@ -2,7 +2,7 @@
 // new documents. Chrome keeps these in the debugger's own session, so when it ends the debugging of a tab that lives on
 // (a page took in another extension's frame, and the extension attached again), they are gone. The relay records them
 // as the agent sets them and sets them again on the new debugger session, so the agent goes on as if nothing happened.
-import type { Params } from './cdp.ts';
+import { browserError, CdpError, type Params } from './cdp.ts';
 import { isLook, type Kept } from './memory.ts';
 
 /** A command that sets state, as the agent sent it. */
@@ -50,10 +50,18 @@ export class SessionState {
   /** The identifier of each script for new documents in Chrome now, by the identifier the agent was given. */
   private readonly scripts = new Map<string, string>();
 
-  /** The command as Chrome must receive it: a script's identifier is the one Chrome gave it last. */
+  /** The command as Chrome must receive it: a script's identifier is the one Chrome gave it last. Only a script the
+   * agent added is its to remove: any other is refused as Chrome refuses one it does not know, as Chrome's own numbers
+   * also name the relay's (the new-tab guard, browser.ts). One that could not be set again after a debugger session ended
+   * is not in the browser either, and is not set again later once the agent took it away. */
   translate(method: string, params: Params): Params {
     if (method !== REMOVE_SCRIPT || typeof params.identifier !== 'string') return params;
-    return { ...params, identifier: this.scripts.get(params.identifier) ?? params.identifier };
+    const identifier = this.scripts.get(params.identifier);
+    if (identifier === undefined) {
+      this.settings.delete(`script ${params.identifier}`);
+      throw new CdpError('Script not found');
+    }
+    return { ...params, identifier };
   }
 
   /** Records a command that succeeded, with the params the agent sent and Chrome's result. */
@@ -108,15 +116,18 @@ export class SessionState {
   }
 
   /** Sets everything again in a new debugger session, in the order the agent set it. A setting Chrome now refuses is
-   * left out, and returned with its error. */
+   * left out, and returned with its error. A script that Chrome itself refuses is no longer the agent's; one that did not
+   * reach it (the debugger was lost again, no answer came in time) is set again the next time. */
   async replay(run: Run): Promise<{ method: string; error: unknown }[]> {
     const failed: { method: string; error: unknown }[] = [];
-    for (const { method, params, script } of this.settings.values()) {
+    this.scripts.clear();
+    for (const [key, { method, params, script }] of this.settings) {
       try {
         const result = await run(method, params);
         const identifier = (result as { identifier?: unknown } | undefined)?.identifier;
         if (script !== undefined && typeof identifier === 'string') this.scripts.set(script, identifier);
       } catch (error) {
+        if (script !== undefined && browserError(error) !== undefined) this.settings.delete(key);
         failed.push({ method, error });
       }
     }

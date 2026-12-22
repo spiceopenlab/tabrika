@@ -1,0 +1,53 @@
+$ ["record"]
+! Missing arguments for: record
+! Usage: agent-browser record <start|stop|restart> [path] [url] [--fps <n>]
+= 1
+$ ["record","bogus"]
+! Unknown subcommand: bogus
+! Valid options: start, stop, restart
+= 1
+$ ["record","start"]
+! Missing arguments for: record start
+! Usage: agent-browser record start <output.webm|output.mp4> [url] [--fps <n>] [--cursor] [--contact-sheet] [--contact-sheet-threshold <0-1>]
+= 1
+$ ["record","stop"]
+! ✗ No recording in progress
+= 1
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["record","start","a"]
+! Invalid output path: 'a' has no extension (use .webm or .mp4)
+! Usage: agent-browser record start <output.webm|output.mp4> [url] [--fps <n>] [--cursor] [--contact-sheet] [--contact-sheet-threshold <0-1>]
+= 1
+$ ["record","start","a.webm","--fps","0"]
+! Invalid fps: 0 is out of range (valid range: 1-60)
+! Usage: agent-browser record start <output.webm|output.mp4> [url] [--fps <n>] [--cursor] [--contact-sheet] [--contact-sheet-threshold <0-1>]
+= 1
+$ ["record","start","a.webm","--fps","x"]
+! Invalid fps: 'x' is not a valid integer
+! Usage: agent-browser record start <output.webm|output.mp4> [url] [--fps <n>] [--cursor] [--contact-sheet] [--contact-sheet-threshold <0-1>]
+= 1
+$ ["record","start","a.webm","--bogus"]
+! unknown flag '--bogus' for record start
+! Usage: agent-browser record start <output.webm|output.mp4> [url] [--fps <n>] [--cursor] [--contact-sheet] [--contact-sheet-threshold <0-1>]
+= 1
+$ ["record","start","a.webm"]
+> ✓ Recording started: a.webm (30 fps)
+= 0
+$ ["record","start","b.webm"]
+! ✗ Recording already active
+= 1
+$ ["fill","input","hello"]
+> ✓ Done
+= 0
+$ ["record","restart","c.webm","{origin}/next","--fps","10"]
+> ✓ Recording restarted: c.webm (10 fps) (previous saved to a.webm)
+= 0
+$ ["record","stop"]
+> ✓ Recording saved to c.webm (10 fps)
+= 0
+$ ["get","url"]
+> {origin}/next
+= 0

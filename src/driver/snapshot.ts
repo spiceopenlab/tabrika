@@ -3,11 +3,15 @@
 // (`Accessibility.getFullAXTree`); elements with no role that a person can still act on (a pointer cursor, a click
 // handler, a tab stop, an editable region) are found by a scan of the page and get refs too. Refs are numbered over
 // the whole tree, breadth first, whatever part of it is printed (`-i`, `-c`, `-d`, `-s`), so an element keeps its
-// number across the snapshots of one page.
-import { asJson, Failure, oneLine } from './output.ts';
+// number across the snapshots of one page. A frame's own tree is printed under the frame, its refs numbered after the
+// page's; once `frame` chose a frame, the snapshot is that frame's.
+import { orDialog } from './apart.ts';
+import { CdpError } from './cdp.ts';
+import { asJson, Failure, oneLine, PageError } from './output.ts';
+import { chosenPlace, type Frame, mainFrame, sendIn } from './page-frames.ts';
 import { queryAll, scan } from './page-scripts.ts';
-import { type Frame, mainFrame, REFS, type RefEntry, type Refs, release, remote } from './refs.ts';
-import type { Tab } from './types.ts';
+import { REFS, type RefEntry, type Refs, release, remoteAt } from './refs.ts';
+import type { FramePlace, Tab } from './types.ts';
 
 /** An AX node as `Accessibility.getFullAXTree` gives it, as far as the snapshot reads it. */
 export interface AxNode {
@@ -39,8 +43,12 @@ export interface Line {
   /** Whether the element gets a ref, and its number once given. */
   refable: boolean;
   ref?: number;
+  /** Where a link goes, as `-u` prints it. */
+  url?: string;
   cursor?: Cursor;
   children: Line[];
+  /** What the frame of this line shows, its own tree. */
+  framed?: Line[];
 }
 
 export interface SnapshotOptions {
@@ -52,6 +60,8 @@ export interface SnapshotOptions {
   depth?: number;
   /** `-s <css>`: only the parts of the page the selector names. */
   selector?: string;
+  /** `-u`: each link with where it goes. */
+  urls?: boolean;
 }
 
 /** The roles an agent acts on: each gets a ref. */
@@ -78,6 +88,7 @@ const INTERACTIVE = new Set([
   'gridcell',
   'columnheader',
   'rowheader',
+  'Iframe',
 ]);
 
 /** The roles that get a ref when they have a name. */
@@ -137,6 +148,7 @@ export function linesOf(
     // an element whose one child is its own name as text prints the name once
     const only = node.childIds?.length === 1 ? byId.get(node.childIds[0] ?? '') : undefined;
     const echoed = only !== undefined && text(only.role?.value) === 'StaticText' && text(only.name?.value) === name;
+    const url = role === 'link' ? node.properties?.find((each) => each.name === 'url')?.value?.value : undefined;
     const line: Line = {
       role,
       name,
@@ -146,6 +158,7 @@ export function linesOf(
       children: echoed ? [] : children(node),
       ...(node.backendDOMNodeId === undefined ? {} : { backendNodeId: node.backendDOMNodeId }),
       ...(cursor === undefined ? {} : { cursor }),
+      ...(typeof url === 'string' && url !== '' ? { url } : {}),
     };
     return [line];
   };
@@ -153,23 +166,37 @@ export function linesOf(
   return { roots: root === undefined ? [] : build(root), byBackend };
 }
 
-/** Gives each line that gets a ref its number, breadth first over the whole tree, and says what each ref is. */
-export function numbered(roots: readonly Line[], number: (backendNodeId: number) => number): Map<number, RefEntry> {
+/** Gives each line that gets a ref its number, breadth first over the whole tree, and says what each ref is; the
+ * document is the one `frame` shows when it is not the page's own. */
+export function numbered(
+  roots: readonly Line[],
+  number: (backendNodeId: number) => number,
+  frame?: Frame,
+): Map<number, RefEntry> {
   const entries = new Map<number, RefEntry>();
   for (let level: readonly Line[] = roots; level.length > 0; level = level.flatMap(({ children }) => children)) {
     for (const line of level) {
       if (!line.refable || line.backendNodeId === undefined) continue;
       line.ref = number(line.backendNodeId);
-      entries.set(line.ref, { backendNodeId: line.backendNodeId, role: line.role, name: line.name });
+      entries.set(line.ref, {
+        backendNodeId: line.backendNodeId,
+        role: line.role,
+        name: line.name,
+        ...(frame === undefined ? {} : { frame }),
+      });
     }
   }
   return entries;
 }
 
 /** One line as it is printed, `depth` levels in. */
-function printed(line: Line, depth: number, interactive: boolean): string {
+function printed(line: Line, depth: number, interactive: boolean, urls: boolean): string {
   const name = line.name !== '' ? line.name : interactive && line.cursor !== undefined ? line.cursor.text : '';
-  const marks = [...line.states, ...(line.ref === undefined ? [] : [`ref=e${line.ref}`])];
+  const marks = [
+    ...line.states,
+    ...(line.ref === undefined ? [] : [`ref=e${line.ref}`]),
+    ...(urls && line.url !== undefined ? [`url=${oneLine(line.url)}`] : []),
+  ];
   return [
     `${'  '.repeat(depth)}- ${line.role}`,
     name === '' ? '' : ` ${asJson(name)}`,
@@ -179,9 +206,13 @@ function printed(line: Line, depth: number, interactive: boolean): string {
   ].join('');
 }
 
-/** The lines no deeper than `depth`. */
-function cut(lines: readonly Line[], depth: number): Line[] {
-  return lines.map((line) => ({ ...line, children: depth <= 0 ? [] : cut(line.children, depth - 1) }));
+/** The lines no deeper than `depth`; a frame's own tree is as deep again. */
+function cut(lines: readonly Line[], depth: number, most = depth): Line[] {
+  return lines.map((line) => ({
+    ...line,
+    children: depth <= 0 ? [] : cut(line.children, depth - 1, most),
+    ...(line.framed === undefined ? {} : { framed: cut(line.framed, most) }),
+  }));
 }
 
 /** The lines that hold a ref, a name or a value, or such a line under them. */
@@ -189,7 +220,8 @@ function compacted(lines: readonly Line[]): Line[] {
   return lines.flatMap((line) => {
     const children = compacted(line.children);
     const keep = line.ref !== undefined || line.name !== '' || line.value !== '' || children.length > 0;
-    return keep ? [{ ...line, children }] : [];
+    const framed = line.framed === undefined ? {} : { framed: compacted(line.framed) };
+    return keep ? [{ ...line, children, ...framed }] : [];
   });
 }
 
@@ -202,8 +234,8 @@ export function rendered(roots: readonly Line[], options: SnapshotOptions = {}):
   const walk = (each: readonly Line[], depth: number) => {
     for (const line of each) {
       const shown = options.interactive !== true || line.ref !== undefined;
-      if (shown) out.push(printed(line, depth, options.interactive === true));
-      walk(line.children, shown ? depth + 1 : depth);
+      if (shown) out.push(printed(line, depth, options.interactive === true, options.urls === true));
+      walk([...line.children, ...(line.framed ?? [])], shown ? depth + 1 : depth);
     }
   };
   walk(lines, 0);
@@ -235,45 +267,134 @@ async function nodesOf(tab: Tab, listId: string): Promise<{ backendNodeIds: (num
 }
 
 /** The elements with no role a person can act on, by the browser's id of their nodes. */
-async function cursorsOf(tab: Tab): Promise<Map<number, Cursor>> {
-  const listId = await remote(tab, scan);
+async function cursorsOf(tab: Tab, at: FramePlace | undefined): Promise<Map<number, Cursor>> {
+  const listId = await remoteAt(tab, at, scan);
   if (listId === undefined) return new Map();
   const { backendNodeIds, info } = await nodesOf(tab, listId);
   const each = (info === '' ? [] : JSON.parse(info)) as Cursor[];
   const cursors = new Map<number, Cursor>();
-  backendNodeIds.forEach((backendNodeId, at) => {
-    const cursor = each[at];
+  backendNodeIds.forEach((backendNodeId, n) => {
+    const cursor = each[n];
     if (backendNodeId !== undefined && cursor !== undefined) cursors.set(backendNodeId, cursor);
   });
   return cursors;
 }
 
-/** The tabs whose DOM and accessibility domains are on. */
-const enabled = new WeakSet<Tab>();
+/** The sessions of each tab whose DOM and accessibility domains are on. */
+const enabled = new WeakMap<Tab, Set<string>>();
 
-/** Takes a snapshot of the tab's page: its text, and its refs kept as the session's. */
-export async function snapshot(tab: Tab, options: SnapshotOptions = {}, refs: Refs = REFS): Promise<string[]> {
-  if (!enabled.has(tab)) {
-    await tab.send('DOM.enable', {});
-    await tab.send('Accessibility.enable', {});
-    enabled.add(tab);
+/** The nodes of the page's accessibility tree, or of one frame's, the root first. */
+export async function axNodes(tab: Tab, at?: FramePlace): Promise<AxNode[]> {
+  const session = at?.sessionId ?? tab.sessionId;
+  const on = enabled.get(tab) ?? new Set<string>();
+  enabled.set(tab, on);
+  if (!on.has(session)) {
+    await sendIn(tab, at?.sessionId, 'DOM.enable');
+    await sendIn(tab, at?.sessionId, 'Accessibility.enable');
+    on.add(session);
   }
+  const { nodes } = (await sendIn(
+    tab,
+    at?.sessionId,
+    'Accessibility.getFullAXTree',
+    at === undefined ? {} : { frameId: at.frameId },
+  )) as { nodes?: AxNode[] };
+  return nodes ?? [];
+}
+
+/** How many frames deep a snapshot goes. */
+const DEEPEST = 5;
+
+/** The document of a frame, by the frame's id and its document's. */
+const frameOf = async (tab: Tab, at: FramePlace): Promise<Frame | undefined> => {
+  const now = (await tab.frames?.now())?.get(at.frameId);
+  return now === undefined ? undefined : { id: now.id, loaderId: now.loaderId };
+};
+
+/** Puts under each frame's line of a tree what the frame shows, numbered after what came before, and gives the refs
+ * of them all. A frame that goes meanwhile, or that the driver may not reach, keeps its line alone. */
+async function framesUnder(
+  tab: Tab,
+  roots: readonly Line[],
+  session: string | undefined,
+  refs: Refs,
+  deep = 0,
+): Promise<Map<number, RefEntry>> {
+  const entries = new Map<number, RefEntry>();
+  if (tab.frames === undefined || deep >= DEEPEST) return entries;
+  const lines: Line[] = [];
+  for (let level = roots; level.length > 0; level = level.flatMap(({ children }) => children)) {
+    lines.push(...level.filter(({ role, backendNodeId }) => role === 'Iframe' && backendNodeId !== undefined));
+  }
+  for (const line of lines) {
+    try {
+      const { node } = (await sendIn(tab, session, 'DOM.describeNode', { backendNodeId: line.backendNodeId })) as {
+        node?: { frameId?: string };
+      };
+      const at = node?.frameId === undefined ? undefined : await tab.frames.place(node.frameId);
+      const frame = at === undefined ? undefined : await frameOf(tab, at);
+      if (at === undefined || frame === undefined) continue;
+      const tree = linesOf(await axNodes(tab, at), await cursorsOf(tab, at)).roots;
+      const own = numbered(tree, (id) => refs.number(tab.targetId, frame.loaderId, id, frame.id), frame);
+      line.framed = tree;
+      for (const [n, entry] of [...own, ...(await framesUnder(tab, tree, at.sessionId, refs, deep + 1))]) {
+        entries.set(n, entry);
+      }
+    } catch (error) {
+      if (!(error instanceof CdpError || error instanceof PageError)) throw error;
+    }
+  }
+  return entries;
+}
+
+/** A snapshot read from the page: its text and what each of its refs is. `keep` makes its refs the session's; until
+ * then the last snapshot's stand. */
+export interface Read {
+  lines: string[];
+  entries: ReadonlyMap<number, RefEntry>;
+  /** The document it is of. */
+  loaderId: string;
+  keep(): void;
+}
+
+/** Reads the tab's page as a snapshot, or the frame `frame` chose; `DialogOpen` when a dialog holds the page or opens
+ * meanwhile, as a page that asks once it loaded does. */
+export function readPage(tab: Tab, options: SnapshotOptions = {}, refs: Refs = REFS): Promise<Read> {
+  return orDialog(tab, () => readNow(tab, options, refs));
+}
+
+async function readNow(tab: Tab, options: SnapshotOptions, refs: Refs): Promise<Read> {
+  const at = await chosenPlace(tab);
   const before: Frame = await mainFrame(tab);
+  const frame = at === undefined ? undefined : await frameOf(tab, at);
   let scope: number[] | undefined;
   if (options.selector !== undefined) {
-    const listId = await remote(tab, queryAll, options.selector);
+    const listId = await remoteAt(tab, at, queryAll, options.selector);
     const found = listId === undefined ? [] : (await nodesOf(tab, listId)).backendNodeIds;
     scope = found.filter((id): id is number => id !== undefined);
     if (scope.length === 0) throw new Failure(`Selector '${options.selector}' did not match any element`);
   }
-  const cursors = await cursorsOf(tab);
-  const { nodes } = (await tab.send('Accessibility.getFullAXTree', {})) as { nodes?: AxNode[] };
+  const cursors = await cursorsOf(tab, at);
+  const nodes = await axNodes(tab, at);
+  const { roots, byBackend } = linesOf(nodes, cursors);
+  const loaderId = frame?.loaderId ?? before.loaderId;
+  const entries = numbered(roots, (id) => refs.number(tab.targetId, loaderId, id, frame?.id), frame);
+  for (const [n, entry] of await framesUnder(tab, roots, at?.sessionId, refs)) entries.set(n, entry);
   if ((await mainFrame(tab)).loaderId !== before.loaderId) {
     throw new Failure('The document changed while the snapshot was being captured');
   }
-  const { roots, byBackend } = linesOf(nodes ?? [], cursors);
-  const entries = numbered(roots, (backendNodeId) => refs.number(tab.targetId, before.loaderId, backendNodeId));
-  refs.took(tab, before, entries);
   const shown = scope === undefined ? roots : scope.flatMap((id) => byBackend.get(id) ?? []);
-  return rendered(shown, options);
+  return {
+    lines: rendered(shown, options),
+    entries,
+    loaderId: before.loaderId,
+    keep: () => refs.took(tab, before, entries),
+  };
+}
+
+/** Takes a snapshot of the tab's page, or of the frame `frame` chose: its text, and its refs kept as the session's. */
+export async function snapshot(tab: Tab, options: SnapshotOptions = {}, refs: Refs = REFS): Promise<string[]> {
+  const read = await readPage(tab, options, refs);
+  read.keep();
+  return read.lines;
 }

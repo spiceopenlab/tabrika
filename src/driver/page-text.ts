@@ -5,9 +5,11 @@
 // set apart by a blank line; inside one, the page's own line breaks are kept, each line trimmed and its spaces
 // collapsed; a heading is `#` times its level, a list item `- ` (nested ones too, unindented), preformatted text is
 // fenced, and links, emphasis, cells and pictures are plain text. `read <url>` fetches an address outside the
-// browser, which this driver does not do yet.
+// browser (read-url.ts).
 import { flagValue, has } from './args.ts';
-import { NotYet, printed } from './output.ts';
+import { printed } from './output.ts';
+import { readApart } from './own-world.ts';
+import { readUrl } from './read-url.ts';
 import type { Command } from './types.ts';
 
 /** An element as the page gives it, or a text. */
@@ -24,9 +26,9 @@ export interface PageTree {
   body: PageNode;
 }
 
-/** Runs in the page: its address and its body as a tree of element names and texts. Scripts, styles and the like
- * have no text a reader sees; a form field's typed value is not in the page's own text, so it is left out. */
-export const PAGE_TREE = `(() => {
+/** Runs in the page: an element as a tree of element names and texts. Scripts, styles and the like have no text a
+ * reader sees; a form field's typed value is not in the page's own text, so it is left out. */
+export const PAGE_NODES = `(body) => {
   const skip = new Set(['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'embed', 'canvas']);
   const tree = (node) => {
     if (node.nodeType === Node.TEXT_NODE) return node.data;
@@ -38,8 +40,11 @@ export const PAGE_TREE = `(() => {
     }
     return [node.localName, ...kids];
   };
-  return { url: location.href, body: document.body ? tree(document.body) : ['body'] };
-})()`;
+  return body ? tree(body) : ['body'];
+}`;
+
+/** Runs in the page: its address and its body. */
+export const PAGE_TREE = `(() => ({ url: location.href, body: (${PAGE_NODES})(document.body) }))()`;
 
 /** One paragraph of the text. */
 export type Block =
@@ -147,7 +152,7 @@ export function blocks(body: PageNode): Block[] {
     }
     if (tag === 'pre') {
       flush();
-      const code = rawText(node).replace(/^\n/, '').replace(/\s+$/, '');
+      const code = rawText(node).replace(/^\n/, '').trimEnd();
       if (code !== '') out.push({ kind: 'code', text: code });
       return;
     }
@@ -261,12 +266,13 @@ export const READ_PAGE: Command = {
     '--timeout': 'value',
   },
   async run(call, session) {
-    if (call.words[0] !== undefined) throw new NotYet('read <url>', '0.26.0');
-    for (const flag of ['--raw', '--require-md', '--llms']) {
-      if (has(call, flag)) throw new NotYet(`read ${flag}`, '0.26.0');
-    }
+    const [url] = call.words;
+    if (url !== undefined) return readUrl(call, url, () => session.tabs.current());
     const tab = await session.tabs.current();
-    const page = (await tab.evaluate(PAGE_TREE)) as Partial<PageTree> | undefined;
+    // what the server sent is no longer in the page it made: these fetch the page's address
+    if (has(call, '--require-md', '--llms')) return readUrl(call, (await tab.where()).url, async () => tab);
+    if (has(call, '--raw')) return printed(String(await tab.evaluate('document.documentElement.outerHTML')));
+    const page = (await readApart(tab, PAGE_TREE)) as Partial<PageTree> | undefined;
     const body = page?.body ?? ['body'];
     const filter = flagValue(call, '--filter');
     if (has(call, '--outline')) return printed(outlineText(body, String(page?.url ?? ''), filter));

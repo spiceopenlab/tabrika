@@ -1,0 +1,35 @@
+$ ["open","{origin}/drag"]
+> ✓ Drag
+>   {origin}/drag
+= 0
+$ ["drag","#item","#zone"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> start over drop:carried end
+= 0
+$ ["open","{origin}/drag"]
+> ✓ Drag
+>   {origin}/drag
+= 0
+$ ["drag","#knob","#slot"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> down move up:true
+= 0
+$ ["drag"]
+! Missing arguments for: drag
+! Usage: agent-browser drag <source> <target> [--human]
+= 1
+$ ["drag","#knob"]
+! Missing arguments for: drag
+! Usage: agent-browser drag <source> <target> [--human]
+= 1
+$ ["drag","#zone","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["drag","#knob","#slot","--bogus"]
+! unknown flag '--bogus' for drag
+! Usage: agent-browser drag <source> <target> [--human]
+= 1

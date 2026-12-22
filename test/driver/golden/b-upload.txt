@@ -1,0 +1,67 @@
+$ ["open","{origin}/files"]
+> ✓ Files
+>   {origin}/files
+= 0
+$ ["snapshot","-i"]
+> - heading "Send files" [level=1, ref=e1]
+> - textbox "Name" [ref=e5]
+> - button "Plain" [ref=e2]
+> - link "Next page" [ref=e3]
+> - button "One file" [ref=e6]: No file chosen
+> - button "Many files" [ref=e7]: No file chosen
+> - button "Wrapped" [ref=e8]: No file chosen
+> - button "A folder" [ref=e9]: No file chosen
+> - button "Off" [disabled, ref=e4]: No file chosen
+= 0
+$ ["upload","@e6","note.txt"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector('#one').files[0].name"]
+> "note.txt"
+= 0
+$ ["get","title"]
+> one note.txt:6
+= 0
+$ ["upload","#many","note.txt","two.txt"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> many note.txt:6 two.txt:4
+= 0
+$ ["upload","#wrapped","note.txt"]
+! ✗ not_file_input: '#wrapped' matched <label>, not an <input type=file>
+= 1
+$ ["upload","#inside","{cwd}/note.txt"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> inside note.txt:6
+= 0
+$ ["upload","#many"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> inside note.txt:6
+= 0
+$ ["upload","#one","missing.txt"]
+! ✗ file_not_found: {cwd}/missing.txt does not exist
+= 1
+$ ["upload","#plain","note.txt"]
+! ✗ not_file_input: '#plain' matched <button>, not an <input type=file>
+= 1
+$ ["upload","#name","note.txt"]
+! ✗ not_file_input: '#name' matched <input type=text>, not an <input type=file>
+= 1
+$ ["upload","#nothing","note.txt"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["upload","@e99","note.txt"]
+! ✗ Unknown ref: e99
+= 1
+$ ["upload"]
+! Missing arguments for: upload
+! Usage: agent-browser upload <selector> <files...>
+= 1
+$ ["upload","#one","note.txt","two.txt"]
+> ✓ Done
+= 0

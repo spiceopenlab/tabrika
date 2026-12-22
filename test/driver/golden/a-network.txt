@@ -1,0 +1,86 @@
+$ ["open","{origin}/net"]
+> ✓ Net
+>   {origin}/net
+= 0
+$ ["network","requests"]
+> [{id}] GET {origin}/net (Document) 200
+= 0
+$ ["click","#get"]
+> ✓ Done
+= 0
+$ ["wait","--text","200"]
+> 200
+= 0
+$ ["click","#post"]
+> ✓ Done
+= 0
+$ ["wait","--text","POST"]
+> POST
+= 0
+$ ["click","#fail"]
+> ✓ Done
+= 0
+$ ["wait","--text","500"]
+> 500
+= 0
+$ ["network","requests","--filter","api"]
+> [{id}] GET {origin}/api/x?n=1 (Fetch) 200
+> [{id}] POST {origin}/api/y (Fetch) 200
+> [{id}] GET {origin}/api/z?status=500 (Fetch) 500
+= 0
+$ ["network","requests","--method","POST"]
+> [{id}] POST {origin}/api/y (Fetch) 200
+= 0
+$ ["network","requests","--status","500"]
+> [{id}] GET {origin}/api/z?status=500 (Fetch) 500
+= 0
+$ ["network","requests","--status","5xx"]
+> [{id}] GET {origin}/api/z?status=500 (Fetch) 500
+= 0
+$ ["network","requests","--type","fetch"]
+> [{id}] GET {origin}/api/x?n=1 (Fetch) 200
+> [{id}] POST {origin}/api/y (Fetch) 200
+> [{id}] GET {origin}/api/z?status=500 (Fetch) 500
+= 0
+$ ["network","requests","--type","document","--json"]
+> {"success":true,"data":{"requests":[{"headers":{"Upgrade-Insecure-Requests":"1","User-Agent":"{browser}","sec-ch-ua":"{browser}","sec-ch-ua-mobile":"?0","sec-ch-ua-platform":"{browser}"},"method":"GET","mimeType":"text/html","requestId":"{id}","resourceType":"Document","responseHeaders":{"Connection":"keep-alive","Date":"{date}","Keep-Alive":"timeout=5","Transfer-Encoding":"chunked","cache-control":"no-store","content-type":"text/html; charset=utf-8"},"status":200,"timestamp":"{time}","url":"{origin}/net"}]},"error":null}
+= 0
+$ ["network","requests","--filter","nowhere"]
+> No requests captured
+= 0
+$ ["network","request","nope"]
+! ✗ Request not found
+= 1
+$ ["network","request"]
+! Missing arguments for: network request
+! Usage: agent-browser network request <requestId>
+= 1
+$ ["network","bogus"]
+! Unknown subcommand: bogus
+! Valid options: route, unroute, requests, request, har
+= 1
+$ ["network"]
+! Missing arguments for: network
+! Usage: agent-browser network <route|unroute|requests|request|har> [args...]
+= 1
+$ ["network","requests","--bogus"]
+! unknown flag '--bogus' for network requests
+! Usage: agent-browser network requests [--clear] [--filter <pattern>] [--type <types>] [--method <method>] [--status <code>]
+= 1
+$ ["network","requests","--clear"]
+> ✓ Request log cleared
+= 0
+$ ["network","requests"]
+> No requests captured
+= 0
+$ ["network","har","stop"]
+! ✗ no_har_recording: no HAR recording is active; run `network har start` first. A daemon restart (close or idle shutdown) discards an active recording
+= 1
+$ ["network","har","bogus"]
+! Unknown subcommand: bogus
+! Valid options: start, stop
+= 1
+$ ["network","har"]
+! Missing arguments for: network har
+! Usage: agent-browser network har <start|stop> [path]
+= 1

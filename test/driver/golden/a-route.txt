@@ -1,0 +1,58 @@
+$ ["open","{origin}/net"]
+> ✓ Net
+>   {origin}/net
+= 0
+$ ["network","route","**/api/x*","--body","{\"mocked\":1}"]
+> ✓ Done
+= 0
+$ ["click","#get"]
+> ✓ Done
+= 0
+$ ["wait","--text","mocked"]
+> mocked
+= 0
+$ ["get","text","#said"]
+> 200 {"mocked":1}
+= 0
+$ ["network","route","**/api/y","--abort"]
+> ✓ Done
+= 0
+$ ["click","#post"]
+> ✓ Done
+= 0
+$ ["wait","--text","Failed"]
+> Failed
+= 0
+$ ["get","text","#said"]
+> TypeError: Failed to fetch
+= 0
+$ ["network","unroute","**/api/x*"]
+> ✓ Done
+= 0
+$ ["click","#get"]
+> ✓ Done
+= 0
+$ ["wait","--text","200"]
+> 200
+= 0
+$ ["get","text","#said"]
+> 200 {"path":"/api/x","method":"GET","headers":{}}
+= 0
+$ ["network","unroute","--json"]
+> {"success":true,"data":{"unrouted":"all"},"error":null}
+= 0
+$ ["network","route","**/z","--abort","--json"]
+> {"success":true,"data":{"routed":"**/z"},"error":null}
+= 0
+$ ["network","route"]
+! Missing arguments for: network route
+! Usage: agent-browser network route <url> [--abort|--body <json> [--allow-origin <origin>]] [--resource-type <csv>]
+= 1
+$ ["network","route","**/z","--body"]
+! Missing arguments for: network route --body
+! Usage: agent-browser network route <url> [--abort|--body <json> [--allow-origin <origin>]] [--resource-type <csv>]
+= 1
+$ ["network","route","**/z","--bogus"]
+! unknown flag '--bogus' for network route
+! Usage: agent-browser network route <url> [--abort|--body <json> [--allow-origin <origin>]] [--resource-type <csv>]
+= 1

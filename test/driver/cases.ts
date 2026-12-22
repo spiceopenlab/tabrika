@@ -2,9 +2,11 @@
 // of steps on one agent's session, from a fresh rig. A step runs a command, waits, or restarts the relay. Each
 // module's own list (cases-elements.ts, cases-read.ts) is spread in at the end.
 
-/** `restartAfterMs`: the relay restarts while the command runs, that long after it starts. */
-export type Step = { run: string[]; restartAfterMs?: number } | { sleep: number } | { restart: true };
+/** `restartAfterMs`: the relay restarts while the command runs, that long after it starts; `stdin`: what it reads. */
+export type Step = { run: string[]; restartAfterMs?: number; stdin?: string } | { sleep: number } | { restart: true };
 
+import { SURROUNDING_CASES } from './cases-a.ts';
+import { FILE_CASES } from './cases-b.ts';
 import { ELEMENT_CASES } from './cases-elements.ts';
 import { READ_CASES } from './cases-read.ts';
 
@@ -17,6 +19,8 @@ export interface Case {
   allow?: boolean | 'wait';
   /** The relay is not running: the commands find nothing on its port. */
   noRelay?: boolean;
+  /** Files that are in the folder the commands run in (`{cwd}`), by name. */
+  files?: Readonly<Record<string, string>>;
 }
 
 export const run = (...args: string[]): Step => ({ run: args });
@@ -136,4 +140,6 @@ export const CASES: readonly Case[] = [
   { name: 'connect-nothing', noRelay: true, steps: [run('get', 'url')] },
   ...ELEMENT_CASES,
   ...READ_CASES,
+  ...SURROUNDING_CASES,
+  ...FILE_CASES,
 ];

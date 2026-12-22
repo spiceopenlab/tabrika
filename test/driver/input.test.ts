@@ -3,7 +3,8 @@
 // waits for the page it sends the browser to, or ends at once on a dialog.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { acting, bits, chord, clickAt, keyEvents, keyOf, pressKeys, typeText } from '../../src/driver/input.ts';
+import { acting, bits, chord, keyEvents, keyOf, pressKeys, typeText } from '../../src/driver/input.ts';
+import { clickAt } from '../../src/driver/pointer.ts';
 import type { Method, Tab } from '../../src/driver/types.ts';
 
 /** A tab that records each method and its parameters, and plays the page's events when told. */
@@ -13,20 +14,20 @@ class RecordingTab implements Tab {
   readonly label = 't1';
   readonly dialog = undefined;
   readonly sent: { method: string; params: Record<string, unknown> }[] = [];
-  private readonly listeners = new Set<(method: string, params: Record<string, unknown>) => void>();
+  private readonly listeners = new Set<Parameters<Tab['on']>[0]>();
 
   async send(method: Method, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     this.sent.push({ method, params });
     return {};
   }
 
-  on(listener: (method: string, params: Record<string, unknown>) => void): () => void {
+  on(listener: Parameters<Tab['on']>[0]): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
   emit(method: string, params: Record<string, unknown> = {}): void {
-    for (const listener of [...this.listeners]) listener(method, params);
+    for (const listener of [...this.listeners]) listener(method, params, this.sessionId);
   }
 
   async evaluate(): Promise<unknown> {

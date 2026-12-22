@@ -1,0 +1,130 @@
+$ ["open","{origin}/locate"]
+> ✓ Locate
+>   {origin}/locate
+= 0
+$ ["set","viewport","390","844"]
+> ✓ Done
+= 0
+$ ["eval","[innerWidth, innerHeight, devicePixelRatio]"]
+> [
+>   390,
+>   844,
+>   1
+> ]
+= 0
+$ ["set","device","iPhone 16"]
+> ✓ Done
+= 0
+$ ["reload"]
+> {origin}/locate
+= 0
+$ ["eval","[innerWidth, innerHeight, devicePixelRatio, navigator.userAgent, navigator.maxTouchPoints > 0]"]
+> [
+>   393,
+>   852,
+>   3,
+>   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+>   true
+> ]
+= 0
+$ ["set","device","Nokia 3310"]
+! ✗ Unknown device: Nokia 3310. Supported: iPhone 15, iPhone 16, iPhone 16 Pro, iPhone 17, iPad, iPad Pro, Pixel 9, Galaxy S25
+= 1
+$ ["set","media","dark"]
+> ✓ Done
+= 0
+$ ["eval","matchMedia('(prefers-color-scheme: dark)').matches"]
+> true
+= 0
+$ ["set","media","light","reduced-motion"]
+> ✓ Done
+= 0
+$ ["eval","[matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('(prefers-reduced-motion: reduce)').matches]"]
+> [
+>   false,
+>   true
+> ]
+= 0
+$ ["set","headers","{\"X-Asked\": \"yes\"}"]
+> ✓ Done
+= 0
+$ ["open","{origin}/api/x"]
+> ✓ 
+>   {origin}/api/x
+= 0
+$ ["eval","JSON.parse(document.body.innerText).headers"]
+> {
+>   "x-asked": "yes"
+> }
+= 0
+$ ["set","headers","nonsense"]
+! Missing arguments for: set headers
+! Usage: agent-browser set headers <json> (must be valid JSON object)
+= 1
+$ ["set","offline","on"]
+> ✓ Done
+= 0
+$ ["open","{origin}/next"]
+! ✗ Navigation failed: net::ERR_INTERNET_DISCONNECTED
+= 1
+$ ["set","offline","off"]
+> ✓ Done
+= 0
+$ ["open","{origin}/next"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["open","{origin}/api/private"]
+! ✗ Navigation failed: net::ERR_INVALID_AUTH_CREDENTIALS
+= 1
+$ ["set","credentials","ana","open"]
+> ✓ Done
+= 0
+$ ["open","{origin}/api/private"]
+> ✓ 
+>   {origin}/api/private
+= 0
+$ ["set","geo","48.85","2.35"]
+> ✓ Done
+= 0
+$ ["set","geo","200","500"]
+! ✗ CDP error (Emulation.setGeolocationOverride): Invalid geolocation
+= 1
+$ ["set","viewport","800","600","2","--json"]
+> {"success":true,"data":{"deviceScaleFactor":2,"height":600,"mobile":false,"width":800},"error":null}
+= 0
+$ ["set","device","pixel 7","--json"]
+> {"success":true,"data":{"device":"pixel 7","deviceScaleFactor":2.625,"height":915,"mobile":true,"width":412},"error":null}
+= 0
+$ ["set"]
+! Missing arguments for: set
+! Usage: agent-browser set <viewport|device|geo|offline|headers|credentials|media> [args...]
+= 1
+$ ["set","bogus"]
+! Unknown subcommand: bogus
+! Valid options: viewport, device, geo, geolocation, offline, headers, credentials, auth, media
+= 1
+$ ["set","viewport"]
+! Missing arguments for: set viewport
+! Usage: agent-browser set viewport <width> <height> [scale]
+= 1
+$ ["set","viewport","wide","tall"]
+! Missing arguments for: set viewport
+! Usage: agent-browser set viewport <width> <height> [scale]
+= 1
+$ ["set","device"]
+! Missing arguments for: set device
+! Usage: agent-browser set device <name>
+= 1
+$ ["set","geo","1"]
+! Missing arguments for: set geo
+! Usage: agent-browser set geo <latitude> <longitude>
+= 1
+$ ["set","credentials","ana"]
+! Missing arguments for: set credentials
+! Usage: agent-browser set credentials <username> <password>
+= 1
+$ ["set","headers"]
+! Missing arguments for: set headers
+! Usage: agent-browser set headers <json>
+= 1

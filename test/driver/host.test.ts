@@ -3,7 +3,7 @@
 // was not made; its ends, a host with no relay, no file or no caller left among them. Then on the rig, through
 // `tabrika` as an agent runs it: `done` ends it and its file goes, and a rig that stops leaves no host behind.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -29,8 +29,15 @@ import type { System } from '../../src/platform/system.ts';
 import { VERSION } from '../../src/version/version.ts';
 import { freePort, TOKEN, until } from '../helpers.ts';
 import { Rig, withChrome } from './rig.ts';
+import { webp } from './webp.ts';
 
 const posix = { skip: process.platform === 'win32' ? 'file modes are a POSIX matter' : false };
+
+/** How long a video says it lasts, in milliseconds: 0 while it is being written. */
+function lasting(path: string): number {
+  const bytes = readFileSync(path);
+  return bytes.readDoubleBE(bytes.indexOf(Buffer.from('4489', 'hex')) + 10);
+}
 
 /** Why a host ended, or a failure once it has not in `ms`. */
 function endedWithin(host: Host, ms = 3000): Promise<string> {
@@ -52,7 +59,9 @@ describe('a driver host', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  const start = async (more: Partial<Pick<HostOptions, 'url' | 'idleMs' | 'unlinkedMs' | 'checkMs'>> = {}) => {
+  const start = async (
+    more: Partial<Pick<HostOptions, 'url' | 'idleMs' | 'recordingMs' | 'unlinkedMs' | 'checkMs'>> = {},
+  ) => {
     const url = more.url ?? `ws://127.0.0.1:${await freePort()}/devtools/browser/drv-1`;
     const host = await startHost({ agent: 'drv-1', headers: { authorization: 'Bearer x' }, home, ...more, url });
     hosts.push(host);
@@ -201,6 +210,90 @@ describe('a driver host', () => {
     } finally {
       for (const client of relay.clients) client.terminate();
       await new Promise((closed) => relay.close(closed));
+    }
+  });
+
+  /** A relay whose browser has one tab, that draws the same picture each time. */
+  const oneTab = async () => {
+    const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise((listening) => relay.once('listening', listening));
+    const answers: Record<string, unknown> = {
+      'Target.createTarget': { targetId: 'T1' },
+      'Target.attachToTarget': { sessionId: 'S1' },
+      'Target.getTargets': { targetInfos: [{ targetId: 'T1', type: 'page', url: 'about:blank', title: '' }] },
+      'Page.captureScreenshot': { data: webp(64, 48, 1).toString('base64') },
+    };
+    relay.on('connection', (socket) =>
+      socket.on('message', (data) => {
+        const { id, method, sessionId } = JSON.parse(String(data)) as {
+          id: number;
+          method: string;
+          sessionId?: string;
+        };
+        socket.send(JSON.stringify({ id, sessionId, result: answers[method] ?? {} }));
+      }),
+    );
+    const { port } = relay.address() as AddressInfo;
+    const leave = () => {
+      for (const client of relay.clients) client.terminate();
+    };
+    return {
+      url: `ws://127.0.0.1:${port}/devtools/browser/drv-1`,
+      leave,
+      closed: async () => {
+        leave();
+        await new Promise((closed) => relay.close(closed));
+      },
+    };
+  };
+
+  it('ends the video under way before it goes, whatever ends it, so that its file is whole', async () => {
+    const relay = await oneTab();
+    try {
+      const ends: Record<string, (host: Host, info: DriverInfo) => unknown> = {
+        close: async (_host, info) => {
+          const said = (await (await post(info, '/run', { args: ['close'], cwd: home })).json()) as Output;
+          assert.equal(said.stdout, '✓ Browser closed\n');
+          assert.match(said.stderr, /^✓ Recording saved to v\.webm/);
+          // the agent reads it at once
+          assert.ok(lasting(join(home, 'v.webm')) > 0);
+        },
+        '/stop': async (_host, info) => {
+          const said = (await (await post(info, '/stop', {})).json()) as Output;
+          assert.match(said.stderr, /^✓ Recording saved to v\.webm/);
+          assert.ok(lasting(join(home, 'v.webm')) > 0);
+        },
+        'a signal': (host) => host.stop('SIGTERM'),
+        'the relay': () => relay.leave(),
+      };
+      for (const [name, end] of Object.entries(ends)) {
+        rmSync(join(home, 'v.webm'), { force: true });
+        const { host, info } = await start({ url: relay.url });
+        const args = ['record', 'start', 'v.webm'];
+        const began = (await (await post(info, '/run', { args, cwd: home })).json()) as Output;
+        assert.equal(began.stdout, '✓ Recording started: v.webm (30 fps)\n', began.stderr);
+        assert.equal(lasting(join(home, 'v.webm')), 0, 'it is being written');
+        await new Promise((done) => setTimeout(done, 60));
+        await end(host, info);
+        await endedWithin(host);
+        assert.ok(lasting(join(home, 'v.webm')) >= 50, name);
+      }
+    } finally {
+      await relay.closed();
+    }
+  });
+
+  it('is left idle for longer while it records, and not for good', async () => {
+    const relay = await oneTab();
+    try {
+      const { host, info } = await start({ url: relay.url, idleMs: 100, recordingMs: 600, checkMs: 20 });
+      const from = Date.now();
+      await post(info, '/run', { args: ['record', 'start', 'v.webm'], cwd: home });
+      assert.equal(await endedWithin(host), 'idle');
+      assert.ok(Date.now() - from >= 600, `it ended after ${Date.now() - from} ms`);
+      assert.ok(lasting(join(home, 'v.webm')) >= 500);
+    } finally {
+      await relay.closed();
     }
   });
 

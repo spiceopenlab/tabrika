@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Logs</title>
+  </head>
+  <body>
+    <h1>Logs</h1>
+    <button id="late" onclick="throw new TypeError('clicked wrong')">Fail</button>
+    <script>
+      console.log('one', 2, { three: 3, list: [1, 2] }, [4, 'five'], null, undefined, true);
+      console.warn('careful');
+      console.error('bad', new Error('inside').message);
+      console.info('told');
+      console.debug('deep');
+    </script>
+  </body>
+</html>

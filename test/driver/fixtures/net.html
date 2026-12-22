@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Net</title>
+  </head>
+  <body>
+    <h1>Net</h1>
+    <button id="get" onclick="ask('/api/x?n=1')">Get</button>
+    <button id="post" onclick="ask('/api/y', { method: 'POST', body: '{&quot;a&quot;:1}', headers: { 'X-Page': 'net' } })">
+      Post
+    </button>
+    <button id="fail" onclick="ask('/api/z?status=500')">Fail</button>
+    <p id="said"></p>
+    <script>
+      const said = document.getElementById('said');
+      async function ask(url, options) {
+        said.textContent = '…';
+        try {
+          const answer = await fetch(url, options);
+          said.textContent = `${answer.status} ${await answer.text()}`;
+        } catch (error) {
+          said.textContent = String(error);
+        }
+      }
+    </script>
+  </body>
+</html>

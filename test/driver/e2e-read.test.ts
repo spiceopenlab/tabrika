@@ -146,8 +146,8 @@ describe("the own driver's read commands, as an agent runs them", withChrome, ()
     const table = await rig.cli(['read', '--filter', 'table'], agent);
     assert.match(table.stdout, /^## Table\n\nFruitCount\n\nApples3\n\nPears5\n\n### Quoted\n/);
     const url = await rig.cli(['read', `${origin}/next`], agent);
-    assert.equal(url.code, 1);
-    assert.match(url.stderr, /^✗ read <url> is not in Tabrika's own driver yet \(0\.26\.0\)/);
+    assert.deepEqual(url, { code: 0, stdout: '# Next\n\nThe second page.\n\nBack to the form\n', stderr: '' });
+    assert.equal((await rig.cli(['get', 'url'], agent)).stdout, `${origin}/article\n`, 'the tab stays where it was');
     assert.equal((await rig.cli(['done'], agent)).code, 0);
   });
 });

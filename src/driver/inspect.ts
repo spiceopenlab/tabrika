@@ -3,19 +3,24 @@
 // finds, and read by a function called on it in the page; `count` counts what a selector matches, so a ref or a
 // selector that matches nothing counts 0. `get url` and `get title` are in basics.ts.
 
-import { onElement, type Resolve } from './element-call.ts';
+import { onElement, type Resolve, type Resolved } from './element-call.ts';
 import { printed, refused } from './output.ts';
+import { readApart } from './own-world.ts';
+import { chosenPlace, sendIn } from './page-frames.ts';
 import type { Command, Tab } from './types.ts';
 
 /** What reads an element, by the word after `get`: its text as the page renders it (or all of it when none shows),
  * its markup, its value, or one of its attributes. */
-const READERS = {
+export const READERS = {
   text: `function () {
     const shown = this.innerText;
     return typeof shown === 'string' && shown !== '' ? shown : (this.textContent ?? '');
   }`,
   html: `function () { return this.innerHTML ?? ''; }`,
-  value: `function () { return this.value === undefined || this.value === null ? '' : String(this.value); }`,
+  value: `function () {
+    const { value } = this;
+    return value === undefined || value === null ? undefined : String(value);
+  }`,
   attr: `function (name) { return this.getAttribute(name); }`,
 } as const;
 
@@ -38,6 +43,18 @@ export const STATES = {
 const missing = (what: string, usage: string) =>
   refused(`Missing arguments for: get ${what}`, `Usage: agent-browser get ${what} ${usage}`);
 
+/** An element as the page's own world has it, where the script that made its kind (`<my-field>`) runs. */
+async function asPageHas(tab: Tab, element: Resolved): Promise<Resolved> {
+  const { objectId } = element;
+  const { node } = (await tab.send('DOM.describeNode', { objectId })) as { node?: { backendNodeId?: number } };
+  const session = tab.frames?.homeOf(objectId);
+  const { object } = (await sendIn(tab, session, 'DOM.resolveNode', { backendNodeId: node?.backendNodeId })) as {
+    object?: { objectId?: string };
+  };
+  tab.send('Runtime.releaseObject', { objectId }).catch(() => {});
+  return { ...element, objectId: object?.objectId ?? '' };
+}
+
 /** `get text|html|value <target>` and `get attr <target> <name>`. */
 function reading(what: keyof typeof READERS, resolve: Resolve): Command {
   return {
@@ -46,7 +63,11 @@ function reading(what: keyof typeof READERS, resolve: Resolve): Command {
       if (target === undefined) return missing(what, what === 'attr' ? '<selector> <attribute>' : '<selector>');
       if (what === 'attr' && name === undefined) return missing(what, '<selector> <attribute>');
       const tab = await session.tabs.current();
-      const value = await onElement(tab, await resolve(tab, target), READERS[what], name === undefined ? [] : [name]);
+      let value = await onElement(tab, await resolve(tab, target), READERS[what], name === undefined ? [] : [name]);
+      if (what === 'value' && value === undefined) {
+        // the browser gives it none: it has the one a script of the page gave it, if any
+        value = await onElement(tab, await asPageHas(tab, await resolve(tab, target)), READERS.value);
+      }
       // an attribute the element does not have is said as an action that went well, as agent-browser says it
       if (value === null) return printed('✓ Done');
       return printed(String(value ?? ''));
@@ -67,9 +88,10 @@ export const COUNT = `function (selector) {
   }
 }`;
 
-/** How many elements a selector matches in the tab's page. */
+/** How many elements a selector matches in the tab's page, or in the frame `frame` chose. */
 export async function count(tab: Tab, selector: string): Promise<number> {
-  return Number(await tab.evaluate(`(${COUNT})(${JSON.stringify(selector)})`));
+  const script = `(${COUNT})(${JSON.stringify(selector)})`;
+  return Number(await readApart(tab, script, await chosenPlace(tab)));
 }
 
 const COUNTING: Command = {

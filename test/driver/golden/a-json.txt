@@ -1,0 +1,153 @@
+$ ["open","{origin}/form","--json"]
+> {"success":true,"data":{"targetId":"{target}","title":"Sign up","url":"{origin}/form"},"error":null}
+= 0
+$ ["get","title","--json"]
+> {"success":true,"data":{"title":"Sign up"},"error":null}
+= 0
+$ ["get","url","--json"]
+> {"success":true,"data":{"url":"{origin}/form"},"error":null}
+= 0
+$ ["get","text","h1","--json"]
+> {"success":true,"data":{"origin":"{origin}/form","text":"Sign up"},"error":null}
+= 0
+$ ["get","html","h1","--json"]
+> {"success":true,"data":{"html":"Sign up"},"error":null}
+= 0
+$ ["get","count","input","--json"]
+> {"success":true,"data":{"count":2,"selector":"input"},"error":null}
+= 0
+$ ["get","attr","input","type","--json"]
+> {"success":true,"data":{"origin":"{origin}/form","value":"email"},"error":null}
+= 0
+$ ["get","attr","input","nothing","--json"]
+> {"success":true,"data":{"origin":"{origin}/form","value":null},"error":null}
+= 0
+$ ["get","text","#nope","--json"]
+> {"success":false,"data":null,"error":"Element not found: #nope. Verify the selector, role, or name is correct and the element exists in the DOM."}
+= 1
+$ ["get","bogus","--json"]
+> {"error":"Unknown subcommand: bogus\nValid options: text, html, value, attr, url, title, count, box, styles, cdp-url","success":false,"type":"unknown_subcommand"}
+= 1
+$ ["get","--json"]
+> {"error":"Missing arguments for: get\nUsage: agent-browser get <text|html|value|attr|url|title|count|box|styles|cdp-url> [args...]","success":false,"type":"missing_arguments"}
+= 1
+$ ["frobnicate","--json"]
+> {"error":"Unknown command: frobnicate","success":false,"type":"unknown_command"}
+= 1
+$ ["is","visible","h1","--json"]
+> {"success":true,"data":{"origin":"{origin}/form","visible":true},"error":null}
+= 0
+$ ["snapshot","-i","--json"]
+> {"success":true,"data":{"origin":"{origin}/form","refs":{"e1":{"name":"Sign up","role":"heading"},"e2":{"name":"I agree","role":"checkbox"},"e3":{"name":"Send","role":"button"},"e4":{"name":"Next page","role":"link"},"e5":{"name":"Email","role":"textbox"},"e6":{"name":"Plan","role":"combobox"},"e7":{"name":"Free","role":"option"},"e8":{"name":"Pro","role":"option"}},"removedRefs":[],"snapshot":"- heading \"Sign up\" [level=1, ref=e1]\n- textbox \"Email\" [ref=e5]\n- checkbox \"I agree\" [checked=false, ref=e2]\n- combobox \"Plan\" [expanded=false, ref=e6]: Free\n  - option \"Free\" [selected, ref=e7]\n  - option \"Pro\" [ref=e8]\n- button \"Send\" [ref=e3]\n- link \"Next page\" [ref=e4]"},"error":null}
+= 0
+$ ["fill","input","ana@example.com","--json"]
+> {"success":true,"data":{"filled":"input"},"error":null}
+= 0
+$ ["get","value","input","--json"]
+> {"success":true,"data":{"value":"ana@example.com"},"error":null}
+= 0
+$ ["type","input",".mu","--json"]
+> {"success":true,"data":{"typed":".mu"},"error":null}
+= 0
+$ ["press","Tab","--json"]
+> {"success":true,"data":{"pressed":"Tab"},"error":null}
+= 0
+$ ["click","#nope","--json"]
+> {"success":false,"data":null,"error":"Element not found: #nope. Verify the selector, role, or name is correct and the element exists in the DOM."}
+= 1
+$ ["hover","h1","--json"]
+> {"success":true,"data":{"hovered":"h1"},"error":null}
+= 0
+$ ["focus","input","--json"]
+> {"success":true,"data":{"focused":"input"},"error":null}
+= 0
+$ ["scroll","down","100","--json"]
+> {"success":true,"data":{"scrolled":true},"error":null}
+= 0
+$ ["scrollintoview","h1","--json"]
+> {"success":true,"data":{"scrolled":"h1"},"error":null}
+= 0
+$ ["eval","({b: 1, a: [1, \"x\"]})","--json"]
+> {"success":true,"data":{"origin":"{origin}/form","result":{"a":[1,"x"],"b":1}},"error":null}
+= 0
+$ ["eval","undefined","--json"]
+> {"success":true,"data":{"origin":"{origin}/form","result":null,"unserializable":"undefined"},"error":null}
+= 0
+$ ["eval","nothing.here","--json"]
+> {"success":false,"data":null,"error":"Evaluation error: ReferenceError: nothing is not defined\n    at <anonymous>:1:1"}
+= 1
+$ ["wait","20","--json"]
+> {"success":true,"data":{"ms":20,"waited":"timeout"},"error":null}
+= 0
+$ ["wait","h1","--json"]
+> {"success":true,"data":{"selector":"h1","waited":"selector"},"error":null}
+= 0
+$ ["wait","--text","Sign up","--json"]
+> {"success":true,"data":{"text":"Sign up","waited":"text"},"error":null}
+= 0
+$ ["wait","--url","**/form","--json"]
+> {"success":true,"data":{"url":"{origin}/form"},"error":null}
+= 0
+$ ["wait","--load","load","--json"]
+> {"success":true,"data":{"state":"load"},"error":null}
+= 0
+$ ["wait","--fn","({b: 1, a: 2})","--json"]
+> {"success":true,"data":{"result":{"a":2,"b":1}},"error":null}
+= 0
+$ ["read","--json"]
+> {"success":true,"data":{"content":"# Sign up\n\nEmail\nI agree\nPlan\n\nFree\nPro\n\nSend\n\nNext page","contentType":"text/html","finalUrl":"{origin}/form","source":"active-tab-html","truncated":false,"url":"{origin}/form"},"error":null}
+= 0
+$ ["open","{origin}/next","--json"]
+> {"success":true,"data":{"targetId":"{target}","title":"Next","url":"{origin}/next"},"error":null}
+= 0
+$ ["back","--json"]
+> {"success":true,"data":{"url":"{origin}/form"},"error":null}
+= 0
+$ ["reload","--json"]
+> {"success":true,"data":{"url":"{origin}/form"},"error":null}
+= 0
+$ ["tab","new","--label","docs","--json"]
+> {"success":true,"data":{"label":"docs","tabId":"t2","targetId":"{target}","total":2,"url":"about:blank"},"error":null}
+= 0
+$ ["tab","list","--json"]
+> {"success":true,"data":{"tabs":[{"active":false,"keep":"live","label":null,"tabId":"t1","targetId":"{target}","title":"Sign up","type":"page","url":"{origin}/form"},{"active":true,"keep":"throttled","label":"docs","tabId":"t2","targetId":"{target}","title":"about:blank","type":"page","url":"about:blank"}]},"error":null}
+= 0
+$ ["tab","t1","--json"]
+> {"success":true,"data":{"label":null,"tabId":"t1","targetId":"{target}","title":"Sign up","url":"{origin}/form"},"error":null}
+= 0
+$ ["tab","keep","live","--json"]
+> {"success":true,"data":{"keep":"live","label":null,"tabId":"t1"},"error":null}
+= 0
+$ ["tab","close","docs","--json"]
+> {"success":true,"data":{"closed":true,"label":"docs","tabId":"t2","targetId":"{target}"},"error":null}
+= 0
+$ ["tab","t9","--json"]
+> {"success":false,"data":null,"error":"Tab t9 not found; run `agent-browser tab` to list open tabs"}
+= 1
+$ ["dialog","status","--json"]
+> {"success":true,"data":{"hasDialog":false},"error":null}
+= 0
+$ ["dialog","--json"]
+> {"error":"Missing arguments for: dialog\nUsage: agent-browser dialog <accept|dismiss|status> [text]","success":false,"type":"missing_arguments"}
+= 1
+$ ["open","{origin}/confirm","--json"]
+> {"success":true,"data":{"targetId":"{target}","title":"Confirm","url":"{origin}/confirm"},"error":null}
+= 0
+$ ["click","#ask","--json"]
+> {"success":true,"data":{"clicked":"#ask","dialogOpened":true},"error":null,"warning":"A JavaScript confirm dialog is blocking the page: \"Delete it?\" — use `dialog accept` or `dialog dismiss` to resolve it"}
+= 0
+$ ["dialog","status","--json"]
+> {"success":true,"data":{"defaultPrompt":"","hasDialog":true,"message":"Delete it?","type":"confirm"},"error":null}
+= 0
+$ ["dialog","accept","--json"]
+> {"success":true,"data":{"accepted":true,"handled":true},"error":null}
+= 0
+$ ["session","--json"]
+> {"data":{"session":"{agent}"},"success":true}
+= 0
+$ ["get","title","--json=true"]
+> yes
+= 0
+$ ["close","--json"]
+> {"success":true,"data":{"closed":true,"restoreStatus":"not_configured","saveStatus":"not_configured"},"error":null}
+= 0

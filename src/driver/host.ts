@@ -7,7 +7,9 @@
 // the relay closes its connection, after 30 minutes with no command, a minute after its last command while it has no
 // connection to the relay (none opened, or the relay refused it), once its file is gone or names another host (no one
 // can reach it then: its token was only there), and when the CLI asks (`POST /stop`): a CLI of another version, or for
-// another connection, replaces it. It never makes Tabrika's home: a host started for a home that is gone ends at once.
+// another connection, replaces it. While it records a video it may be left idle for longer, and whatever ends it, the
+// video it still records is ended first. It never makes Tabrika's home: a host started for a home that is gone ends at
+// once.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -28,7 +30,10 @@ import {
   readInfo,
   tabsPath,
 } from './info.ts';
+import { inJson } from './json.ts';
 import { failed } from './output.ts';
+import { SETUP } from './page-setup.ts';
+import { endRecording, isRecording } from './record.ts';
 import { AgentTabs, NOTHING_SAVED, type SavedTabs } from './tabs.ts';
 import { callerVariables, DRIVER_METHODS, type Method, type Output, type Wire } from './types.ts';
 
@@ -37,6 +42,13 @@ export const IDLE_MS = 30 * 60_000;
 /** How long a host with no connection to the relay waits for a command before it ends: its first command never came,
  * or the relay refused the connection or is gone. A command that opens it keeps the host. */
 export const UNLINKED_MS = 60_000;
+/** How long a host that records a video waits for a command: the agent may be waiting for what it records to happen.
+ * Not for good: a recording that was forgotten ends then, with its host. */
+export const RECORDING_MS = 2 * 60 * 60_000;
+/** How long the page may take to draw a video's last picture once the host ends, and how long the host waits for the
+ * video at most: less than the CLI waits for an answer to its call to stop (client.ts). */
+const LAST_PICTURE_MS = 2000;
+const VIDEO_MS = 4000;
 /** How often a host looks at its file, its connection and the time since its last command, at most. */
 const CHECK_MS = 5000;
 /** The most a call to the host may send. */
@@ -51,6 +63,8 @@ export interface HostOptions {
   /** Tabrika's home: the host's files go in its `agents` folder. */
   home: string;
   idleMs?: number;
+  /** How long it waits for a command while it records a video (RECORDING_MS). */
+  recordingMs?: number;
   /** How long it waits for a command while it has no connection to the relay (UNLINKED_MS). */
   unlinkedMs?: number;
   /** How often it looks at its file, its connection and its idle time. */
@@ -101,6 +115,7 @@ const defaultWrite = (path: string, text: string, replace: boolean): void => {
 /** Starts a host: it listens, then claims the agent's file, or throws `AnotherHost` when a live one holds it. */
 export async function startHost(options: HostOptions): Promise<Host> {
   const { agent, url, headers, home, idleMs = IDLE_MS, unlinkedMs = UNLINKED_MS, system = systemOf() } = options;
+  const recordingMs = Math.max(idleMs, options.recordingMs ?? RECORDING_MS);
   const checkMs = options.checkMs ?? Math.min(CHECK_MS, Math.max(10, Math.min(idleMs, unlinkedMs) / 4));
   const write = options.writeSecret ?? defaultWrite;
   const token = randomBytes(32).toString('base64url');
@@ -145,15 +160,39 @@ export async function startHost(options: HostOptions): Promise<Host> {
       rmSync(infoPath(home, agent), { force: true });
     }
   };
+  /** Ends the video under way, if any, so that its file is whole; what became of it, for the person. */
+  const videoEnded = (): Promise<string> | undefined => {
+    const ending = open === undefined ? undefined : endRecording(open.wire, LAST_PICTURE_MS);
+    if (ending === undefined) return undefined;
+    const said = ending.then(
+      ({ lines }) => `${lines.join('\n')}\n`,
+      (error: unknown) => `⚠ ${(error as Error).message}\n`,
+    );
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve('⚠ The recording took too long to end\n'), VIDEO_MS);
+    });
+    return Promise.race([said, late]).finally(() => clearTimeout(timer));
+  };
+  /** Ends what the session has running and set: the video, and what holds in a tab of the person's. */
+  const sessionEnded = async (): Promise<string> => {
+    const said = await videoEnded();
+    await open?.tabs.end();
+    return `${said ?? ''}${open?.tabs.told() ?? ''}`;
+  };
   const stop = (why: string): void => {
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
     release();
-    cdp?.close();
-    server.close();
-    server.closeAllConnections();
-    finish(why);
+    const leave = (): void => {
+      cdp?.close();
+      server.close();
+      server.closeAllConnections();
+      finish(why);
+    };
+    if (open === undefined) leave();
+    else void sessionEnded().then(leave, leave);
   };
   /** Ends now, or once the command at work has its answer. */
   const stopSoon = (why: string): void => {
@@ -183,7 +222,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
     }
     if (busy) return;
     const quiet = Date.now() - lastUsed;
-    if (quiet >= idleMs) stop('idle');
+    if (quiet >= (open !== undefined && isRecording(open.wire) ? recordingMs : idleMs)) stop('idle');
     else if (cdp?.open !== true && quiet >= unlinkedMs) stop('no connection to the relay');
   }, checkMs);
   timer.unref();
@@ -220,6 +259,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
     };
     const tabs = new AgentTabs(wire, {
       allTabs,
+      setup: SETUP,
       saved: savedTabs(),
       save: (saved) => {
         pendingSave = saved;
@@ -239,7 +279,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
     try {
       reached = await connected();
     } catch (error) {
-      return connectFailure(error, system);
+      return inJson(args, connectFailure(error, system));
     }
     const session = {
       agent,
@@ -249,7 +289,10 @@ export async function startHost(options: HostOptions): Promise<Host> {
       },
     };
     try {
-      return await dispatch(args, { session, cwd, env, ...(stdin === undefined ? {} : { stdin }) });
+      const output = await dispatch(args, { session, cwd, env, ...(stdin === undefined ? {} : { stdin }) });
+      // a session that ends says so once its video is whole, and where it is
+      const told = `${reached.tabs.told()}${stopping === undefined ? '' : await sessionEnded()}`;
+      return told === '' ? output : { ...output, stderr: `${output.stderr}${told}` };
     } finally {
       if (pendingSave !== undefined) {
         try {
@@ -285,7 +328,9 @@ export async function startHost(options: HostOptions): Promise<Host> {
       return;
     }
     if (req.method === 'POST' && req.url === '/stop') {
-      answer(res, 200, { stopped: true }, () => stop('asked to stop'));
+      // whoever asked finds the video whole once it has its answer, which says where it is
+      const said = await sessionEnded();
+      answer(res, 200, { stopped: true, stderr: said }, () => stop('asked to stop'));
       return;
     }
     if (req.method !== 'POST' || req.url !== '/run') {
@@ -309,7 +354,9 @@ export async function startHost(options: HostOptions): Promise<Host> {
       busy = true;
       try {
         // a host that is ending opens no new connection: the CLI reconnects through a new host
-        return stopping !== undefined || stopped ? failed('CDP connection closed') : await run(args, cwd, stdin, env);
+        return stopping !== undefined || stopped
+          ? inJson(args, failed('CDP connection closed'))
+          : await run(args, cwd, stdin, env);
       } finally {
         busy = false;
         lastUsed = Date.now();

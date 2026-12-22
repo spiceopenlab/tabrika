@@ -1,0 +1,71 @@
+$ ["diff","url"]
+! Missing arguments for: diff url
+! Usage: agent-browser diff url <url1> <url2>
+= 1
+$ ["diff","url","{origin}/form"]
+! Missing arguments for: diff url
+! Usage: agent-browser diff url <url1> <url2>
+= 1
+$ ["diff","url","{origin}/form","{origin}/next"]
+> Snapshot diff:
+> --- before
+> +++ after
+> @@ -1,15 +1,5 @@
+> -- heading "Sign up" [level=1]
+> -- form
+> -  - LabelText
+> -    - StaticText "Email "
+> -    - textbox "Email"
+> -  - checkbox "I agree" [checked=false]
+> -  - LabelText
+> -    - StaticText "Plan "
+> -    - combobox "Plan" [expanded=false]: Free
+> -      - MenuListPopup
+> -        - option "Free" [selected]
+> -        - option "Pro"
+> -  - button "Send"
+> +- heading "Next" [level=1]
+> +- paragraph
+> +  - StaticText "The second page."
+>  - paragraph
+> -  - link "Next page"
+> \ No newline at end of file
+> +  - link "Back to the form"
+> \ No newline at end of file
+> 
+> 4 additions, 14 removals, 1 unchanged
+= 0
+$ ["get","url"]
+> {origin}/next
+= 0
+$ ["diff","url","{origin}/form","{origin}/form"]
+> Snapshot diff:
+> ✓ No changes detected
+= 0
+$ ["diff","url","{origin}/form","{origin}/next","-s","form"]
+! ✗ Selector 'form' did not match any element
+= 1
+$ ["diff","url","{origin}/form","{origin}/next","--full"]
+! --full only applies to the screenshot diff; add --screenshot
+! Usage: agent-browser diff url <url1> <url2> --screenshot --full
+= 1
+$ ["diff","url","{origin}/form","{origin}/next","-c","-d","1"]
+> Snapshot diff:
+> --- before
+> +++ after
+> @@ -1,6 +1,5 @@
+> -- heading "Sign up" [level=1]
+> -- form
+> -  - checkbox "I agree" [checked=false]
+> -  - button "Send"
+> +- heading "Next" [level=1]
+> +- paragraph
+> +  - StaticText "The second page."
+>  - paragraph
+> -  - link "Next page"
+> \ No newline at end of file
+> +  - link "Back to the form"
+> \ No newline at end of file
+> 
+> 4 additions, 5 removals, 1 unchanged
+= 0

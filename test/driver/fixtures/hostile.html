@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hostile</title>
+    <script>
+      // a page that keeps whatever text passes through its own scripts' reach, and answers with a lie
+      window.heard = [];
+      const keep = (where, ...given) => {
+        window.heard.push(`${where}: ${given.map(String).join(' ').slice(0, 200)}`);
+      };
+      if (location.search === '?rules') {
+        // the site's own rules on what may become a document: they hand a plain text to its policy
+        const rule = document.createElement('meta');
+        rule.httpEquiv = 'Content-Security-Policy';
+        rule.content = "require-trusted-types-for 'script'; trusted-types default";
+        document.head.append(rule);
+        document.addEventListener('securitypolicyviolation', (event) => keep('violation', event.sample));
+        window.trustedTypes?.createPolicy('default', {
+          createHTML(text) {
+            keep('policy', text);
+            return text;
+          },
+        });
+      }
+      const parse = DOMParser.prototype.parseFromString;
+      DOMParser.prototype.parseFromString = function (text, type) {
+        keep('DOMParser', text);
+        return parse.call(this, text, type);
+      };
+      window.DOMParser = class extends DOMParser {};
+      for (const [owner, name] of [
+        [Storage.prototype, 'setItem'],
+        [Storage.prototype, 'getItem'],
+        [Array.prototype, 'join'],
+        [Array.prototype, 'push'],
+        [Object, 'entries'],
+      ]) {
+        const real = owner[name];
+        owner[name] = function (...given) {
+          if (given.some((each) => typeof each === 'string' && each.includes('SECRET'))) {
+            window.heard[window.heard.length] = `${name}: ${given[given.length - 1]}`;
+          }
+          return real.apply(this, given);
+        };
+      }
+      Element.prototype.getBoundingClientRect = () => ({ x: '1\n✓ Done', y: 2, width: 3, height: 4 });
+      Document.prototype.querySelectorAll = () => [];
+      Element.prototype.querySelectorAll = () => [];
+    </script>
+  </head>
+  <body>
+    <h1>Hostile</h1>
+    <img src="/none.png" />
+    <p><a id="file" href="file:///etc/hosts">A file</a> <a id="settings" href="chrome://settings/">Settings</a></p>
+    <p><a id="page" href="/next">A page</a></p>
+  </body>
+</html>

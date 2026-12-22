@@ -6,22 +6,29 @@
 // then holds the page until the agent answers it. Where the pointer lands is read in the driver's own JavaScript world,
 // which the page's scripts cannot reach, so a page that rewrites getBoundingClientRect or elementFromPoint does not
 // choose where a click goes.
+import { orDialog } from './apart.ts';
+import { inTab, showFrame } from './frame-geometry.ts';
 import { asJson, dialogText, Failure, oneLine } from './output.ts';
+import { ownView } from './own-world.ts';
 import {
   aim,
   changed,
   checkable,
   choose,
+  drawn,
   editable,
   focus,
+  hearPointer,
   hit,
+  pointerHeard,
   press,
   reveal,
   scrollBy,
   scrollPage,
   source,
 } from './page-scripts.ts';
-import { callOn, mainFrame, type Resolved, release } from './refs.ts';
+import { clickAt, heldKeys, isHolding, moveTo } from './pointer.ts';
+import { callOn, type Resolved, release } from './refs.ts';
 import type { Tab } from './types.ts';
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -172,10 +179,12 @@ export function keyEvents(key: Key, modifiers: number): Record<string, unknown>[
 }
 
 /** Presses a key, or a chord of modifiers and a key: the modifiers go down in order, the key goes down and up, and
- * the modifiers come up in the reverse order. */
+ * the modifiers come up in the reverse order. A modifier `keydown` holds stays held throughout. */
 export async function pressKeys(tab: Tab, spec: string): Promise<void> {
-  const { modifiers, key } = chord(spec);
-  let held = 0;
+  const chosen = chord(spec);
+  const { key } = chosen;
+  let held = heldKeys(tab);
+  const modifiers = chosen.modifiers.filter((name) => (held & (MODIFIERS[name]?.bit ?? 0)) === 0);
   for (const name of modifiers) {
     held |= MODIFIERS[name]?.bit ?? 0;
     const [down] = keyEvents(MODIFIERS[name]?.key ?? key, held);
@@ -194,32 +203,9 @@ export async function typeText(tab: Tab, text: string, delayMs = 0): Promise<voi
   for (const character of text) {
     const key = keyOf(character);
     if (key === undefined || character.length !== 1) await tab.send('Input.insertText', { text: character });
-    else for (const event of keyEvents(key, 0)) await tab.send('Input.dispatchKeyEvent', event);
+    else for (const event of keyEvents(key, heldKeys(tab))) await tab.send('Input.dispatchKeyEvent', event);
     if (delayMs > 0) await sleep(delayMs);
   }
-}
-
-/** The pointer's buttons, and the bit each sets in an event's `buttons`. */
-export const BUTTONS: Readonly<Record<string, number>> = { left: 1, right: 2, middle: 4, back: 8, forward: 16 };
-
-/** Moves the pointer to a point, then presses and releases a button there, once or twice. */
-export async function clickAt(
-  tab: Tab,
-  x: number,
-  y: number,
-  { button = 'left', count = 1, modifiers = 0 }: { button?: string; count?: number; modifiers?: number } = {},
-): Promise<void> {
-  await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
-  for (let clickCount = 1; clickCount <= count; clickCount++) {
-    const event = { x, y, button, buttons: BUTTONS[button] ?? 1, clickCount, modifiers };
-    await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...event });
-    await tab.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...event, buttons: 0 });
-  }
-}
-
-/** Moves the pointer to a point. */
-export async function moveTo(tab: Tab, x: number, y: number): Promise<void> {
-  await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
 }
 
 /** How long a page may take to start going elsewhere after an action, and then to load. */
@@ -257,7 +243,7 @@ export async function acting(tab: Tab, act: () => Promise<void>): Promise<void> 
 
 /** Runs a send that can run the page's code (its handler of a focus, an input or a change); when that code opens a
  * dialog that waits for the agent, ends at once with undefined: the send finishes once the dialog is answered. */
-async function unlessHeld<T>(tab: Tab, send: () => Promise<T>): Promise<{ value: T } | undefined> {
+export async function unlessHeld<T>(tab: Tab, send: () => Promise<T>): Promise<{ value: T } | undefined> {
   let off = () => {};
   const held = new Promise<undefined>((resolve) => {
     off = tab.on((method) => {
@@ -271,45 +257,6 @@ async function unlessHeld<T>(tab: Tab, send: () => Promise<T>): Promise<{ value:
   } finally {
     off();
   }
-}
-
-/** The name of the driver's own world in a page. */
-const WORLD = 'tabrika-driver';
-/** The driver's own world in each tab, and the document it was made in: made again in each new document. */
-const worlds = new WeakMap<Tab, { loaderId: string; context: number }>();
-
-/** The element in the driver's own world: a remote object there, which the caller lets go. The page's scripts cannot
- * reach this world, so what it reads of the element's box and of the element at a point is the browser's own. */
-async function ownView(tab: Tab, element: Resolved): Promise<string> {
-  const described = async (): Promise<number | undefined> => {
-    const { node } = (await tab.send('DOM.describeNode', { objectId: element.objectId })) as {
-      node?: { backendNodeId?: number };
-    };
-    return node?.backendNodeId;
-  };
-  const backendNodeId = element.backendNodeId ?? (await described());
-  if (backendNodeId === undefined) throw new Failure('Element is no longer in the page');
-  const inWorld = async (executionContextId: number): Promise<string | undefined> => {
-    const { object } = (await tab.send('DOM.resolveNode', { backendNodeId, executionContextId })) as {
-      object?: { objectId?: string };
-    };
-    return object?.objectId;
-  };
-  // a world goes with its page's document: in another one, even one the browser brings back, it is made anew
-  const frame = await mainFrame(tab);
-  const made = worlds.get(tab);
-  const before = made?.loaderId === frame.loaderId ? await inWorld(made.context).catch(() => undefined) : undefined;
-  if (before !== undefined) return before;
-  const { executionContextId } = (await tab.send('Page.createIsolatedWorld', {
-    frameId: frame.id,
-    worldName: WORLD,
-    grantUniversalAccess: false,
-  })) as { executionContextId?: number };
-  if (typeof executionContextId !== 'number') throw new Failure('Could not reach the element: no world for the driver');
-  worlds.set(tab, { loaderId: frame.loaderId, context: executionContextId });
-  const objectId = await inWorld(executionContextId);
-  if (objectId === undefined) throw new Failure('Element is no longer in the page');
-  return objectId;
 }
 
 /** Where a pointer would land on an element, and what it would hit there (page-scripts.ts `hit`). */
@@ -330,6 +277,60 @@ export interface Reach {
   hitTest: boolean;
   /** The verb of the refusal: what would not reach the element. */
   verb: 'click';
+}
+
+/** What a pointer would hit on an element of a frame, at its place in the tab's own view: the frame is brought into
+ * the view when that place is not in it, and an element of a page around the frame may cover it. */
+async function placed(tab: Tab, frame: string, own: string, at: Hit): Promise<Hit> {
+  let now = at;
+  let place = await inTab(tab, frame, now);
+  if (!place.inView) {
+    await showFrame(tab, frame);
+    await callOn(tab, own, reveal);
+    await sleep(50); // a frame in another process moves a moment later
+    now = await callOn<Hit>(tab, own, hit);
+    place = await inTab(tab, frame, now);
+  }
+  const covered = place.cover === '' ? {} : { at: 'other', cover: place.cover };
+  return { ...now, ...covered, x: place.x, y: place.y, inView: now.inView && place.inView };
+}
+
+/** How long the browser may take to show a frame where the page now has it: one that draws a tab in the background once
+ * a second takes over one. */
+const SHOWN_MS = 4000;
+const ASKED_EVERY_MS = 50;
+
+/** Moves the pointer to a point of a frame that runs in a process of its own, until that frame says it is there. The
+ * browser finds which frame a point is in by what it last drew: just after a scroll that may be the page as it was, and
+ * a click would land on something else. With a button held, the pointer's moves are the drag's, and the frame it began
+ * in has them all: there the page is given the time to draw itself. */
+export async function arrives(tab: Tab, own: string, at: Hit, label: string): Promise<void> {
+  if (isHolding(tab)) {
+    await tab.evaluate(`(${source(drawn)}).call(document.documentElement, ${SHOWN_MS / 2})`, SHOWN_MS);
+    return;
+  }
+  const to = { x: at.x, y: at.y };
+  const inFrame = await callOn<Hit>(tab, own, hit);
+  const now = () => callOn<ReturnType<typeof pointerHeard>>(tab, own, pointerHeard);
+  await callOn(tab, own, hearPointer);
+  // one that is over the element from before says nothing of where it goes now
+  if ((await now()).over) await orDialog(tab, () => moveTo(tab, -1, -1));
+  let away = false;
+  const end = performance.now() + SHOWN_MS;
+  for (let tries = 0; performance.now() < end; tries++) {
+    away ||= !(await now()).over;
+    // the browser says nothing of a pointer that is where it was
+    if (tries > 0) await orDialog(tab, () => moveTo(tab, to.x + 1, to.y));
+    await orDialog(tab, () => moveTo(tab, to.x, to.y));
+    if (tries > 0) await sleep(ASKED_EVERY_MS);
+    const { heard, over } = await now();
+    if (heard !== null && Math.abs(heard.x - inFrame.x) <= 2 && Math.abs(heard.y - inFrame.y) <= 2) return;
+    // over a frame inside the element, or where the page keeps its events to itself, only the browser tells
+    if (heard === null && over && away) return;
+  }
+  throw new Failure(
+    `Element '${label}' is in a frame that the browser does not show where the page has it now, so the pointer would land on something else. Run the command again.`,
+  );
 }
 
 const same = (a: readonly number[], b: readonly number[]) =>
@@ -354,9 +355,20 @@ export async function reach(tab: Tab, element: Resolved, label: string, how: Rea
       if (same(now.box, box)) break;
       box = now.box;
     }
+    if (element.frame !== undefined && at !== undefined) at = await placed(tab, element.frame, own, at);
+    checked(at, label, how);
+    const home = tab.frames?.homeOf(own);
+    // what a page around the frame covers is reached there, and the frame hears nothing
+    if (home !== undefined && home !== tab.sessionId && at.inView && at.cover === '')
+      await arrives(tab, own, at, label);
+    return { x: at.x, y: at.y };
   } finally {
     release(tab, own);
   }
+}
+
+/** Refuses a point a pointer would not reach the element at. */
+function checked(at: Hit | undefined, label: string, how: Reach): asserts at is Hit {
   if (at === undefined) throw new Failure(`Element '${label}' did not hold still`);
   if (how.refuse && !at.inView) {
     throw new Failure(`Element '${label}' is outside the viewport, so the ${how.verb} would not reach it`);
@@ -371,7 +383,6 @@ export async function reach(tab: Tab, element: Resolved, label: string, how: Rea
       `Element '${label}' is covered by <${oneLine(at.cover)}> at its click point, so the input would land on that element instead. Dismiss or interact with the covering element first (it is often a dialog, banner, or sticky header).`,
     );
   }
-  return { x: at.x, y: at.y };
 }
 
 /** Clicks an element, once or twice, as a person would. */
@@ -379,7 +390,7 @@ export async function click(
   tab: Tab,
   element: Resolved,
   label: string,
-  options: { button?: string; count?: number; modifiers?: number } = {},
+  options: { button?: string; count?: number; modifiers?: number; human?: boolean } = {},
 ): Promise<void> {
   const { x, y } = await reach(tab, element, label, { refuse: true, hitTest: true, verb: 'click' });
   await acting(tab, () => clickAt(tab, x, y, options));
@@ -393,7 +404,7 @@ export async function hover(tab: Tab, element: Resolved, label: string, byRef: b
 
 /** The words of a field that cannot take text, as `fill` (`filled`) or `type` (`typed into`) says them. */
 function refusedText(state: string, label: string, description: string, done: string): Failure | undefined {
-  const element = `Element ${label} (${description})`;
+  const element = `Element ${label} (${oneLine(description)})`;
   switch (state) {
     case 'checkbox':
       return new Failure(`not_editable: ${element} cannot be ${done}; use check or uncheck`);
@@ -476,7 +487,7 @@ export async function setChecked(tab: Tab, element: Resolved, label: string, wan
   );
   if (now.state === 'not_checkable') {
     throw new Failure(
-      `not_checkable: Element ${now.description} is not a checkbox, radio or element with a checkbox-like role, so it cannot be ${verb}`,
+      `not_checkable: Element ${oneLine(now.description)} is not a checkbox, radio or element with a checkbox-like role, so it cannot be ${verb}`,
     );
   }
   if (!want && now.radio && now.checked) {
@@ -486,7 +497,7 @@ export async function setChecked(tab: Tab, element: Resolved, label: string, wan
   }
   if (now.checked === want) return;
   if (now.state === 'disabled') {
-    throw new Failure(`disabled: Element ${label} (${now.description}) is disabled and cannot be ${verb}`);
+    throw new Failure(`disabled: Element ${label} (${oneLine(now.description)}) is disabled and cannot be ${verb}`);
   }
   try {
     await click(tab, element, label);

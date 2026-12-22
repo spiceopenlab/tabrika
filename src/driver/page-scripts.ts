@@ -331,6 +331,37 @@ export function reveal(this: Element): void {
   this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 }
 
+/** Waits until the element's page has drawn itself: the second time it is about to, it has done so once. Not for longer
+ * than this, as a page nobody sees draws nothing. */
+export function drawn(this: Element, mostMs: number): Promise<void> {
+  return new Promise((done) => {
+    setTimeout(done, mostMs);
+    requestAnimationFrame(() => requestAnimationFrame(() => done()));
+  });
+}
+
+/** Hears where the pointer is over the element's page from now on, in the driver's own world. */
+export function hearPointer(this: Element): void {
+  const own = globalThis as { tabrikaPointer?: { x: number; y: number } | undefined; tabrikaHears?: boolean };
+  own.tabrikaPointer = undefined;
+  if (own.tabrikaHears === true) return;
+  own.tabrikaHears = true;
+  addEventListener(
+    'pointermove',
+    ({ clientX, clientY, isTrusted }) => {
+      // the browser's own moves alone, not one a script of the page made up
+      if (isTrusted) own.tabrikaPointer = { x: clientX, y: clientY };
+    },
+    { capture: true, passive: true },
+  );
+}
+
+/** Where `hearPointer` last heard it, null before it did; and whether the browser has it over the element. */
+export function pointerHeard(this: Element): { heard: { x: number; y: number } | null; over: boolean } {
+  const { tabrikaPointer } = globalThis as { tabrikaPointer?: { x: number; y: number } };
+  return { heard: tabrikaPointer ?? null, over: this.matches(':hover') };
+}
+
 /** Scrolls the element by this many pixels. */
 export function scrollBy(this: Element, left: number, top: number): void {
   this.scrollBy({ left, top, behavior: 'instant' });
@@ -339,4 +370,56 @@ export function scrollBy(this: Element, left: number, top: number): void {
 /** Scrolls the page by this many pixels. */
 export function scrollPage(left: number, top: number): void {
   window.scrollBy({ left, top, behavior: 'instant' });
+}
+
+/** The first element of the page a word of `find` names, in the page's order; null when none does. A text is the one an
+ * element of its body with no element in it holds, or is whole (`exact`); a label is a `<label>`'s control, or an element named by
+ * `aria-label` or `aria-labelledby`; the others are an attribute's whole value. */
+export function locate(kind: string, value: string, exact: boolean): Element | null {
+  const matches = (text: string | null) => text !== null && (exact ? text.trim() === value : text.includes(value));
+  const first = (selector: string, match: (element: Element) => boolean) =>
+    [...document.querySelectorAll(selector)].find(match) ?? null;
+  const attribute = (selector: string, name: string) =>
+    first(selector, (element) => element.getAttribute(name) === value);
+  switch (kind) {
+    case 'text':
+      // what a person reads: never the page's title or a script, which hold a text often and are found first
+      return first('body, body *', (element) => {
+        const unread = element.closest('script, style, noscript, template, title') !== null;
+        return !unread && element.children.length === 0 && matches(element.textContent);
+      });
+    case 'label': {
+      const label = first('label', (element) => matches(element.textContent));
+      const control =
+        label instanceof HTMLLabelElement ? (label.control ?? label.querySelector('input, select, textarea')) : null;
+      return (
+        control ??
+        first('[aria-label]', (element) => matches(element.getAttribute('aria-label'))) ??
+        first('[aria-labelledby]', (element) => {
+          const ids = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/);
+          return matches(ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' '));
+        })
+      );
+    }
+    case 'placeholder':
+      return attribute('input[placeholder], textarea[placeholder]', 'placeholder');
+    case 'alt':
+      return attribute('[alt]', 'alt');
+    case 'title':
+      return attribute('[title]', 'title');
+    case 'testid':
+      return attribute('[data-testid]', 'data-testid');
+    default:
+      return null;
+  }
+}
+
+/** The element at a place among those a selector names: 0 is the first, -1 the last; null when there is none, or when
+ * the selector is not one the page can read. */
+export function at(selector: string, place: number): Element | null {
+  try {
+    return [...document.querySelectorAll(selector)].at(place) ?? null;
+  } catch {
+    return null;
+  }
 }

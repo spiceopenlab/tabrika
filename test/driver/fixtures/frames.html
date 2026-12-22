@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Frames</title>
+  </head>
+  <body>
+    <h1>Frames</h1>
+    <button id="out" onclick="document.title = 'out'">Out</button>
+    <iframe id="near" name="near" title="Near" src="/inner" width="400" height="200"></iframe>
+    <iframe id="written" srcdoc="<p id='w'>Written here</p><button onclick='parent.document.title = &quot;written&quot;'>Write</button>"></iframe>
+    <iframe id="far" title="Far" width="400" height="200"></iframe>
+    <div id="nope">No frame</div>
+    <script>
+      // the same pages under another site's name: Chrome runs that frame in a process of its own
+      const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+      document.getElementById('far').src = `http://${other}:${location.port}/inner?far`;
+    </script>
+  </body>
+</html>

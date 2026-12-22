@@ -1,0 +1,38 @@
+$ ["open","{origin}/controls"]
+> ✓ Controls
+>   {origin}/controls
+= 0
+$ ["tap","#menu"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> Controls
+= 0
+$ ["tap"]
+! Missing arguments for: tap
+! Usage: agent-browser tap <selector>
+= 1
+$ ["tap","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["highlight","#menu"]
+> ✓ Done
+= 0
+$ ["highlight"]
+! Missing arguments for: highlight
+! Usage: agent-browser highlight <selector>
+= 1
+$ ["highlight","#nothing"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["swipe","up"]
+> ✓ Done
+= 0
+$ ["swipe","bogus"]
+! Invalid swipe direction: bogus
+! Usage: agent-browser swipe <up|down|left|right> [distance]
+= 1
+$ ["swipe"]
+! Missing arguments for: swipe
+! Usage: agent-browser swipe <up|down|left|right> [distance]
+= 1

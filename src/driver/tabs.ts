@@ -2,10 +2,11 @@
 // attached by, and the dialog its page waits on. The current tab and the labels are saved beside the host's file, so a
 // new host goes on in the same tab under the same labels. A host with nothing saved takes a tab of the agent's own or
 // opens one: with `TABRIKA_TABS=all` the agent sees the person's tabs too, and only the tabs it opened itself count as
-// its own, so it never takes one of theirs.
-import type { CdpResult } from './cdp.ts';
-import { DialogOpen, Failure, PageError } from './output.ts';
-import type { Dialog, Method, Tab, Tabs, Wire } from './types.ts';
+// its own, so it never takes one of theirs. One of theirs it was told to go to is attached while it is the current one,
+// and let go as it was as soon as the agent goes elsewhere.
+import { AttachedTab, LOAD_MS, type Setup, type TargetInfo } from './attached-tab.ts';
+import { DialogOpen, Failure } from './output.ts';
+import type { Dialog, Tabs, Wire } from './types.ts';
 
 /** What is saved of the tabs between hosts (`<agent>.driver-tabs.json`). */
 export interface SavedTabs {
@@ -19,30 +20,26 @@ export interface SavedTabs {
   own: string[];
   /** The tabs kept at full speed in the background (`tab keep live`). */
   live: string[];
+  /** The tabs that run nothing until the agent switches to them (`tab keep frozen`); a file saved before has none. */
+  frozen?: string[];
   /** The names given with `tab new --label <name>`, by target id. */
   names: Record<string, string>;
 }
 
 export const NOTHING_SAVED: SavedTabs = { v: 1, labels: {}, next: 1, own: [], live: [], names: {} };
 
-/** A target as the browser lists it. */
-export interface TargetInfo {
-  targetId: string;
-  type: string;
-  url: string;
-  title: string;
-}
+/** How a tab may be kept in the background, and what is said of it. */
+export const KEEPS = {
+  live: 'stays live in the background',
+  throttled: 'is throttled in the background',
+  frozen: 'is frozen until you switch to it',
+} as const;
+export type Keep = keyof typeof KEEPS;
 
-/** How long a page may take to load before the command goes on without it. */
-export const LOAD_MS = 30_000;
 /** How long `back` and `forward` wait for a navigation to start: none starts when there is no page to go to. */
 const START_MS = 1000;
 /** How long a closed tab may stay in the browser's list. */
 const CLOSE_MS = 2000;
-
-/** agent-browser answers an alert and a page's "leave this page?" itself, so neither holds the agent; a confirm and a
- * prompt wait for `dialog accept` or `dialog dismiss`. */
-const ANSWERED: Readonly<Record<string, boolean>> = { alert: true, beforeunload: true };
 
 /** Waits for a tab's event that `match` accepts: `heard` is true once one came, false after `ms`. */
 function seen(
@@ -70,119 +67,19 @@ function seen(
   return { heard, stop };
 }
 
-/** A tab the driver is attached to. */
-class AttachedTab implements Tab {
-  readonly targetId: string;
-  readonly sessionId: string;
-  label: string;
-  dialog: Dialog | undefined;
-  private readonly wire: Wire;
-  private readonly listeners = new Set<(method: string, params: Record<string, unknown>) => void>();
-  private readonly stop: () => void;
-
-  constructor(wire: Wire, targetId: string, sessionId: string, label: string) {
-    this.wire = wire;
-    this.targetId = targetId;
-    this.sessionId = sessionId;
-    this.label = label;
-    this.stop = wire.onEvent(({ method, params, sessionId: from }) => {
-      if (from !== sessionId) return;
-      if (method === 'Page.javascriptDialogOpening') this.opened(params);
-      else if (method === 'Page.javascriptDialogClosed') this.dialog = undefined;
-      for (const listener of [...this.listeners]) listener(method, params);
-    });
-  }
-
-  send(method: Method, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<CdpResult> {
-    return this.wire.send(method, params, this.sessionId, timeoutMs);
-  }
-
-  on(listener: (method: string, params: Record<string, unknown>) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  async evaluate(expression: string, timeoutMs?: number): Promise<unknown> {
-    if (this.dialog !== undefined) throw new DialogOpen(this.dialog);
-    let stop = () => {};
-    const held = new Promise<never>((_resolve, reject) => {
-      stop = this.on((method) => {
-        if (method === 'Page.javascriptDialogOpening' && this.dialog !== undefined) reject(new DialogOpen(this.dialog));
-      });
-    });
-    try {
-      const evaluated = this.send(
-        'Runtime.evaluate',
-        { expression, returnByValue: true, awaitPromise: true, userGesture: true },
-        timeoutMs,
-      );
-      const { result, exceptionDetails } = (await Promise.race([evaluated, held])) as {
-        result?: { type?: string; value?: unknown };
-        exceptionDetails?: { text?: string; exception?: { description?: string; value?: unknown } };
-      };
-      if (exceptionDetails !== undefined) {
-        const { exception, text } = exceptionDetails;
-        throw new PageError(exception?.description ?? String(exception?.value ?? text ?? 'an exception'));
-      }
-      return result?.type === 'undefined' ? undefined : result?.value;
-    } finally {
-      stop();
-    }
-  }
-
-  async where(): Promise<{ url: string; title: string }> {
-    try {
-      const at = (await this.evaluate('({ url: location.href, title: document.title })')) as {
-        url?: unknown;
-        title?: unknown;
-      };
-      return { url: String(at?.url ?? ''), title: String(at?.title ?? '') };
-    } catch (error) {
-      if (!(error instanceof DialogOpen)) throw error;
-      // the page runs nothing while a dialog waits: the browser's list of tabs says where it is
-      const { targetInfos } = (await this.wire.send('Target.getTargets', {})) as { targetInfos?: TargetInfo[] };
-      const info = (targetInfos ?? []).find(({ targetId }) => targetId === this.targetId);
-      return { url: String(info?.url ?? ''), title: String(info?.title ?? '') };
-    }
-  }
-
-  /** The page's load: resolves once it fired, or after `LOAD_MS`, or at once when the page opens a dialog that waits
-   * for the agent as it loads (its load waits for the answer). */
-  loaded(): Promise<unknown> {
-    let off = () => {};
-    const asked = new Promise<void>((resolve) => {
-      off = this.on((method) => {
-        if (method === 'Page.javascriptDialogOpening' && this.dialog !== undefined) resolve();
-      });
-    });
-    return Promise.race([this.wire.next('Page.loadEventFired', this.sessionId, LOAD_MS), asked]).finally(off);
-  }
-
-  forget(): void {
-    this.stop();
-    this.listeners.clear();
-  }
-
-  private opened(params: Record<string, unknown>): void {
-    const type = String(params.type ?? 'alert');
-    if (ANSWERED[type] === true) {
-      this.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
-      return;
-    }
-    this.dialog = { type, message: String(params.message ?? ''), defaultPrompt: String(params.defaultPrompt ?? '') };
-  }
-}
-
 export interface TabsOptions {
   /** The agent sees the person's tabs too (`TABRIKA_TABS=all`). */
   allTabs: boolean;
   saved: SavedTabs;
   /** Keeps what changed for the next host. */
   save(saved: SavedTabs): void;
+  /** What is set on each page the driver acts in; none in a test that needs none. */
+  setup?: Setup;
 }
 
 /** A tab as `tab list` shows it. */
 export interface Listed {
+  targetId: string;
   label: string;
   /** The name given with `--label`, if any. */
   name: string | undefined;
@@ -190,6 +87,7 @@ export interface Listed {
   url: string;
   current: boolean;
   live: boolean;
+  frozen: boolean;
 }
 
 export class AgentTabs implements Tabs {
@@ -198,12 +96,16 @@ export class AgentTabs implements Tabs {
   private readonly keep: (saved: SavedTabs) => void;
   private readonly saved: SavedTabs;
   private readonly attached = new Map<string, AttachedTab>();
+  private readonly setup: Setup | undefined;
   private active: AttachedTab | undefined;
+  /** What there is to say of the tabs left, in lines. */
+  private readonly said: string[] = [];
   /** The tabs in the order they were last used, the newest last: where a closed current tab's place goes. */
   private used: string[] = [];
 
-  constructor(wire: Wire, { allTabs, saved, save }: TabsOptions) {
+  constructor(wire: Wire, { allTabs, saved, save, setup }: TabsOptions) {
     this.wire = wire;
+    this.setup = setup;
     this.allTabs = allTabs;
     this.keep = save;
     this.saved = structuredClone(saved);
@@ -220,18 +122,23 @@ export class AgentTabs implements Tabs {
     return this.active?.dialog;
   }
 
-  async current(): Promise<AttachedTab> {
+  /** The tab commands run in. One this host just came to may be held by a dialog of before, which only a command that
+   * can do something about it takes (`held`). */
+  async current({ held = false }: { held?: boolean } = {}): Promise<AttachedTab> {
     if (this.active !== undefined && this.attached.has(this.active.targetId)) return this.active;
     const pages = await this.pages();
     const visible = new Set(pages.map(({ targetId }) => targetId));
-    const mine = (targetId: string) => visible.has(targetId) && (!this.allTabs || this.saved.own.includes(targetId));
+    const mine = (targetId: string) => visible.has(targetId) && this.isOwn(targetId);
     const pick =
       [...this.used].reverse().find(mine) ??
       pages
         .map(({ targetId }) => targetId)
         .filter(mine)
         .sort((a, b) => this.number(a) - this.number(b))[0];
-    return pick === undefined ? this.opened() : this.use(pick);
+    if (pick === undefined) return this.opened();
+    const tab = await this.use(pick);
+    if (!held && tab.dialog !== undefined) throw new DialogOpen(tab.dialog);
+    return tab;
   }
 
   /** Opens a new tab of the agent's, at about:blank, and makes it the current one. */
@@ -243,16 +150,24 @@ export class AgentTabs implements Tabs {
     return this.use(id);
   }
 
-  /** Goes to an address in the current tab, and waits for its page to load. */
-  async go(url: string, tab?: AttachedTab): Promise<AttachedTab> {
-    const into = tab ?? (await this.current());
-    const loaded = into.loaded();
-    const { errorText, loaderId } = (await into.send('Page.navigate', { url })) as {
-      errorText?: string;
-      loaderId?: string;
-    };
-    if (typeof errorText === 'string' && errorText !== '') throw new Failure(`Navigation failed: ${errorText}`);
-    if (loaderId !== undefined) await loaded;
+  /** Goes to an address in the current tab, or in `tab`, and waits for its page to load. The agent gave the address
+   * itself, unless `by` is there: the site of the page whose link gave it. */
+  async go(url: string, tab?: AttachedTab, by?: string): Promise<AttachedTab> {
+    const into = tab ?? (await this.current({ held: true }));
+    const arrived = await this.setup?.going?.(into, { to: url }, by);
+    try {
+      const held = into.dialog?.earlier === true;
+      const loaded = into.loaded();
+      const { errorText, loaderId } = (await into.leaves(into.send('Page.navigate', { url }))) as {
+        errorText?: string;
+        loaderId?: string;
+      };
+      if (typeof errorText === 'string' && errorText !== '') throw new Failure(`Navigation failed: ${errorText}`);
+      if (loaderId !== undefined) await loaded;
+      if (held) await this.left(into);
+    } finally {
+      arrived?.();
+    }
     return into;
   }
 
@@ -275,26 +190,35 @@ export class AgentTabs implements Tabs {
       LOAD_MS,
       (method, params) => /^Page\.(frameNavigated|navigatedWithinDocument)$/.test(method) && ofMain(params),
     );
+    const arrived = await this.setup?.going?.(tab, 'step');
     try {
       // after the answer: a page that goes away under its own call answers with an error
       await tab.evaluate(`setTimeout(() => history.${direction}(), 0)`);
       if (await started.heard) {
         await committed.heard;
         await this.settled(tab);
-      }
+      } else if (tab.dialog !== undefined) throw new DialogOpen(tab.dialog);
     } finally {
       started.stop();
       committed.stop();
+      arrived?.();
     }
     return tab;
   }
 
   /** Loads the current tab's page again, and waits for it. */
   async reload(): Promise<AttachedTab> {
-    const tab = await this.current();
-    const loaded = tab.loaded();
-    await tab.send('Page.reload', {});
-    await loaded;
+    const tab = await this.current({ held: true });
+    const held = tab.dialog?.earlier === true;
+    const arrived = await this.setup?.going?.(tab, 'again');
+    try {
+      const loaded = tab.loaded();
+      await tab.leaves(tab.send('Page.reload', {}));
+      await loaded;
+      if (held) await this.left(tab);
+    } finally {
+      arrived?.();
+    }
     return tab;
   }
 
@@ -306,12 +230,14 @@ export class AgentTabs implements Tabs {
       .map((page) => ({ page, label: this.labelOf(page.targetId) }))
       .sort((a, b) => this.number(a.page.targetId) - this.number(b.page.targetId))
       .map(({ page, label }) => ({
+        targetId: page.targetId,
         label,
         name: this.saved.names[page.targetId],
         title: page.title,
         url: page.url,
         current: page.targetId === current,
         live: this.saved.live.includes(page.targetId),
+        frozen: this.isFrozen(page.targetId),
       }));
   }
 
@@ -332,19 +258,43 @@ export class AgentTabs implements Tabs {
   /** Makes a tab the current one, attached. */
   async use(targetId: string): Promise<AttachedTab> {
     const tab = await this.attach(targetId);
+    // a frozen page answers nothing: it runs again before anything is asked of it
+    if (this.isFrozen(targetId)) await this.pace(tab, 'throttled');
+    // a tab of the person's is not followed until a command run in it needs it: nothing of it is read or changed
+    if (tab.own) await tab.watch();
     this.active = tab;
     this.used = [...this.used.filter((id) => id !== targetId), targetId];
     if (this.saved.current !== targetId) {
       this.saved.current = targetId;
       this.store();
     }
+    await this.leave();
     return tab;
+  }
+
+  /** The agent goes: nothing it set stays on in a tab of the person's. */
+  async end(): Promise<void> {
+    this.active = undefined;
+    await this.leave();
+  }
+
+  /** What there is to say of the tabs left since it was last asked, for the agent. */
+  told(): string {
+    return this.said
+      .splice(0)
+      .map((line) => `${line}\n`)
+      .join('');
   }
 
   /** Names a tab, as `tab new --label <name>` does. */
   name(targetId: string, name: string): void {
     this.saved.names[targetId] = name;
     this.store();
+  }
+
+  /** The name a tab was given, if any. */
+  nameOf(targetId: string): string | undefined {
+    return Object.hasOwn(this.saved.names, targetId) ? this.saved.names[targetId] : undefined;
   }
 
   /** Closes a tab; the one used before it becomes the current one. */
@@ -354,17 +304,38 @@ export class AgentTabs implements Tabs {
     for (const giveUpAt = Date.now() + CLOSE_MS; Date.now() < giveUpAt; ) {
       const { targetInfos } = (await this.wire.send('Target.getTargets', {})) as { targetInfos?: TargetInfo[] };
       if (!(targetInfos ?? []).some((info) => info.targetId === targetId)) break;
+      const asks = this.attached.get(targetId)?.dialog;
+      if (asks?.type === 'beforeunload') throw new DialogOpen(asks);
       await new Promise((done) => setTimeout(done, 50));
     }
     this.gone(targetId);
   }
 
-  /** Keeps a tab at full speed while it is in the background. */
-  async keepLive(targetId: string): Promise<void> {
+  /** Keeps a tab in the background at full speed, at the browser's own slower pace, or frozen. */
+  async keepAt(targetId: string, keep: Keep): Promise<void> {
+    if (keep === 'frozen' && targetId === (this.active?.targetId ?? this.saved.current)) {
+      throw new Failure('Cannot freeze the active tab; switch to another tab first, then run `tab keep frozen <tab>`');
+    }
+    if (keep !== 'throttled' && !this.isOwn(targetId)) {
+      throw new Failure(
+        `Tab [${this.labelOf(targetId)}] is the person's own: \`tab keep ${keep}\` is for the tabs you opened, as it would hold there after you leave`,
+      );
+    }
     // attached alone: the current tab stays the one it was, or none, so a person's tab never becomes the agent's
-    const tab = await this.attach(targetId);
-    await tab.send('Page.setWebLifecycleState', { state: 'active' });
-    if (!this.saved.live.includes(targetId)) this.saved.live.push(targetId);
+    await this.pace(await this.attach(targetId), keep);
+    await this.leave();
+  }
+
+  private async pace(tab: AttachedTab, keep: Keep): Promise<void> {
+    const { targetId } = tab;
+    // a page that a dialog holds takes them once the dialog is answered: that is not waited for
+    await tab.unlessHeld(tab.send('Page.setWebLifecycleState', { state: keep === 'frozen' ? 'frozen' : 'active' }));
+    if (keep !== 'frozen') {
+      await tab.unlessHeld(tab.send('Emulation.setFocusEmulationEnabled', { enabled: keep === 'live' }));
+    }
+    const without = (list: readonly string[] | undefined) => (list ?? []).filter((id) => id !== targetId);
+    this.saved.live = [...without(this.saved.live), ...(keep === 'live' ? [targetId] : [])];
+    this.saved.frozen = [...without(this.saved.frozen), ...(keep === 'frozen' ? [targetId] : [])];
     this.store();
   }
 
@@ -403,13 +374,40 @@ export class AgentTabs implements Tabs {
   private async attach(targetId: string): Promise<AttachedTab> {
     let tab = this.attached.get(targetId);
     if (tab === undefined) {
+      const since = Date.now();
       const { sessionId } = await this.wire.send('Target.attachToTarget', { targetId, flatten: true });
-      tab = new AttachedTab(this.wire, targetId, String(sessionId), this.labelOf(targetId));
+      const own = this.isOwn(targetId);
+      const label = this.labelOf(targetId);
+      tab = new AttachedTab(this.wire, { targetId, sessionId: String(sessionId), label, own }, this.setup);
       this.attached.set(targetId, tab);
-      // the page's events, a dialog that is already open among them
-      await tab.send('Page.enable', {});
+      await tab.answers(tab.send('Page.enable', {}), since);
     }
     return tab;
+  }
+
+  /** Lets go of each tab of the person's but the current one, once what the agent set there is taken back: the page's
+   * dialogs, its requests and its look are the person's alone again. */
+  private async leave(): Promise<void> {
+    for (const tab of [...this.attached.values()]) {
+      if (tab.own || tab === this.active) continue;
+      this.said.push(...((await this.setup?.leaving?.(tab, this.wire)) ?? []));
+      this.wire.send('Target.detachFromTarget', { sessionId: tab.sessionId }).catch(() => {});
+      this.unattached(tab);
+    }
+  }
+
+  /** Whether a tab is the agent's own: each one it sees, unless it sees the person's too. */
+  private isOwn(targetId: string): boolean {
+    return !this.allTabs || this.saved.own.includes(targetId);
+  }
+
+  /** Waits for the page that took the place of one held by a dialog of before, up to a dialog of its own. */
+  private async left(tab: AttachedTab): Promise<void> {
+    try {
+      await this.settled(tab);
+    } catch (error) {
+      if (!(error instanceof DialogOpen)) throw error;
+    }
   }
 
   /** Waits until the page is loaded, past a navigation that just started; a page that is replaced meanwhile throws,
@@ -424,6 +422,10 @@ export class AgentTabs implements Tabs {
       }
       await new Promise((done) => setTimeout(done, 50));
     }
+  }
+
+  private isFrozen(targetId: string): boolean {
+    return this.saved.frozen?.includes(targetId) === true;
   }
 
   private number(targetId: string): number {
@@ -453,6 +455,7 @@ export class AgentTabs implements Tabs {
     delete this.saved.names[targetId];
     this.saved.own = this.saved.own.filter((id) => id !== targetId);
     this.saved.live = this.saved.live.filter((id) => id !== targetId);
+    if (this.isFrozen(targetId)) this.saved.frozen = this.saved.frozen?.filter((id) => id !== targetId) ?? [];
     if (this.saved.current === targetId) delete this.saved.current;
   }
 

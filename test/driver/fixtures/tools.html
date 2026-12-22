@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tools</title>
+  </head>
+  <body>
+    <h1>Tools</h1>
+    <script>
+      // the page's own tools for agents (WebMCP), where this browser has them
+      const tools = document.modelContext ?? navigator.modelContext;
+      const text = (words) => ({ content: [{ type: 'text', text: words }] });
+      tools?.registerTool({
+        name: 'add_item',
+        title: 'Add an item',
+        description: 'Adds an item to the list',
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+        async execute({ name }) {
+          document.title = `added ${name}`;
+          return text(`added ${name}`);
+        },
+      });
+      tools?.registerTool({
+        name: 'wait_long',
+        description: 'Answers after a while',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: { readOnlyHint: true },
+        execute: () => new Promise((done) => setTimeout(() => done(text('waited')), 1500)),
+      });
+      tools?.registerTool({
+        name: 'asks',
+        description: 'Asks the person first',
+        inputSchema: { type: 'object', properties: { late: { type: 'boolean' } } },
+        async execute({ late }) {
+          if (late) await new Promise((done) => setTimeout(done, 300));
+          return text(confirm('Order it?') ? 'ordered' : 'left');
+        },
+      });
+      tools?.registerTool({
+        name: 'fails',
+        description: 'Always fails',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          throw new Error('no luck');
+        },
+      });
+    </script>
+  </body>
+</html>

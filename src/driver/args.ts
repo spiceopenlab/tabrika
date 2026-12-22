@@ -68,6 +68,9 @@ const GLOBAL_SWITCHES = new Set([
   '-q',
 ]);
 
+/** The flags that ask for help, whatever the command. */
+const HELP = new Set(['--help', '-h']);
+
 /** A flag a command neither takes nor shares with every command, if any. */
 export function strange(call: Call, own: Readonly<Record<string, 'switch' | 'value'>> = {}): string | undefined {
   return [...call.flags.keys()].find(
@@ -89,11 +92,13 @@ export function commandName(argv: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** The words and flags of a command, read with its own flags (`own`) and the global ones. */
+/** The words and flags of a command, read with its own flags (`own`) and the global ones; with `dashWords`, any other
+ * word that starts with a dash is a word (types.ts `Command.dashWords`). */
 export function parse(
   argv: readonly string[],
   own: Readonly<Record<string, 'switch' | 'value'>> = {},
   cwd = process.cwd(),
+  dashWords = false,
 ): Call {
   const flags = new Map<string, string | true>();
   const words: string[] = [];
@@ -110,6 +115,11 @@ export function parse(
     }
     const equals = word.startsWith('--') ? word.indexOf('=') : -1;
     const flag = equals === -1 ? word : word.slice(0, equals);
+    const known = Object.hasOwn(own, flag) || GLOBAL_VALUES.has(flag) || GLOBAL_SWITCHES.has(flag) || HELP.has(flag);
+    if (dashWords && !known) {
+      words.push(word);
+      continue;
+    }
     const kind = Object.hasOwn(own, flag) ? own[flag] : GLOBAL_VALUES.has(flag) ? 'value' : 'switch';
     if (equals !== -1) flags.set(flag, word.slice(equals + 1));
     else if (kind === 'value') {
@@ -131,4 +141,10 @@ export function flagValue(call: Call, ...names: string[]): string | undefined {
     if (typeof value === 'string') return value;
   }
   return undefined;
+}
+
+/** Whether a command reads its caller's stdin: `--stdin`, or a `batch` given no command of its own. */
+export function readsStdin(argv: readonly string[]): boolean {
+  if (argv.includes('--stdin')) return true;
+  return commandName(argv) === 'batch' && parse(argv).words.length === 0;
 }

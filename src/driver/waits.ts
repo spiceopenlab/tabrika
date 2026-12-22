@@ -6,8 +6,9 @@
 import { flagValue, has, strange } from './args.ts';
 import { CdpError } from './cdp.ts';
 import { onElement, type Resolve } from './element-call.ts';
+import { named } from './glob.ts';
 import { STATES } from './inspect.ts';
-import { done, Failure, NotYet, PageError, printed, refused, valueText } from './output.ts';
+import { done, Failure, NotHere, PageError, printed, refused, valueText } from './output.ts';
 import type { Command, Tab } from './types.ts';
 
 /** How long a wait lasts when it is given no `--timeout`: agent-browser's, or AGENT_BROWSER_DEFAULT_TIMEOUT. */
@@ -77,12 +78,7 @@ export function timeoutOf(given: string | undefined, env: Readonly<Record<string
  * a pattern without `*` matches any part of it. */
 export function urlMatches(url: string, pattern: string): boolean {
   if (!pattern.includes('*')) return url.includes(pattern);
-  const literal = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-  const source = pattern
-    .split('**')
-    .map((part) => part.split('*').map(literal).join('[^/]*'))
-    .join('.*');
-  return new RegExp(`^${source}$`).test(url);
+  return named(url, pattern);
 }
 
 /** A check that the page could not answer yet (it is between documents, or its script threw) is asked again; a
@@ -142,12 +138,14 @@ const FLAGS = {
   '--download': 'switch',
 } as const;
 
+const WAIT_DOWNLOAD = '`tabrika download <selector> <path>` clicks, waits for the file and keeps it';
+
 /** `wait`, with the elements found by `resolve` and time from `clock`. */
 export function waitCommand(resolve: Resolve, clock: Clock = REAL_CLOCK): Command {
   return {
     flags: FLAGS,
     async run(call, session) {
-      if (has(call, '--download')) throw new NotYet('wait --download', '0.26.0');
+      if (has(call, '--download')) throw new NotHere('wait --download', WAIT_DOWNLOAD);
       const timeoutMs = timeoutOf(flagValue(call, '--timeout'), call.env);
       const waited = <T>(check: () => Promise<T | undefined>) => poll(() => soft(check), timeoutMs, clock);
       const [text, url, load, fn] = ['--text', '--url', '--load', '--fn'].map((flag) => flagValue(call, flag));

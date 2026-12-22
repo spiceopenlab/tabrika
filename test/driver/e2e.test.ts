@@ -1,6 +1,6 @@
 // Tabrika's own driver end to end, on the rig's real Chrome behind the real relay: each case of cases.ts replayed and
 // compared with what agent-browser 0.45 printed for it (the goldens), and then `tabrika` itself run as an agent runs
-// it, with TABRIKA_DRIVER=own: its first page, a relay that restarts, a command the driver does not have yet, a new
+// it, with TABRIKA_DRIVER=own: its first page, a relay that restarts, a command the driver does not have, a new
 // agent's wait for the person's Allow and their no, a dialog that holds the page, and a pairing held to its sites.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,12 +10,16 @@ import { after, before, describe, it } from 'node:test';
 import { alive, infoPath } from '../../src/driver/info.ts';
 import { answer, ask, HOUR, opened, type TestRelay, taken } from '../helpers.ts';
 import { CASES } from './cases.ts';
+import { SURROUNDING_OURS } from './cases-a.ts';
+import { FILE_OURS } from './cases-b.ts';
 import { type Printed, readGolden, render } from './golden.ts';
 import { replay } from './replay.ts';
 import { Rig, withChrome } from './rig.ts';
 
 /** Where the driver's text differs from agent-browser's on purpose, by case and command number. */
 const OURS: Readonly<Record<string, Readonly<Record<number, Partial<Printed>>>>> = {
+  ...SURROUNDING_OURS,
+  ...FILE_OURS,
   // agent-browser says its own channel closed; the driver says the connection closed, the words Tabrika's CLI
   // reconnects after (src/cli/resume.ts)
   'relay-restarts': { 3: { stderr: '✗ CDP connection closed\n' } },
@@ -146,9 +150,11 @@ describe('tabrika on its own driver', withChrome, () => {
       rig.bridge.tabs().map(({ targetId }) => targetId),
       before,
     );
-    const pdf = await rig.cli(['pdf', 'a.pdf'], agent);
-    assert.equal(pdf.code, 1);
-    assert.match(pdf.stderr, /^✗ pdf is not in Tabrika's own driver yet \(0\.26\.0\); it has: .*\bopen\b/);
+    assert.deepEqual(await rig.cli(['chat', 'hello'], agent), {
+      code: 1,
+      stdout: '',
+      stderr: "✗ chat is not in Tabrika's own driver\n",
+    });
   });
 
   it("lists the driver's commands at tabrika help, where agent-browser's own help cannot run", async () => {
@@ -158,7 +164,7 @@ describe('tabrika on its own driver', withChrome, () => {
     const own = help.stdout.slice(help.stdout.indexOf("Tabrika's own driver:"));
     assert.match(own, /^Tabrika's own driver: agent-browser 0\.45's commands/);
     assert.match(own, /^ {2}snapshot \[-i\] \[-c\] \[-d <n>\] \[-s <css>\]/m);
-    assert.match(own, /0\.26\.0: .*\bpdf\b/s);
+    assert.match(own, /\bpdf <path>/);
     // a command's own --help, as agent-browser takes it, gives the same list from the agent's driver
     assert.deepEqual(await rig.cli(['snapshot', '--help'], 'drv-help'), { code: 0, stdout: own, stderr: '' });
   });

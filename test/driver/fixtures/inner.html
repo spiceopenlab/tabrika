@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Inner</title>
+  </head>
+  <body>
+    <h2 id="name">Inner</h2>
+    <label>City <input id="city" /></label>
+    <button id="press" onclick="this.textContent = 'Pressed'; console.log('pressed in', location.search)">Press</button>
+    <script>
+      if (location.search !== '') document.getElementById('name').textContent = 'Inner far';
+      console.log('inner', location.search);
+      fetch('/api/inner');
+    </script>
+  </body>
+</html>

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Drag</title>
+    <style>
+      body {
+        margin: 0;
+      }
+      .box {
+        position: absolute;
+        width: 100px;
+        height: 100px;
+        background: #ddd;
+      }
+      #item {
+        left: 20px;
+        top: 20px;
+      }
+      #zone {
+        left: 400px;
+        top: 20px;
+      }
+      #knob {
+        left: 20px;
+        top: 200px;
+        touch-action: none;
+      }
+      #slot {
+        left: 400px;
+        top: 200px;
+      }
+      #far {
+        left: 20px;
+        top: 3000px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="box" id="item" draggable="true" role="button">Item</div>
+    <div class="box" id="zone" role="button">Zone</div>
+    <div class="box" id="knob" role="button">Knob</div>
+    <div class="box" id="slot" role="button">Slot</div>
+    <div class="box" id="far" role="button">Far</div>
+    <script>
+      const seen = [];
+      const say = (word) => {
+        if (seen.at(-1) !== word) seen.push(word);
+        document.title = seen.join(' ');
+      };
+      const [item, zone, knob, slot] = ['item', 'zone', 'knob', 'slot'].map((id) => document.getElementById(id));
+      item.addEventListener('dragstart', (event) => {
+        event.dataTransfer.setData('text/plain', 'carried');
+        say('start');
+      });
+      zone.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        say('over');
+      });
+      zone.addEventListener('drop', (event) => {
+        event.preventDefault();
+        say(`drop:${event.dataTransfer.getData('text/plain')}`);
+      });
+      item.addEventListener('dragend', () => say('end'));
+      let held = false;
+      knob.addEventListener('pointerdown', () => {
+        held = true;
+        say('down');
+      });
+      addEventListener('pointermove', (event) => {
+        if (!held) return;
+        knob.style.left = `${event.clientX - 50}px`;
+        say('move');
+      });
+      addEventListener('pointerup', () => {
+        if (held) say(`up:${Math.abs(knob.getBoundingClientRect().left - slot.getBoundingClientRect().left) < 2}`);
+        held = false;
+      });
+    </script>
+  </body>
+</html>

@@ -7,13 +7,15 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { defaultShot, fileError, isPath, screenshotCommand, shotWords } from '../../src/driver/capture.ts';
+import { defaultShot, isPath, screenshotCommand, shotWords } from '../../src/driver/capture.ts';
 import { CdpError, CdpTimeout } from '../../src/driver/cdp.ts';
 import { said } from '../../src/driver/commands.ts';
 import type { Resolve } from '../../src/driver/element-call.ts';
+import { fileError } from '../../src/driver/files.ts';
 import { inspectCommands } from '../../src/driver/inspect.ts';
 import { Failure } from '../../src/driver/output.ts';
 import { filteredText, lines, outlineText, type PageNode, pageText } from '../../src/driver/page-text.ts';
+import { routes } from '../../src/driver/routes.ts';
 import type { Call, Method, Session, Tab } from '../../src/driver/types.ts';
 import { type Clock, poll, timeoutOf, urlMatches } from '../../src/driver/waits.ts';
 
@@ -91,6 +93,14 @@ describe("read's text", () => {
         'Made for tests',
       ].join('\n\n'),
     );
+  });
+
+  it('is quick, however a page spreads its spaces', () => {
+    const began = performance.now();
+    assert.equal(pageText(h('body', h('pre', `x${' '.repeat(300_000)}x \n`))).length, 300_010);
+    assert.equal(pageText(h('body', h('p', `x${' '.repeat(300_000)}x`))), 'x x');
+    const took = performance.now() - began;
+    assert.ok(took < 1000, `${took} ms`);
   });
 
   it("keeps a paragraph's own line breaks, trims each line and collapses its spaces", () => {
@@ -267,6 +277,34 @@ describe("wait's timing", () => {
     assert.ok(urlMatches(url, 'http://127.0.0.1:*/late*'));
     assert.ok(!urlMatches(url, '**/nope'));
     assert.ok(!urlMatches(url, 'http://*late?x=1'), 'one star stays within a part of the path');
+    for (const [glob, address] of [
+      ['**', ''],
+      ['a*b*c', 'a-b-b-c'],
+      ['**/x/*/y**', 'http://a.test/x/x/1/yes/no'],
+      ['*.a+b(c)*', 'http:.a+b(c)'],
+    ] as const) {
+      assert.ok(urlMatches(address, glob), `${glob} ${address}`);
+    }
+    for (const [glob, address] of [
+      ['a*b*c', 'a-b-b'],
+      ['a*c', 'a/c'],
+      ['*.a+b', 'x.aab'],
+      ['a**c', 'a-c-d'],
+    ] as const) {
+      assert.ok(!urlMatches(address, glob), `${glob} ${address}`);
+    }
+  });
+
+  it('is quick, however long an address the page takes and however many stars', () => {
+    const address = `data:text/html,${'a'.repeat(1_000_000)}`;
+    for (const match of [urlMatches, (url: string, pattern: string) => routes(pattern, url)]) {
+      const began = performance.now();
+      assert.equal(match(address, '**a**a**a**b'), false);
+      assert.equal(match(address, '*a*a*a*b'), false);
+      assert.equal(match(address, '**a**a**a**'), true);
+      const took = performance.now() - began;
+      assert.ok(took < 2000, `${took} ms`);
+    }
   });
 });
 
@@ -352,7 +390,12 @@ describe('a capture Chrome is slow to draw', () => {
     const { tab, captures } = shotTab(clock, [{ after: 300, picture: 'the view' }]);
     const ran = await shoot(clock, tab, 'shot.png');
     // (the clock's time after it is not the answer's: it moves on while the file is written)
-    assert.deepEqual(ran.value, { status: 0, stdout: '✓ Screenshot saved to shot.png\n', stderr: '' });
+    assert.deepEqual(ran.value, {
+      status: 0,
+      stdout: '✓ Screenshot saved to shot.png\n',
+      stderr: '',
+      data: { path: 'shot.png' },
+    });
     assert.deepEqual(captures, [{ at: 0, params: { format: 'png' }, timeoutMs: 30_000 }]);
     assert.equal(saved('shot.png'), 'the view');
   });
@@ -410,7 +453,12 @@ describe('a capture Chrome is slow to draw', () => {
       { after: 10, error: unable },
     ]);
     const ran = await shoot(clock, tab, 'shot.png');
-    assert.deepEqual(ran.value, { status: 0, stdout: '✓ Screenshot saved to shot.png\n', stderr: '' });
+    assert.deepEqual(ran.value, {
+      status: 0,
+      stdout: '✓ Screenshot saved to shot.png\n',
+      stderr: '',
+      data: { path: 'shot.png' },
+    });
     assert.equal(captures.length, 2);
     assert.equal(saved('shot.png'), 'the first');
   });
@@ -458,6 +506,7 @@ describe('a capture Chrome is slow to draw', () => {
         status: 0,
         stdout: '✓ Screenshot saved to next.png\n',
         stderr: '',
+        data: { path: 'next.png' },
       });
       assert.equal(captures.length, 4);
       assert.equal(saved('next.png'), 'the next');
@@ -479,6 +528,7 @@ function fakeTab(answer: (fn: string, args: unknown[]) => unknown): { tab: Tab; 
     dialog: undefined,
     async send(method: Method, params: Record<string, unknown> = {}) {
       sent.push(method);
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
       if (method !== 'Runtime.callFunctionOn') return {};
       const value = answer(
         String(params.functionDeclaration),

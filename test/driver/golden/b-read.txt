@@ -1,0 +1,153 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["read","{origin}/next"]
+> # Next
+> 
+> The second page.
+> 
+> Back to the form
+= 0
+$ ["read","{origin}/article"]
+> Home Next
+> 
+> # Field notes
+> 
+> A short page with strong words, light words and a link.
+> 
+> ## Lists
+> 
+> - Apples
+> 
+> - Pears
+> 
+> - Green
+> 
+> - Red
+> 
+> - The form
+> 
+> - First
+> 
+> - Second
+> 
+> ## Table
+> 
+> FruitCount
+> 
+> Apples3
+> 
+> Pears5
+> 
+> ### Quoted
+> 
+> Keep it short.
+> 
+> ```
+> let x = 1;
+> x += 2;
+> ```
+> 
+> Never shown
+> 
+> Last line.
+> 
+> Made for tests
+= 0
+$ ["read","{origin}/article","--outline"]
+> # Outline
+> 
+> Source: {origin}/article
+> 
+> - Field notes
+>   - Lists
+>   - Table
+>     - Quoted
+= 0
+$ ["read","{origin}/article","--filter","table"]
+> ## Table
+> 
+> FruitCount
+> 
+> Apples3
+> 
+> Pears5
+> 
+> ### Quoted
+> 
+> Keep it short.
+> 
+> ```
+> let x = 1;
+> x += 2;
+> ```
+> 
+> Never shown
+> 
+> Last line.
+> 
+> Made for tests
+= 0
+$ ["read","{origin}/nothere"]
+! ✗ Read failed with HTTP 404
+= 1
+$ ["read","--require-md"]
+! ✗ Expected text/markdown, got text/html
+= 1
+$ ["read","{origin}/next","--raw"]
+> <!doctype html>
+> <html lang="en">
+>   <head>
+>     <meta charset="utf-8" />
+>     <title>Next</title>
+>   </head>
+>   <body>
+>     <h1>Next</h1>
+>     <p>The second page.</p>
+>     <p><a href="/form">Back to the form</a></p>
+>   </body>
+> </html>
+= 0
+$ ["read","--raw"]
+> <html lang="en"><head>
+>     <meta charset="utf-8">
+>     <title>Sign up</title>
+>   </head>
+>   <body>
+>     <h1>Sign up</h1>
+>     <form id="signup">
+>       <label>Email <input type="email" name="email"></label>
+>       <label><input type="checkbox" name="terms"> I agree</label>
+>       <label>Plan
+>         <select name="plan">
+>           <option value="free">Free</option>
+>           <option value="pro">Pro</option>
+>         </select></label>
+>       <button type="submit">Send</button>
+>     </form>
+>     <p><a href="/next">Next page</a></p>
+>     <script>
+>       document.getElementById('signup').addEventListener('submit', (event) => {
+>         event.preventDefault();
+>         document.title = 'sent';
+>       });
+>     </script>
+>   
+> 
+> </body></html>
+= 0
+$ ["read","--llms","index"]
+! ✗ llms.txt failed with HTTP 404
+= 1
+$ ["read","--llms","bogus"]
+! Invalid read --llms value 'bogus': expected index or full
+! Usage: agent-browser read [url] [--raw] [--require-md] [--llms <index|full>] [--outline] [--filter <text>] [--timeout <ms>]
+= 1
+$ ["read","{origin}/next","--timeout","x"]
+! Invalid read timeout: x
+! Usage: agent-browser read [url] [--raw] [--require-md] [--llms <index|full>] [--outline] [--filter <text>] [--timeout <ms>]
+= 1
+$ ["get","url"]
+> {origin}/form
+= 0

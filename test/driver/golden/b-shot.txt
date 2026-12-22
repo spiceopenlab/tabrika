@@ -1,0 +1,29 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["screenshot","--annotate","an.png"]
+> ✓ Screenshot saved to an.png
+>    [1] @e1 heading "Sign up"
+>    [2] @e2 checkbox "I agree"
+>    [3] @e3 button "Send"
+>    [4] @e4 link "Next page"
+>    [5] @e5 textbox "Email"
+>    [6] @e6 combobox "Plan"
+= 0
+$ ["screenshot","--if-changed","c.png"]
+> ✓ Screenshot saved to c.png
+= 0
+$ ["screenshot","--if-changed","c.png"]
+> ✓ Screenshot unchanged (revision 2, 0.0000% pixels changed)
+= 0
+$ ["eval","document.body.style.background = 'red'; 1"]
+> 1
+= 0
+$ ["screenshot","--if-changed","--threshold","0.5","c.png"]
+> ✓ Screenshot saved to c.png
+= 0
+$ ["screenshot","--if-changed","--threshold","x","c.png"]
+! --threshold expects a number from 0 to 1, got 'x'
+! Usage: agent-browser screenshot [selector] [path] [--full|-f] [--if-changed] [--threshold <0-1>]
+= 1

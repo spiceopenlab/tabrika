@@ -1,0 +1,33 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["click","a","--new-tab"]
+> {origin}/next
+= 0
+$ ["tab"]
+>   [t1] {host}/form - {origin}/form (live)
+> → [t2] {host}/next - {origin}/next
+= 0
+$ ["tab","t1"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["click","button","--new-tab"]
+! ✗ Element 'button' does not have an href attribute. --new-tab only works on links.
+= 1
+$ ["click","#nothing","--new-tab"]
+! ✗ Element not found: #nothing. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["click","button","--button","bogus"]
+! Unknown mouse button 'bogus'. Use left, right, middle, back, or forward
+! Usage: agent-browser click <selector> [--button <left|right|middle|back|forward>] [--modifiers <alt,control,meta,shift>] [--new-tab] [--human]
+= 1
+$ ["click","button","--modifiers","bogus"]
+! Unknown modifier 'bogus'. Use alt, control, meta, or shift
+! Usage: agent-browser click <selector> [--button <left|right|middle|back|forward>] [--modifiers <alt,control,meta,shift>] [--new-tab] [--human]
+= 1
+$ ["tab","new","--label"]
+! Missing arguments for: tab new --label
+! Usage: agent-browser tab new --label <name> [url]
+= 1

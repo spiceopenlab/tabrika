@@ -1,0 +1,48 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["tab","keep"]
+! Missing arguments for: tab keep
+! Usage: agent-browser tab keep <live|throttled|frozen> [t<N>|label|target]
+= 1
+$ ["tab","keep","bogus"]
+! Unknown subcommand: bogus
+! Valid options: live, throttled, frozen
+= 1
+$ ["tab","keep","throttled"]
+> ✓ Tab [t1] is throttled in the background
+= 0
+$ ["tab"]
+> → [t1] {host}/form - {origin}/form
+= 0
+$ ["tab","keep","frozen"]
+! ✗ Cannot freeze the active tab; switch to another tab first, then run `tab keep frozen <tab>`
+= 1
+$ ["tab","new","{origin}/next"]
+> {origin}/next
+= 0
+$ ["tab","keep","frozen","t1"]
+> ✓ Tab [t1] is frozen until you switch to it
+= 0
+$ ["tab"]
+>   [t1] {host}/form - {origin}/form (frozen)
+> → [t2] {host}/next - {origin}/next
+= 0
+$ ["tab","t1"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["tab"]
+> → [t1] Sign up - {origin}/form
+>   [t2] {host}/next - {origin}/next
+= 0
+$ ["tab","keep","live","t2"]
+> ✓ Tab [t2] stays live in the background
+= 0
+$ ["tab","keep","live","t9"]
+! ✗ Tab t9 not found; run `agent-browser tab` to list open tabs
+= 1
+$ ["session","bogus"]
+> {agent}
+= 0

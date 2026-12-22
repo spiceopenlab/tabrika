@@ -5,6 +5,30 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.26.0 (2026-12-22)
+
+- **Agents on a Windows PC that blocks agent-browser have its page commands in full.** Tabrika's own driver now also has
+  `console` and `errors`, `network` (requests, routes, HAR), `set`, `cookies`, `storage`, `find`, frames, `batch`,
+  `--json`, `pdf`, `record`, `upload`, `drag`, `tap`, `swipe`, `mouse`, `keyboard`, `highlight`, `screenshot
+  --annotate`, `diff`, `snapshot --delta`, `state`, `trace`, `clipboard`, `a11y`, `vitals`, `webmcp`, init scripts and
+  `read <url>`, and the MCP tools work through it. Snapshots show what is inside frames, with refs to act on.
+  `tabrika help` lists the commands; one that drives no page says it is not in this driver.
+- **It is stricter than agent-browser where a page or a mistake could cost you something.** What an agent sets for its
+  own tabs never reaches yours, cookies are those of the page's own site, a password goes to the one site it was set for
+  and only when the agent or that site's own pages ask, and files with something private in them are readable by you
+  alone. The user guide lists each difference (docs/use.md, "Tabrika's own driver").
+- **Your own tabs stay as you left them, when you let an agent use them (`TABRIKA_TABS=all`).** In 0.25.0 and 0.25.1,
+  once the agent had looked at one of your tabs, Tabrika's own driver closed that tab's alerts for you and said yes to
+  "leave this page?", even after the agent had gone elsewhere. Now a dialog in your tab waits for you, and what an agent
+  sets there (a size, a route, a sign-in, a recording) ends as the agent leaves the tab.
+- **A page can no longer show the agent a button that is not there.** In 0.25.0 and 0.25.1, a page made for it could add
+  lines of its own to what the driver's `snapshot` said of it, so the agent could take a false button for a real one.
+  The driver now looks at the page from where the page's scripts cannot reach.
+- **A dialog open in one tab no longer holds up the agent's other tabs,** and one that was open before the driver
+  started no longer hangs every command: `open`, `reload` and `tab close` go on.
+- **An agent removes only the page scripts it added itself, with either driver.** It could remove the one that keeps the
+  tabs a page opens in the background, so a page could then come to the front.
+
 ## 0.25.1 (2026-12-22)
 
 - **A click is never made twice because of a page's words.** When a command fails and its answer holds words such as "not

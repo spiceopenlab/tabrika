@@ -235,11 +235,15 @@ describe('loadConfig', () => {
 
 describe('session state', () => {
   /** Replays the state into a list of [method, params], answering each script with the next identifier. */
-  async function replayed(state: SessionState, refuse = new Set<string>()) {
+  async function replayed(
+    state: SessionState,
+    refuse = new Set<string>(),
+    why = '{"code":-32000,"message":"refused"}',
+  ) {
     const run: [string, unknown][] = [];
     let script = 100;
     const failed = await state.replay(async (method, params) => {
-      if (refuse.has(method)) throw new Error('refused');
+      if (refuse.has(method)) throw new Error(why);
       run.push([method, params]);
       return method === 'Page.addScriptToEvaluateOnNewDocument' ? { identifier: String(++script) } : {};
     });
@@ -287,6 +291,47 @@ describe('session state', () => {
     await replayed(state);
     assert.deepEqual(remove('1'), { identifier: '101' });
     assert.deepEqual(state.translate('Runtime.evaluate', { identifier: '1' }), { identifier: '1' });
+  });
+
+  it("lets an agent remove its own scripts alone, never the relay's: not after the debugger attached again either", async () => {
+    const state = new SessionState();
+    const remove = (identifier: string) => state.translate('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    const unknown = (error: unknown) => error instanceof CdpError && error.message === 'Script not found';
+    // Chrome gave the relay's own guard '1' before the agent's first
+    state.record('Page.addScriptToEvaluateOnNewDocument', { source: 's' }, { identifier: '2' });
+    state.record('Page.addScriptToEvaluateOnNewDocument', { source: 't' }, { identifier: '3' });
+    assert.throws(() => remove('1'), unknown);
+    assert.deepEqual(remove('2'), { identifier: '2' });
+    await replayed(state);
+    assert.throws(() => remove('1'), unknown);
+    assert.throws(() => remove('101'), unknown, "the browser's own number is not one the agent was given");
+    assert.deepEqual(remove('2'), { identifier: '101' });
+    state.record('Page.removeScriptToEvaluateOnNewDocument', { identifier: '2' }, {});
+    assert.throws(() => remove('2'), unknown);
+    // a script the browser refuses in the new session: its old number may be another's now
+    await replayed(state, new Set(['Page.addScriptToEvaluateOnNewDocument']));
+    assert.throws(() => remove('3'), unknown);
+    assert.deepEqual((await replayed(state)).run, []);
+  });
+
+  it('sets a script again the next time when it did not reach the browser, unless the agent took it away', async () => {
+    const add = 'Page.addScriptToEvaluateOnNewDocument';
+    for (const why of [
+      'Debugger is not attached to the tab with id: 7.',
+      'Google Chrome did not answer command on tab 7',
+      'Google Chrome disconnected',
+    ]) {
+      const state = new SessionState();
+      const remove = (identifier: string) =>
+        state.translate('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+      state.record(add, { source: 's' }, { identifier: '2' });
+      state.record(add, { source: 't' }, { identifier: '3' });
+      assert.deepEqual((await replayed(state, new Set([add]), why)).failed, [add, add], why);
+      // the browser has neither now: taking one away is refused in its words, and that one stays away
+      assert.throws(() => remove('3'), /^Error: Script not found$/);
+      assert.deepEqual((await replayed(state)).run, [[add, { source: 's' }]], why);
+      assert.deepEqual(remove('2'), { identifier: '101' });
+    }
   });
 
   it('goes on past a setting Chrome refuses now, and names it', async () => {

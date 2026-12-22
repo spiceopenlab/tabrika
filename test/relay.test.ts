@@ -1166,6 +1166,10 @@ describe('sessions', () => {
     );
     assert.deepEqual(sent[6]?.params, metrics);
     assert.deepEqual(sent[7]?.params, { identifier: '7' });
+    // the relay's own guard is '7' here too, and no script of the agent's any more: nothing reaches the browser
+    const removal = await client.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: '7' }, sessionId);
+    assert.equal(removal.error?.message, 'Script not found');
+    assert.equal(extension.sent('command').length, before + sent.length);
     const told = client.events.filter((event) => event.sessionId === sessionId).map(({ method }) => method);
     assert.ok(told.includes('Runtime.executionContextsCleared'));
     const childGone = client.events.find(

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Around</title>
+    <style>
+      body {
+        margin: 0;
+      }
+      #above {
+        height: 900px;
+      }
+      #below {
+        height: 1500px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="above">Above</div>
+    <div id="holder"></div>
+    <div id="below">Below</div>
+    <script>
+      // holds a page in a frame out of the view: `?same=/inner` of this site, `?other=/inner` of another, which Chrome
+      // runs in a process of its own; with a style of the test's (`&style=transform:scale(2)`), or in a shadow root
+      const asked = new URLSearchParams(location.search);
+      const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+      const frame = document.createElement('iframe');
+      frame.id = 'held';
+      frame.title = 'Held';
+      frame.src = `http://${asked.has('other') ? other : location.hostname}:${location.port}${asked.get('other') ?? asked.get('same')}`;
+      frame.style.cssText = `width: 420px; height: 260px; border: 3px solid; padding: 4px 6px; ${asked.get('style') ?? ''}`;
+      const holder = document.getElementById('holder');
+      (asked.has('shadow') ? holder.attachShadow({ mode: 'open' }) : holder).append(frame);
+    </script>
+  </body>
+</html>

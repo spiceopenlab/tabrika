@@ -17,7 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -145,8 +145,8 @@ export class Chrome {
  * events come back as the extension sends them. Each page target is a tab with a number of its own; a tab the relay
  * opened for an agent is that agent's. */
 export class Bridge {
-  /** Every command the relay sent to a tab, in order: what the browser received. */
-  readonly received: { method: string; params: Record<string, unknown> }[] = [];
+  /** Every command the relay sent to a tab, in order: what the browser received, and for which tab. */
+  readonly received: { tabId: number; method: string; params: Record<string, unknown> }[] = [];
   private readonly chrome: Chrome;
   private readonly tabIds = new Map<string, number>();
   private readonly targets = new Map<number, Target>();
@@ -261,7 +261,7 @@ export class Bridge {
         case 'command': {
           const session = request.sessionId ?? this.sessions.get(request.tabId);
           if (session === undefined) return { error: 'Debugger is not attached to the tab' };
-          this.received.push({ method: request.method, params: request.params ?? {} });
+          this.received.push({ tabId: request.tabId, method: request.method, params: request.params ?? {} });
           return { result: await cdp.send(request.method, request.params ?? {}, session) };
         }
         default:
@@ -293,17 +293,15 @@ export class Bridge {
       }
       return;
     }
-    const tabId = [...this.sessions].find(([, session]) => session === sessionId)?.[0];
-    if (tabId !== undefined) {
-      if (method === 'Target.attachedToTarget') {
-        const child = (params as { sessionId?: unknown }).sessionId;
-        if (typeof child === 'string') this.children.set(child, tabId);
-      }
-      extension?.event({ tabId, method, params });
-      return;
+    const own = [...this.sessions].find(([, session]) => session === sessionId)?.[0];
+    const tabId = own ?? this.children.get(sessionId);
+    if (tabId === undefined) return;
+    if (method === 'Target.attachedToTarget') {
+      // a frame's process may hold a frame of yet another one: its session is the tab's too
+      const child = (params as { sessionId?: unknown }).sessionId;
+      if (typeof child === 'string') this.children.set(child, tabId);
     }
-    const parent = this.children.get(sessionId);
-    if (parent !== undefined) extension?.event({ tabId: parent, sessionId, method, params });
+    extension?.event({ tabId, ...(own === undefined ? { sessionId } : {}), method, params });
   }
 }
 
@@ -314,19 +312,62 @@ interface TargetInfo {
   title: string;
 }
 
-/** The fixture pages, at `/<name>` on 127.0.0.1. */
+/** What `/api/<name>` answers, for the commands on the network: JSON that says how it was asked (its method and its
+ * `x-` headers, and its `Authorization` when one came), with the status `?status=` asks for, and the names of the cookies
+ * it came with when `?cookies` asks. `/api/cookie` sets a sign-in cookie and a plain one, `/api/private` asks for a name
+ * and a password (ana, open), and `/api/moved` sends to `/api/x`, or to what `?to=` says. */
+function api(request: IncomingMessage, response: ServerResponse): void {
+  const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+  if (url.pathname === '/api/moved') {
+    response.writeHead(302, { location: url.searchParams.get('to') ?? '/api/x', 'cache-control': 'no-store' });
+    response.end();
+    return;
+  }
+  const signedIn = request.headers.authorization === `Basic ${Buffer.from('ana:open').toString('base64')}`;
+  const asks = url.pathname === '/api/private' && !signedIn;
+  response.writeHead(asks ? 401 : Number(url.searchParams.get('status') ?? 200), {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    ...(asks ? { 'www-authenticate': 'Basic realm="fixtures"' } : {}),
+    ...(url.pathname === '/api/cookie'
+      ? { 'set-cookie': ['session=s3cret; Path=/; HttpOnly', 'plain=1; Path=/'] }
+      : {}),
+  });
+  const own = Object.entries(request.headers).filter(([name]) => name.startsWith('x-') || name === 'authorization');
+  const cookies = (request.headers.cookie ?? '').split('; ').map((cookie) => cookie.split('=')[0]);
+  response.end(
+    JSON.stringify({
+      path: url.pathname,
+      method: request.method,
+      headers: Object.fromEntries(own),
+      ...(url.searchParams.has('cookies') ? { cookies } : {}),
+    }),
+  );
+}
+
+/** The fixture pages, at `/<name>` on 127.0.0.1, and what they fetch, at `/api/<name>`. */
 export class Fixtures {
   readonly port: number;
+  /** The host and the path of each request that came, and whether it came with an `Authorization`. */
+  readonly asked: { url: string; signed: boolean }[];
   private readonly server: Server;
 
-  private constructor(server: Server) {
+  private constructor(server: Server, asked: { url: string; signed: boolean }[]) {
     this.server = server;
+    this.asked = asked;
     this.port = (server.address() as AddressInfo).port;
   }
 
   static async start(): Promise<Fixtures> {
     const pages = new Set(readdirSync(FIXTURES).filter((name) => name.endsWith('.html')));
+    const asked: { url: string; signed: boolean }[] = [];
     const server = createServer((request, response) => {
+      const { host, authorization } = request.headers;
+      asked.push({ url: `${host}${request.url}`, signed: authorization !== undefined });
+      if (request.url?.startsWith('/api/')) {
+        api(request, response);
+        return;
+      }
       const name = `${(request.url ?? '/').split(/[?#]/)[0]?.replace(/^\//, '') || 'form'}.html`;
       if (!pages.has(name)) {
         response.writeHead(404, { 'content-type': 'text/plain' });
@@ -337,7 +378,7 @@ export class Fixtures {
       response.end(readFileSync(join(FIXTURES, name)));
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    return new Fixtures(server);
+    return new Fixtures(server, asked);
   }
 
   url(path: string): string {
@@ -460,6 +501,9 @@ export class Rig {
     return {
       ...own,
       PATH: `${this.bin}${delimiter}${process.env.PATH ?? ''}`,
+      // a file the driver names itself goes in the home folder: here never the person's (on Windows a private file must
+      // be in the person's own folders, so it stays theirs)
+      ...(process.platform === 'win32' ? {} : { HOME: this.home }),
       TABRIKA_HOME: this.home,
       TABRIKA_PORT: String(this.config.port),
       TABRIKA_AGENT: agent,

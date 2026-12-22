@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Locate</title>
+    <style>
+      .gone {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Find me</h1>
+    <h2>Find me too</h2>
+    <nav aria-label="Main"><a href="#a" title="Go to A">Alpha</a> <a href="#b" title="Go to B">Beta</a></nav>
+    <button class="gone" onclick="document.title = 'hidden send'">Send</button>
+    <button data-testid="send" onclick="document.title = 'sent'">Send</button>
+    <button aria-label="Send later" onclick="document.title = 'later'">⏱</button>
+    <div role="button" tabindex="0" onclick="document.title = 'div'">Do <b>it</b></div>
+    <label for="email">Email address</label> <input id="email" placeholder="you@example.com" />
+    <label>Phone <input id="phone" placeholder="Phone number" /></label>
+    <input id="named" aria-label="City name" />
+    <label><input id="terms" type="checkbox" /> Accept terms</label>
+    <img alt="A red square" title="Square" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" onclick="document.title = 'square'" />
+    <ul>
+      <li class="item" onclick="document.title = this.textContent">One</li>
+      <li class="item" onclick="document.title = this.textContent">Two</li>
+      <li class="item" onclick="document.title = this.textContent">Three</li>
+    </ul>
+    <p>Some   spaced
+      text</p>
+    <button disabled>Off</button>
+  </body>
+</html>

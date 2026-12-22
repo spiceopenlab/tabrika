@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Files</title>
+  </head>
+  <body>
+    <h1>Send files</h1>
+    <label>Name <input type="text" id="name" /></label>
+    <button type="button" id="plain">Plain</button>
+    <a href="/next">Next page</a>
+    <label>One file <input type="file" id="one" /></label>
+    <label>Many files <input type="file" id="many" multiple /></label>
+    <label id="wrapped">Wrapped <input type="file" id="inside" accept=".txt" /></label>
+    <label>A folder <input type="file" id="folder" webkitdirectory /></label>
+    <input type="file" id="off" disabled aria-label="Off" />
+    <p id="said"></p>
+    <script>
+      for (const field of document.querySelectorAll('input[type=file]')) {
+        field.addEventListener('change', () => {
+          const names = [...field.files].map((file) => `${file.name}:${file.size}`);
+          document.title = `${field.id} ${names.join(' ')}`.trim();
+        });
+      }
+    </script>
+  </body>
+</html>

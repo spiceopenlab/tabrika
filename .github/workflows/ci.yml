@@ -40,8 +40,9 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Typecheck and lint
         run: pnpm -s check
+      # all but those of the `browser` job, below
       - name: Tests
-        run: pnpm -s test
+        run: node --test 'test/**/!(e2e*).test.ts'
         env:
           TABRIKA_TEST_CHROME_REQUIRED: "1"
       # The hub's Worker, built and run here by the tool that deploys it (the `hub` job, below), then tested as the live one
@@ -60,6 +61,33 @@ jobs:
         run: node src/version/main.ts check --base "origin/$BASE"
         env:
           BASE: ${{ github.base_ref }}
+
+  # The tests that drive a real Chrome (test/**/e2e*.test.ts), in parts: one Chrome at a time on each machine, as these
+  # have no GPU, and several at once draw so slowly that pages and pictures come late.
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Browser tests
+        run: node --test --test-concurrency=1 --test-shard="$PART/4" 'test/**/e2e*.test.ts'
+        env:
+          PART: ${{ matrix.part }}
+          TABRIKA_TEST_CHROME_REQUIRED: "1"
 
   # The Windows paths on a real Windows: each file of test/windows skips itself anywhere else, so the Linux job runs
   # them as skips. The runner's account is an administrator with UAC off, so the tests that start the relay replace
@@ -87,26 +115,27 @@ jobs:
         env:
           TABRIKA_TEST_CHROME_REQUIRED: "1"
 
-  # The status the ruleset requires, under the name it has always had: green only when both jobs succeeded. It runs
+  # The status the ruleset requires, under the name it has always had: green only when every job succeeded. It runs
   # even when one failed or was cancelled, so a red or missing job can never read as a skipped, passing `check`.
   check:
-    needs: [linux, windows]
+    needs: [linux, browser, windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
     steps:
-      - name: Both systems passed
+      - name: Every job passed
         run: |
           for result in $RESULTS; do
             if [ "$result" != success ]; then
-              echo "linux: $LINUX, windows: $WINDOWS"
+              echo "linux: $LINUX, browser: $BROWSER, windows: $WINDOWS"
               exit 1
             fi
           done
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           LINUX: ${{ needs.linux.result }}
+          BROWSER: ${{ needs.browser.result }}
           WINDOWS: ${{ needs.windows.result }}
 
   # Each new version on main gets its signed tag and its GitHub release, once (src/version/main.ts release). The signing key is

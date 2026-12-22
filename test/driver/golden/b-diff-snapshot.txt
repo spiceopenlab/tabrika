@@ -1,0 +1,88 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["diff"]
+! Missing arguments for: diff
+! Usage: agent-browser diff <snapshot|screenshot|url>
+= 1
+$ ["diff","bogus"]
+! Unknown subcommand: bogus
+! Valid options: snapshot, screenshot, url
+= 1
+$ ["diff","snapshot"]
+! ✗ no_baseline: no earlier snapshot on this tab; run `snapshot` first or pass --baseline <file>
+= 1
+$ ["snapshot"]
+> - heading "Sign up" [level=1, ref=e1]
+> - form
+>   - LabelText
+>     - StaticText "Email "
+>     - textbox "Email" [ref=e5]
+>   - checkbox "I agree" [checked=false, ref=e2]
+>   - LabelText
+>     - StaticText "Plan "
+>     - combobox "Plan" [expanded=false, ref=e6]: Free
+>       - MenuListPopup
+>         - option "Free" [selected, ref=e7]
+>         - option "Pro" [ref=e8]
+>   - button "Send" [ref=e3]
+> - paragraph
+>   - link "Next page" [ref=e4]
+= 0
+$ ["diff","snapshot"]
+> ✓ No changes detected
+= 0
+$ ["fill","input","Zed"]
+> ✓ Done
+= 0
+$ ["diff","snapshot"]
+> --- before
+> +++ after
+> @@ -2,7 +2,8 @@
+>  - form
+>    - LabelText
+>      - StaticText "Email "
+> -    - textbox "Email"
+> +    - textbox "Email": Zed
+> +      - StaticText "Zed"
+>    - checkbox "I agree" [checked=false]
+>    - LabelText
+>      - StaticText "Plan "
+> 
+> 2 additions, 1 removals, 14 unchanged
+= 0
+$ ["diff","snapshot","-c"]
+! ✗ baseline_mismatch: the last snapshot used different options: --compact (last snapshot: without); run `snapshot` with the same options or pass --baseline <file>
+= 1
+$ ["diff","snapshot","-i"]
+! ✗ baseline_mismatch: the last snapshot used different options: --interactive (last snapshot: without); run `snapshot` with the same options or pass --baseline <file>
+= 1
+$ ["diff","snapshot","-s","form"]
+! ✗ baseline_mismatch: the last snapshot used different options: --selector "form" (last snapshot: no selector); run `snapshot` with the same options or pass --baseline <file>
+= 1
+$ ["diff","snapshot","-b","before.txt","-i"]
+> --- before
+> +++ after
+> @@ -1,2 +1,8 @@
+>  - heading "Sign up" [level=1]
+> -- link "Gone"
+> \ No newline at end of file
+> +- textbox "Email": Zed
+> +- checkbox "I agree" [checked=false]
+> +- combobox "Plan" [expanded=false]: Free
+> +  - option "Free" [selected]
+> +  - option "Pro"
+> +- button "Send"
+> +- link "Next page"
+> \ No newline at end of file
+> 
+> 7 additions, 1 removals, 1 unchanged
+= 0
+$ ["diff","snapshot","-b","missing.txt"]
+! ✗ file_not_found: baseline {cwd}/missing.txt does not exist
+= 1
+$ ["diff","snapshot","--bogus"]
+! Unknown flag: --bogus
+! Usage: agent-browser diff snapshot [--baseline <file>] [--selector <sel>] [--interactive] [--compact] [--depth <n>] [--urls]
+= 1

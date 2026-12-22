@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 import { spawnOptions } from '../platform/command.ts';
 import { type System, systemOf } from '../platform/system.ts';
 import { VERSION } from '../version/version.ts';
+import { readsStdin } from './args.ts';
 import { alive, connectionOf, type DriverInfo, driverProof, infoPath, proves, readInfo } from './info.ts';
+import { inJson } from './json.ts';
 import { callerVariables, type Output } from './types.ts';
 
 const HOST = fileURLToPath(new URL('./host.ts', import.meta.url));
@@ -49,6 +51,8 @@ export interface OwnDriverOptions {
   stdin?: () => Promise<string>;
   /** The caller's environment: the variables a command reads are sent from it with each call. */
   env?: NodeJS.ProcessEnv;
+  /** Where what a host says as it ends goes: the caller's stderr. */
+  say?: (text: string) => void;
 }
 
 /** The most a call may carry, as the host takes it. */
@@ -78,6 +82,7 @@ export class OwnDriver {
       cwd: () => process.cwd(),
       stdin: readStdin,
       env: process.env,
+      say: (text) => void (text === '' || process.stderr.write(text)),
       ...options,
     };
     this.connection = connectionOf(options.cdpUrl, options.headers);
@@ -88,7 +93,7 @@ export class OwnDriver {
     // first, however long the caller takes: the host is then found and called at once
     let stdin: string | undefined;
     try {
-      if (args.includes('--stdin')) {
+      if (readsStdin(args)) {
         this.given ??= this.options.stdin();
         stdin = await this.given;
       }
@@ -115,7 +120,7 @@ export class OwnDriver {
       return await provenCall(host, '/run', body);
     } catch {
       // the host went away during the command: as agent-browser says a dropped connection
-      return { status: 1, stdout: '', stderr: '✗ CDP connection closed\n' };
+      return inJson(args, { status: 1, stdout: '', stderr: '✗ CDP connection closed\n' });
     }
   }
 
@@ -134,7 +139,7 @@ export class OwnDriver {
     const path = infoPath(this.options.home, this.options.agent);
     const read = rawOf(path);
     const info = this.info();
-    if (info !== undefined && alive(info.pid) && (await proves(info, nonce()))) await stopHost(info);
+    if (info !== undefined && alive(info.pid) && (await proves(info, nonce()))) this.options.say(await stopHost(info));
     removeIfStill(path, read);
   }
 
@@ -156,7 +161,7 @@ export class OwnDriver {
       return undefined;
     }
     if (info.version === this.options.version && info.connection === this.connection) return info;
-    await stopHost(info);
+    this.options.say(await stopHost(info));
     removeIfStill(path, read);
     return undefined;
   }
@@ -289,10 +294,12 @@ function startHost(agent: string): (env: NodeJS.ProcessEnv) => Started {
   };
 }
 
-/** Asks a host to stop, and waits a moment for it to be gone. */
-async function stopHost(info: DriverInfo): Promise<void> {
+/** Asks a host to stop, and waits a moment for it to be gone. It gives what the host says of what ended with it, such
+ * as where the video it was recording is. */
+async function stopHost(info: DriverInfo): Promise<string> {
+  let said = '';
   try {
-    await provenCall(info, '/stop', {}, 5000);
+    said = (await provenCall(info, '/stop', {}, 5000)).stderr;
   } catch {
     // one that does not answer is stopped by the system
     try {
@@ -302,6 +309,7 @@ async function stopHost(info: DriverInfo): Promise<void> {
     }
   }
   for (let tries = 0; tries < 40 && alive(info.pid); tries++) await new Promise((done) => setTimeout(done, 50));
+  return said;
 }
 
 /** A call to the host, with its token, on the connection it proved itself on, and its answer: no time limit but the

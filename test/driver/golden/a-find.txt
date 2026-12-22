@@ -1,0 +1,182 @@
+$ ["open","{origin}/locate"]
+> ✓ Locate
+>   {origin}/locate
+= 0
+$ ["find","role","button","click","--name","Send"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> sent
+= 0
+$ ["find","role","button","click","--name","send later"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> later
+= 0
+$ ["find","role","button","click","--name","send","--exact"]
+! ✗ 4 elements have role "button", but none match name "send". Names seen: "Send", "Send later", "Do it", "Off"
+= 1
+$ ["find","role","heading","text","--name","me too"]
+> Find me too
+= 0
+$ ["find","role","bogus","click"]
+! ✗ No element found: getByRole('bogus'). Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","text","Alpha","text"]
+> Alpha
+= 0
+$ ["find","text","spaced","text"]
+> Some spaced text
+= 0
+$ ["find","text","Find me","text","--exact"]
+> Find me
+= 0
+$ ["find","text","nothing here","click"]
+! ✗ No element found by text 'nothing here'. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","label","Email address","fill","ana@example.com"]
+> ✓ Done
+= 0
+$ ["get","value","#email"]
+> ana@example.com
+= 0
+$ ["find","label","Email address","fill","two","words"]
+> ✓ Done
+= 0
+$ ["get","value","#email"]
+> two words
+= 0
+$ ["find","label","City","fill","Lyon"]
+> ✓ Done
+= 0
+$ ["get","value","#named"]
+> Lyon
+= 0
+$ ["find","label","Accept terms","check"]
+> ✓ Done
+= 0
+$ ["is","checked","#terms"]
+> true
+= 0
+$ ["find","label","nothing here","fill","x"]
+! ✗ No element found by label 'nothing here'. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","placeholder","Phone number","fill","0612"]
+> ✓ Done
+= 0
+$ ["get","value","#phone"]
+> 0612
+= 0
+$ ["find","placeholder","Phone","fill","x"]
+! ✗ No element found by placeholder 'Phone'. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","alt","A red square","click"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> square
+= 0
+$ ["find","alt","red"]
+! ✗ No element found by alttext 'red'. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","title","Go to B","hover"]
+> ✓ Done
+= 0
+$ ["find","title","nothing here"]
+! ✗ No element found by title 'nothing here'. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","testid","send","click"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> sent
+= 0
+$ ["find","testid","send","text","--json"]
+> {"success":true,"data":{"text":"Send"},"error":null}
+= 0
+$ ["find","testid","nope"]
+! ✗ No element found by testid 'nope'. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","first",".item","click"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> One
+= 0
+$ ["find","last",".item"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> Three
+= 0
+$ ["find","nth","1",".item","click"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> Two
+= 0
+$ ["find","nth","-1",".item","text"]
+> Three
+= 0
+$ ["find","nth","9",".item","click"]
+! ✗ No element at index 9 for selector '.item'. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["find","nth","one",".item"]
+! Missing arguments for: find nth
+! Usage: agent-browser find nth <index> <selector> [action] [text]
+= 1
+$ ["find","text","Alpha","frob"]
+! ✗ Unknown action 'frob' for find. Valid actions: click, fill, check, hover, text.
+= 1
+$ ["find","label","Phone","fill"]
+! ✗ Missing 'value' for fill subaction
+= 1
+$ ["find"]
+! Missing arguments for: find
+! Usage: agent-browser find <locator> <value> [action] [text]
+= 1
+$ ["find","bogus","x"]
+! Unknown subcommand: bogus
+! Valid options: role, text, label, placeholder, alt, title, testid, first, last, nth
+= 1
+$ ["find","role"]
+! Missing arguments for: find role
+! Usage: agent-browser find role <role> [action] [--name <name>] [--exact]
+= 1
+$ ["find","text"]
+! Missing arguments for: find text
+! Usage: agent-browser find text <text> [action] [value] [--exact]
+= 1
+$ ["find","label"]
+! Missing arguments for: find label
+! Usage: agent-browser find label <label> [action] [text] [--exact]
+= 1
+$ ["find","placeholder"]
+! Missing arguments for: find placeholder
+! Usage: agent-browser find placeholder <text> [action] [text] [--exact]
+= 1
+$ ["find","alt"]
+! Missing arguments for: find alt
+! Usage: agent-browser find alt <text> [action] [value] [--exact]
+= 1
+$ ["find","title"]
+! Missing arguments for: find title
+! Usage: agent-browser find title <text> [action] [value] [--exact]
+= 1
+$ ["find","testid"]
+! Missing arguments for: find testid
+! Usage: agent-browser find testid <id> [action] [text]
+= 1
+$ ["find","first"]
+! Missing arguments for: find first
+! Usage: agent-browser find first <selector> [action] [text]
+= 1
+$ ["find","last"]
+! Missing arguments for: find last
+! Usage: agent-browser find last <selector> [action] [text]
+= 1
+$ ["find","nth"]
+! Missing arguments for: find nth
+! Usage: agent-browser find nth <index> <selector> [action] [text]
+= 1

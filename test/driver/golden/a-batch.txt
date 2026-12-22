@@ -1,0 +1,66 @@
+$ ["batch","open {origin}/form","get title","fill \"input\" \"ana b@example.com\"","get value 'input'"]
+> ✓ Sign up
+>   {origin}/form
+> 
+> Sign up
+> 
+> ✓ Done
+> 
+> ana b@example.com
+= 0
+$ ["batch","get title","get text #nope","get url"]
+> Sign up
+> 
+> 
+> {origin}/form
+! ✗ Element not found: #nope. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["batch","--bail","get title","get text #nope","get url"]
+> Sign up
+> 
+! ✗ Element not found: #nope. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["batch","--json","get title","get text #nope","frobnicate","get url"]
+> [{"command":["get","title"],"error":null,"result":{"title":"Sign up"},"success":true},{"command":["get","text","#nope"],"error":"Element not found: #nope. Verify the selector, role, or name is correct and the element exists in the DOM.","result":null,"success":false},{"command":["frobnicate"],"error":"Unknown command: frobnicate","success":false},{"command":["get","url"],"error":null,"result":{"url":"{origin}/form"},"success":true}]
+= 1
+$ ["batch","--json","--omit-command","get title","get text #nope"]
+> [{"error":null,"index":0,"result":{"title":"Sign up"},"success":true},{"error":"Element not found: #nope. Verify the selector, role, or name is correct and the element exists in the DOM.","index":1,"result":null,"success":false}]
+= 1
+$ ["batch","frobnicate","get title","get","batch \"get url\""]
+> 
+> Sign up
+> 
+! ✗ Command 1: Unknown command: frobnicate
+! ✗ Command 3: Missing arguments for: get
+! Usage: agent-browser get <text|html|value|attr|url|title|count|box|styles|cdp-url> [args...]
+! ✗ Not yet implemented: batch
+= 1
+$ ["batch","","  ","get title"]
+> 
+> Sign up
+= 0
+$ ["batch",""]
+= 0
+$ ["batch"]
+< "[[\"get\", \"title\"], [\"eval\", \"1 + 1\"], []]"
+> Sign up
+> 
+> 2
+= 0
+$ ["batch","--json"]
+< "[[\"get\", \"title\"]]"
+> [{"command":["get","title"],"error":null,"result":{"title":"Sign up"},"success":true}]
+= 0
+$ ["batch","--json"]
+< "[]"
+> []
+= 0
+$ ["batch","close --all"]
+! ✗ Command 1: close --all is only supported outside a batch
+! Usage: agent-browser close [--all]
+= 1
+$ ["batch","--bogus","get title"]
+> 
+> Sign up
+! ✗ Command 1: Unknown command: --bogus
+= 1

@@ -1,0 +1,82 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["cookies"]
+= 0
+$ ["cookies","set","plain","1"]
+> ✓ Done
+= 0
+$ ["cookies"]
+> plain=1
+= 0
+$ ["cookies","get","--json"]
+> {"success":true,"data":{"cookies":[{"domain":"127.0.0.1","expires":-1,"httpOnly":false,"name":"plain","path":"/","secure":false,"session":true,"size":6,"value":"1"}]},"error":null}
+= 0
+$ ["eval","document.cookie"]
+> "plain=1"
+= 0
+$ ["cookies","clear"]
+> ✓ Cookies cleared
+= 0
+$ ["cookies"]
+= 0
+$ ["cookies","set","long","a b","--path","/next","--same-site","Lax","--json"]
+> {"success":true,"data":{"set":true},"error":null}
+= 0
+$ ["cookies"]
+= 0
+$ ["open","{origin}/next"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["cookies"]
+> long=a b
+= 0
+$ ["cookies","set"]
+! Missing arguments for: cookies set
+! Usage: agent-browser cookies set <name> <value> [--url <url>] [--domain <domain>] [--path <path>] [--http-only] [--secure] [--same-site <Strict|Lax|None>] [--expires <timestamp>]
+!   or:  cookies set --curl <file> [--domain <domain>] [--url <url>]
+= 1
+$ ["cookies","set","a"]
+! Missing arguments for: cookies set
+! Usage: agent-browser cookies set <name> <value> [--url <url>] [--domain <domain>] [--path <path>] [--http-only] [--secure] [--same-site <Strict|Lax|None>] [--expires <timestamp>]
+!   or:  cookies set --curl <file> [--domain <domain>] [--url <url>]
+= 1
+$ ["cookies","set","a","b","c"]
+! cookies set: unexpected argument
+! Usage: agent-browser cookies set <name> <value> [--url <url>] [--domain <domain>] [--path <path>] [--http-only] [--secure] [--same-site <Strict|Lax|None>] [--expires <timestamp>]
+!   or:  cookies set --curl <file> [--domain <domain>] [--url <url>]
+= 1
+$ ["cookies","set","a","b","--bogus"]
+! cookies set: unknown flag '--bogus'
+! Usage: agent-browser cookies set <name> <value> [--url <url>] [--domain <domain>] [--path <path>] [--http-only] [--secure] [--same-site <Strict|Lax|None>] [--expires <timestamp>]
+!   or:  cookies set --curl <file> [--domain <domain>] [--url <url>]
+= 1
+$ ["cookies","set","a","b","--same-site","lax"]
+! Missing arguments for: cookies set --same-site
+! Usage: agent-browser --same-site <Strict|Lax|None>
+= 1
+$ ["cookies","set","a","b","--expires","never"]
+! Missing arguments for: cookies set --expires
+! Usage: agent-browser --expires <timestamp>
+= 1
+$ ["cookies","set","a","b","--domain"]
+! Missing arguments for: cookies set --domain
+! Usage: agent-browser --domain <domain>
+= 1
+$ ["cookies","set","--curl","nofile"]
+! cookies --curl: cannot read 'nofile': No such file or directory (os error 2)
+! Usage: agent-browser cookies set --curl <file>
+= 1
+$ ["cookies","set","--curl"]
+! Missing arguments for: cookies set --curl
+! Usage: agent-browser cookies set --curl <file> [--domain <domain>] [--url <url>]
+= 1
+$ ["cookies","bogus"]
+! Unknown subcommand: bogus
+! Valid options: get, set, clear
+= 1
+$ ["cookies","clear","--json"]
+> {"success":true,"data":{"cleared":true},"error":null}
+= 0

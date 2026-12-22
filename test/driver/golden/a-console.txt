@@ -1,0 +1,66 @@
+$ ["open","{origin}/logs"]
+> ✓ Logs
+>   {origin}/logs
+= 0
+$ ["console"]
+> [log] one 2 {three: 3, list: Array(2)} [4, "five"] null undefined true
+> [warning] careful
+> [error] bad inside
+> [info] told
+> [debug] deep
+= 0
+$ ["errors"]
+= 0
+$ ["eval","setTimeout(() => document.getElementById('late').click(), 0); console.log('hi')"]
+> undefined
+= 0
+$ ["console"]
+> [log] one 2 {three: 3, list: Array(2)} [4, "five"] null undefined true
+> [warning] careful
+> [error] bad inside
+> [info] told
+> [debug] deep
+> [log] hi
+= 0
+$ ["errors"]
+> ✗ TypeError: clicked wrong
+>     at HTMLButtonElement.onclick ({origin}/logs:9:76)
+>     at <anonymous>:1:50
+= 0
+$ ["errors","--json"]
+> {"success":true,"data":{"errors":[{"column":75,"line":8,"text":"TypeError: clicked wrong\n    at HTMLButtonElement.onclick ({origin}/logs:9:76)\n    at <anonymous>:1:50","url":null}]},"error":null}
+= 0
+$ ["console","--clear"]
+> ✓ Console log cleared
+= 0
+$ ["console"]
+= 0
+$ ["console","--json"]
+> {"success":true,"data":{"messages":[]},"error":null}
+= 0
+$ ["errors","--clear"]
+> ✓ Page errors cleared
+= 0
+$ ["errors"]
+= 0
+$ ["eval","console.log({a: 1, b: 'x', c: [1, 2], d: null, e: undefined, f: 6}, new Map([[1, 2]]), new Date(0), 'two\\nlines', NaN)"]
+> undefined
+= 0
+$ ["console"]
+> [log] {a: 1, b: "x", c: Array(2), d: null, e: undefined, ...} Map(1) {} two
+> lines NaN
+= 0
+$ ["console","--bogus"]
+! unknown flag '--bogus' for console
+! Usage: agent-browser console [--clear]
+= 1
+$ ["errors","--bogus"]
+! unknown flag '--bogus' for errors
+! Usage: agent-browser errors [--clear]
+= 1
+$ ["console","--clear","--json"]
+> {"success":true,"data":{"cleared":true},"error":null}
+= 0
+$ ["errors","--clear","--json"]
+> {"success":true,"data":{"cleared":true},"error":null}
+= 0

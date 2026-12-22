@@ -48,10 +48,10 @@ $env:TABRIKA_AGENT = 'research-1'                    # a variable first, on its 
 - **No web page loads** (`waiting for the page to start navigating`), most often just after an install: ask the person to
   restart the browser once, then run the command again.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.25.1 guide` (`npx.cmd` in PowerShell) and follow what it prints, the steps for that computer with
+  `npx --yes tabrika@0.26.0 guide` (`npx.cmd` in PowerShell) and follow what it prints, the steps for that computer with
   its own folders (the README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you
   install a tool (Homebrew on a Mac; Node and Git for Windows from their own installers on Windows); start
-  `npx --yes tabrika@0.25.1 install chrome` (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as
+  `npx --yes tabrika@0.26.0 install chrome` (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as
   it waits for the person's clicks; tell the person the clicks it prints and wait for them, never make them yourself;
   then open a first page, which asks them to click Allow once. On Windows, never as administrator, and never turn off an
   antivirus, unblock files or change the execution policy. When it says it `cannot be installed from inside this app`,
@@ -226,7 +226,8 @@ Through MCP: web addresses only, `browser_download` puts the file in a new folde
 Write files (screenshots, PDFs, recordings, HARs) to your scratch folder, never into a repo. More of agent-browser:
 `agent-browser --help`, `agent-browser <command> --help`. Where agent-browser cannot run (a Windows PC whose Smart App
 Control blocks it), `tabrika` runs Tabrika's own driver, with the same commands and output: `tabrika help` lists the
-commands it has and their flags.
+commands it has and their flags. There, `cookies` are those of the page's own site, `set credentials` go only to the
+sites you open, `record` writes `.webm`, and `state load <path> <site>…` names any site but the current page's.
 
 ## What it refuses, whatever you ask
 
@@ -264,7 +265,7 @@ try another way round: say what you needed.
 | `tabrika: command not found`                              | On a Mac run `~/.local/bin/tabrika` instead, and give the person the line that puts it on the PATH: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`; on Windows open a new terminal, or run `& "$env:LOCALAPPDATA\Tabrika\bin\tabrika.cmd"` in PowerShell |
 | `agent-browser is not installed` (or `is older than`)     | On a Mac ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again; on Windows, to install or update it, then try again                                                                                                     |
 | `Windows' Smart App Control blocks agent-browser`         | Nothing: you browse on this PC with Tabrika's own driver, same commands (`tabrika help` lists them); unset a `TABRIKA_DRIVER=agent-browser` you set. Never ask them to turn Smart App Control off                                                                      |
-| `is not in Tabrika's own driver yet`                      | Do it with a command it has (`tabrika help`); the line names the release that brings this one                                                                                                                                                                          |
+| `is not in Tabrika's own driver`                          | Do it with a command it has (`tabrika help`), or as the line says: it has every command that works in a page                                                                                                                                                           |
 | `agent-browser is installed` and `did not start`          | Tell the person what the line says; it is installed, so do not install it again without their yes                                                                                                                                                                      |
 | `the update to v… did not finish`                         | Run `tabrika update`, then your command again. `is being finished now`: wait a minute and try again                                                                                                                                                                    |
 | `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                                                                                                                                                                           |

@@ -1,0 +1,69 @@
+$ ["open","{origin}/drag"]
+> ✓ Drag
+>   {origin}/drag
+= 0
+$ ["mouse","move","70","250"]
+> ✓ Done
+= 0
+$ ["mouse","down"]
+> ✓ Done
+= 0
+$ ["mouse","move","450","250","--steps","4"]
+> ✓ Done
+= 0
+$ ["mouse","up"]
+> ✓ Done
+= 0
+$ ["get","title"]
+> down move up:true
+= 0
+$ ["mouse","wheel","300"]
+> ✓ Done
+= 0
+$ ["eval","new Promise((done) => { const look = () => (scrollY > 0 ? done(true) : setTimeout(look, 20)); look(); })"]
+> true
+= 0
+$ ["mouse","wheel","-50","0"]
+> ✓ Done
+= 0
+$ ["mouse"]
+! Missing arguments for: mouse
+! Usage: agent-browser mouse <move|down|up|wheel> [args...]
+= 1
+$ ["mouse","bogus"]
+! Unknown subcommand: bogus
+! Valid options: move, down, up, wheel
+= 1
+$ ["mouse","move"]
+! Missing arguments for: mouse move
+! Usage: agent-browser mouse move <x> <y>
+= 1
+$ ["mouse","move","100","x"]
+! mouse move y expects a finite number, got 'x'
+! Usage: agent-browser mouse move <x> <y>
+= 1
+$ ["mouse","move","1","2","3"]
+! unexpected argument '3'
+! Usage: agent-browser mouse move <x> <y> [--duration <ms>] [--steps <n>] [--seed <n>] [--human]
+= 1
+$ ["mouse","move","1","2","--steps","0"]
+> ✓ Done
+= 0
+$ ["mouse","move","1","2","--duration","x"]
+! --duration expects a non-negative integer, got 'x'
+! Usage: agent-browser mouse move <x> <y> [--duration <ms>] [--steps <n>] [--seed <n>]
+= 1
+$ ["mouse","move","1","2","--seed","3"]
+> ✓ Done
+= 0
+$ ["mouse","move","1","2","--bogus"]
+! unexpected argument '--bogus'
+! Usage: agent-browser mouse move <x> <y> [--duration <ms>] [--steps <n>] [--seed <n>] [--human]
+= 1
+$ ["mouse","down","bogus"]
+! ✗ CDP error (Input.dispatchMouseEvent): Invalid mouse button
+= 1
+$ ["mouse","wheel","x"]
+! mouse wheel deltaY expects a finite number, got 'x'
+! Usage: agent-browser mouse wheel [deltaY] [deltaX]
+= 1

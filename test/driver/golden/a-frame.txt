@@ -1,0 +1,136 @@
+$ ["open","{origin}/frames"]
+> ✓ Frames
+>   {origin}/frames
+= 0
+$ ["snapshot"]
+> - heading "Frames" [level=1, ref=e1]
+> - button "Out" [ref=e2]
+> - Iframe "Near" [ref=e3]
+>   - heading "Inner" [level=2, ref=e6]
+>   - LabelText
+>     - StaticText "City "
+>     - textbox "City" [ref=e8]
+>   - button "Press" [ref=e7]
+> - Iframe [ref=e4]
+>   - paragraph
+>     - StaticText "Written here"
+>   - button "Write" [ref=e9]
+> - Iframe "Far" [ref=e5]
+>   - heading "Inner far" [level=2, ref=e10]
+>   - LabelText
+>     - StaticText "City "
+>     - textbox "City" [ref=e12]
+>   - button "Press" [ref=e11]
+> - StaticText "No frame"
+= 0
+$ ["snapshot","-i"]
+> - heading "Frames" [level=1, ref=e1]
+> - button "Out" [ref=e2]
+> - Iframe "Near" [ref=e3]
+>   - heading "Inner" [level=2, ref=e6]
+>   - textbox "City" [ref=e8]
+>   - button "Press" [ref=e7]
+> - Iframe [ref=e4]
+>   - button "Write" [ref=e9]
+> - Iframe "Far" [ref=e5]
+>   - heading "Inner far" [level=2, ref=e10]
+>   - textbox "City" [ref=e12]
+>   - button "Press" [ref=e11]
+= 0
+$ ["frame","#near"]
+> ✓ Done
+= 0
+$ ["eval","document.title"]
+> "Inner"
+= 0
+$ ["snapshot","-i"]
+> - heading "Inner" [level=2, ref=e6]
+> - textbox "City" [ref=e8]
+> - button "Press" [ref=e7]
+= 0
+$ ["get","text","#name"]
+> Inner
+= 0
+$ ["get","title"]
+> Frames
+= 0
+$ ["fill","#city","Lyon"]
+> ✓ Done
+= 0
+$ ["get","value","#city"]
+> Lyon
+= 0
+$ ["click","#press"]
+> ✓ Done
+= 0
+$ ["get","text","#press"]
+> Pressed
+= 0
+$ ["click","#out"]
+! ✗ Element not found in the selected frame: #out. Verify the selector, role, or name is correct and the element exists in the DOM.
+= 1
+$ ["is","visible","#press"]
+> true
+= 0
+$ ["frame","#far"]
+! ✗ Could not find frame for selector
+= 1
+$ ["frame","main"]
+> ✓ Done
+= 0
+$ ["frame","#far","--json"]
+> {"success":true,"data":{"frame":"far"},"error":null}
+= 0
+$ ["eval","[document.title, location.hostname === 'localhost']"]
+> [
+>   "Inner",
+>   true
+> ]
+= 0
+$ ["get","text","#name"]
+> Inner far
+= 0
+$ ["click","#press"]
+> ✓ Done
+= 0
+$ ["get","text","#press"]
+> Pressed
+= 0
+$ ["fill","#city","Nice"]
+> ✓ Done
+= 0
+$ ["get","value","#city"]
+> Nice
+= 0
+$ ["find","text","Press","text"]
+> Pressed
+= 0
+$ ["frame","main","--json"]
+> {"success":true,"data":{"frame":"main"},"error":null}
+= 0
+$ ["get","text","h1"]
+> Frames
+= 0
+$ ["frame","#nope"]
+! ✗ Could not find frame for selector
+= 1
+$ ["frame","#missing"]
+! ✗ Could not find frame for selector
+= 1
+$ ["frame"]
+! Missing arguments for: frame
+! Usage: agent-browser frame <selector|main>
+= 1
+$ ["frame","#near","--bogus"]
+! unknown flag '--bogus' for frame
+! Usage: agent-browser frame <selector|main>
+= 1
+$ ["frame","iframe[name='near']"]
+> ✓ Done
+= 0
+$ ["reload"]
+> {origin}/frames
+= 0
+$ ["eval","document.title"]
+> "Frames"
+= 0

@@ -1,6 +1,8 @@
 // What `help`, `--help` and `-h` print on Tabrika's own driver, where agent-browser's own help cannot run: its commands,
 // each with its words and flags, in agent-browser 0.45's grammar. Small on purpose: the commands work as agent-browser's
 // do, so its documentation holds for them. commands.ts adds the line of what comes later.
+import { SURROUNDING_HELP } from './commands-a.ts';
+import { FILE_HELP } from './commands-b.ts';
 
 /** The driver's commands and flags, a line or two each. */
 export const HELP_LINES: readonly string[] = [
@@ -8,6 +10,7 @@ export const HELP_LINES: readonly string[] = [
   '',
   '  open <url>                             go to a page (also goto, navigate); back, forward, reload',
   '  snapshot [-i] [-c] [-d <n>] [-s <css>] the page as a tree, a ref (@e1) on each element to act on',
+  "           [-u] [--delta]                with each link's address; only what changed since the last one",
   '  click <sel> [--button <b>] [--modifiers <m>]; dblclick <sel>; hover <sel>; focus <sel>',
   '  fill <sel> <text>                      clear a field, then put the text in it',
   '  type <sel> <text> [--clear] [--delay <ms>]',
@@ -16,13 +19,16 @@ export const HELP_LINES: readonly string[] = [
   '  scroll [up|down|left|right] [<px>] [--selector <sel>]; scrollintoview <sel> (also scrollinto)',
   '  get text|html|value|count <sel>; get attr <sel> <name>; get title; get url',
   '  is visible|enabled|checked <sel>',
-  "  read [--outline] [--filter <text>]     the page's text",
+  "  read [<url>] [--outline] [--filter <text>] [--raw] [--llms index|full]     the page's text, or an address's",
   '  wait <sel> [--state <s>] | <ms> | --text <t> | --url <u> | --load <l> | --fn <js>  [--timeout <ms>]',
   '  eval <js> [-b] [--stdin]               run JavaScript in the page, print its value',
-  '  screenshot [<sel>] [<path>] [--full]',
-  '  tab [list]; tab new [<url>] [--label <name>]; tab <tN>; tab close [<tN>]; tab keep live',
+  '  screenshot [<sel>] [<path>] [--full] [--annotate] [--if-changed]',
+  '  tab [list]; tab new [<url>] [--label <name>]; tab <tN>; tab close [<tN>]',
+  '  tab keep live|throttled|frozen [<tN>]  how a tab runs in the background',
   '  dialog accept [<text>] | dismiss | status',
-  '  session list; close; done; help',
+  ...SURROUNDING_HELP,
+  ...FILE_HELP,
+  '  session [list|info]; close; done; help',
   '',
   '<sel>: a ref of the last snapshot (@e3, e3, ref=e3) or a CSS selector (xpath=… too). `--` ends the flags.',
 ];

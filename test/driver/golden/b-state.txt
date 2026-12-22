@@ -1,0 +1,45 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["eval","localStorage.a = '1'; sessionStorage.b = '2'; document.cookie = 'c=3'; 1"]
+> 1
+= 0
+$ ["state","save","s.json"]
+> ✓ State saved to s.json
+= 0
+$ ["state","save","nodir/s.json"]
+! ✗ Failed to write state to nodir/s.json: No such file or directory (os error 2)
+= 1
+$ ["eval","localStorage.clear(); sessionStorage.clear(); document.cookie = 'c=; max-age=0'; 1"]
+> 1
+= 0
+$ ["state","load","s.json"]
+> ✓ State path set to s.json
+= 0
+$ ["eval","[localStorage.a, sessionStorage.b, document.cookie].join()"]
+> "1,2,c=3"
+= 0
+$ ["state","load","missing.json"]
+! ✗ Failed to read state from missing.json: No such file or directory (os error 2)
+= 1
+$ ["state"]
+! Missing arguments for: state
+! Usage: agent-browser state <save|load|list|clear|show|clean|rename> ...
+= 1
+$ ["state","bogus"]
+! Unknown subcommand: bogus
+! Valid options: save, load, list, clear, show, clean, rename
+= 1
+$ ["state","save"]
+! Missing arguments for: state save
+! Usage: agent-browser state save <path>
+= 1
+$ ["state","load"]
+! Missing arguments for: state load
+! Usage: agent-browser state load <path>
+= 1
+$ ["state","save","--bogus"]
+! unknown flag '--bogus' for state save
+! Usage: agent-browser state save <path>
+= 1

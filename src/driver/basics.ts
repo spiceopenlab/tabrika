@@ -1,21 +1,28 @@
 // The driver's first commands, in agent-browser 0.45's words (test/driver/golden): going to pages (open, goto,
-// navigate, back, forward, reload), the agent's tabs (tab new, list, a label, close, keep live), the page's dialogs,
+// navigate, back, forward, reload), the agent's tabs (tab new, list, a label, close, keep), the page's dialogs,
 // `get url` and `get title`, `eval`, and what Tabrika's CLI asks agent-browser itself (`session list`, `close`).
+import { VERSION } from '../version/version.ts';
 import { flagValue, has } from './args.ts';
+import type { AttachedTab } from './attached-tab.ts';
+import { CdpError } from './cdp.ts';
+import { initScript, runFirst } from './init-scripts.ts';
 import {
+  DialogOpen,
   dialogBlocking,
   dialogText,
   done,
   failed,
-  NotYet,
+  NotHere,
   oneLine,
   PageError,
   printed,
   reached,
   refused,
+  thrown,
   valueText,
 } from './output.ts';
-import type { AgentTabs } from './tabs.ts';
+import { chosenPlace } from './page-frames.ts';
+import { type AgentTabs, KEEPS, type Keep } from './tabs.ts';
 import type { Command, Session } from './types.ts';
 
 /** The session as these commands reach it: its tabs as the driver keeps them. */
@@ -32,26 +39,51 @@ export function withScheme(url: string): string {
   return `https://${url}`;
 }
 
+/** Goes to an address for a command that then reads or records its page. A page that asks as it loads answers nothing
+ * until the agent does, so that is said at once. */
+export async function pageAt(session: BasicSession, url: string): Promise<AttachedTab> {
+  const tab = await session.tabs.go(withScheme(url));
+  if (tab.dialog !== undefined) throw new DialogOpen(tab.dialog);
+  return tab;
+}
+
 /** `open <url>` (and `goto`, `navigate`): the current tab goes there; it says the page's title and address. */
 const OPEN: Command = {
   usage: 'open [url]',
+  leavesPage: true,
   async run(call, session) {
     const [url] = call.words;
-    if (url === undefined || url === '') return done();
     const tabs = tabsOf(session);
+    const first = await initScript(call);
+    const said = first === undefined ? '' : await runFirst(await tabs.current({ held: true }), first);
+    if (url === undefined || url === '') {
+      return { ...done(), stderr: said, data: { launched: false, relaunchedBrowser: false, reused: true } };
+    }
     const tab = await tabs.go(withScheme(url));
     const { title, url: now } = await tab.where();
-    return reached(title, now);
+    return { ...reached(title, now), stderr: said, data: { targetId: tab.targetId, title, url: now } };
   },
 };
 
 /** A command that moves the current tab, then says its address once it settled. */
-const moving = (name: string, move: (tabs: AgentTabs) => ReturnType<AgentTabs['reload']>): Command => ({
+const moving = (
+  name: string,
+  move: (tabs: AgentTabs) => ReturnType<AgentTabs['reload']>,
+  leavesPage = false,
+): Command => ({
   usage: name,
+  leavesPage,
   async run(_call, session) {
     const tab = await move(tabsOf(session));
     return printed(oneLine((await tab.where()).url));
   },
+});
+
+/** What `--json` says of a tab: its number, its own name, and the browser's id of it. */
+export const tabData = (tabs: AgentTabs, targetId: string) => ({
+  label: tabs.nameOf(targetId) ?? null,
+  tabId: tabs.labelOf(targetId),
+  targetId,
 });
 
 const TAB_NOT_FOUND = (word: string) => `Tab ${word} not found; run \`agent-browser tab\` to list open tabs`;
@@ -65,50 +97,86 @@ const TAB: Command = {
     const [word = 'list', ...rest] = call.words;
     switch (word) {
       case 'list': {
-        return printed(
-          ...(await tabs.list()).map(
-            ({ label, name, title, url, current, live }) =>
-              `${current ? '→' : ' '} [${label}] ${name === undefined ? '' : `${oneLine(name)} `}${oneLine(title)} - ${oneLine(url)}${live ? ' (live)' : ''}`,
+        const all = await tabs.list();
+        return {
+          ...printed(
+            ...all.map(
+              ({ label, name, title, url, current, live, frozen }) =>
+                `${current ? '→' : ' '} [${label}] ${name === undefined ? '' : `${oneLine(name)} `}${oneLine(title)} - ${oneLine(url)}${live ? ' (live)' : frozen ? ' (frozen)' : ''}`,
+            ),
           ),
-        );
+          data: {
+            tabs: all.map(({ label, name, title, url, current, live, frozen, targetId }) => ({
+              active: current,
+              keep: live ? 'live' : frozen ? 'frozen' : 'throttled',
+              label: name ?? null,
+              tabId: label,
+              targetId,
+              title,
+              type: 'page',
+              url,
+            })),
+          },
+        };
       }
       case 'new': {
-        const tab = await tabs.opened();
         const label = flagValue(call, '--label');
+        if (label === '') {
+          return refused('Missing arguments for: tab new --label', 'Usage: agent-browser tab new --label <name> [url]');
+        }
+        const first = await initScript(call);
+        const tab = await tabs.opened();
+        const said = await runFirst(tab, first);
         if (label !== undefined) tabs.name(tab.targetId, label);
         const [url] = rest;
         if (url !== undefined) await tabs.go(withScheme(url), tab);
         const shown = printed(oneLine((await tab.where()).url));
         // a page that asks as it loads: the tab is there, and its dialog waits for the agent
-        return tab.dialog === undefined ? shown : { ...shown, stderr: `${dialogBlocking(tab.dialog)}\n` };
+        const asks = tab.dialog === undefined ? '' : `${dialogBlocking(tab.dialog)}\n`;
+        return { ...shown, stderr: `${said}${asks}` };
       }
       case 'close': {
         const [which] = rest;
-        const targetId = which === undefined ? (await tabs.current()).targetId : await tabs.find(which);
+        const targetId = which === undefined ? (await tabs.current({ held: true })).targetId : await tabs.find(which);
         if (targetId === undefined) return failed(TAB_NOT_FOUND(which ?? ''));
         const label = tabs.labelOf(targetId);
+        const data = { closed: true, ...tabData(tabs, targetId) };
         await tabs.close(targetId);
-        return printed(`✓ Tab [${label}] closed`);
+        return { ...printed(`✓ Tab [${label}] closed`), data };
       }
       case 'keep': {
         const [mode, which] = rest;
-        if (mode !== 'live') return later(`tab keep ${mode ?? ''}`.trim(), '0.26.0');
-        const targetId = which === undefined ? (await tabs.current()).targetId : await tabs.find(which);
+        if (mode === undefined) {
+          return refused(
+            'Missing arguments for: tab keep',
+            'Usage: agent-browser tab keep <live|throttled|frozen> [t<N>|label|target]',
+          );
+        }
+        if (!Object.hasOwn(KEEPS, mode)) {
+          return refused(`Unknown subcommand: ${mode}`, `Valid options: ${Object.keys(KEEPS).join(', ')}`);
+        }
+        const targetId = which === undefined ? (await tabs.current({ held: true })).targetId : await tabs.find(which);
         if (targetId === undefined) return failed(TAB_NOT_FOUND(which ?? ''));
-        await tabs.keepLive(targetId);
-        return printed(`✓ Tab [${tabs.labelOf(targetId)}] stays live in the background`);
+        const keep = mode as Keep;
+        await tabs.keepAt(targetId, keep);
+        const { label, tabId } = tabData(tabs, targetId);
+        return { ...printed(`✓ Tab [${tabId}] ${KEEPS[keep]}`), data: { keep, label, tabId } };
       }
       default: {
         const targetId = await tabs.find(word);
         if (targetId === undefined) return failed(TAB_NOT_FOUND(word));
         const tab = await tabs.use(targetId);
-        if (tab.dialog !== undefined) return printed(...dialogText(tab.dialog));
+        const data = tabData(tabs, targetId);
+        if (tab.dialog !== undefined) return { ...printed(...dialogText(tab.dialog)), data };
         const { title, url } = await tab.where();
-        return reached(title, url);
+        return { ...reached(title, url), data: { ...data, title, url } };
       }
     }
   },
 };
+
+/** How long the browser may take to pass on the answer to a dialog. */
+const DIALOG_MS = 5000;
 
 const DIALOG_USAGE = ['Missing arguments for: dialog', 'Usage: agent-browser dialog <accept|dismiss|status> [text]'];
 
@@ -117,17 +185,29 @@ const DIALOG: Command = {
   whileDialog: true,
   async run(call, session) {
     const [word, text] = call.words;
-    const tab = await tabsOf(session).current();
+    const tab = await tabsOf(session).current({ held: true });
     switch (word) {
       case 'status':
-        return tab.dialog === undefined ? printed('✓ No dialog is currently open') : printed(...dialogText(tab.dialog));
+        return tab.dialog === undefined
+          ? { ...printed('✓ No dialog is currently open'), data: { hasDialog: false } }
+          : { ...printed(...dialogText(tab.dialog)), data: { hasDialog: true, ...tab.dialog } };
       case 'accept':
       case 'dismiss':
-        await tab.send('Page.handleJavaScriptDialog', {
-          accept: word === 'accept',
-          ...(word === 'accept' && text !== undefined ? { promptText: text } : {}),
-        });
-        return done();
+        try {
+          await tab.send(
+            'Page.handleJavaScriptDialog',
+            {
+              accept: word === 'accept',
+              ...(word === 'accept' && text !== undefined ? { promptText: text } : {}),
+            },
+            DIALOG_MS,
+          );
+        } catch (error) {
+          // a dialog of before the driver came: the browser may still take the answer, when another session holds it
+          if (tab.dialog?.earlier === true && error instanceof CdpError) throw new DialogOpen(tab.dialog);
+          throw error;
+        }
+        return { ...done(), data: { accepted: word === 'accept', handled: true } };
       case undefined:
         return refused(...DIALOG_USAGE);
       default:
@@ -136,34 +216,18 @@ const DIALOG: Command = {
   },
 };
 
-/** What `get` reads, as agent-browser lists it, and the release of Tabrika's driver that reads each. */
-const GET_WHAT: Readonly<Record<string, string>> = {
-  text: '0.25.0',
-  html: '0.25.0',
-  value: '0.25.0',
-  attr: '0.25.0',
-  url: '0.25.0',
-  title: '0.25.0',
-  count: '0.25.0',
-  box: '0.26.0',
-  styles: '0.26.0',
-  'cdp-url': '0.26.0',
-};
+/** What `get` reads, as agent-browser lists it: each but the last is a command of its own (`get url`). */
+const GET_WHAT = ['text', 'html', 'value', 'attr', 'url', 'title', 'count', 'box', 'styles', 'cdp-url'];
 
-/** `get` with nothing it reads yet: what agent-browser says to a word it does not know, or that it comes later. */
+/** `get` with nothing it reads: what agent-browser says to a word it does not know. */
 const GET: Command = {
   async run(call) {
     const [what] = call.words;
-    const options = Object.keys(GET_WHAT).join(', ');
     if (what === undefined) {
-      return refused(
-        'Missing arguments for: get',
-        `Usage: agent-browser get <${Object.keys(GET_WHAT).join('|')}> [args...]`,
-      );
+      return refused('Missing arguments for: get', `Usage: agent-browser get <${GET_WHAT.join('|')}> [args...]`);
     }
-    const release = Object.hasOwn(GET_WHAT, what) ? GET_WHAT[what] : undefined;
-    if (release === undefined) return refused(`Unknown subcommand: ${what}`, `Valid options: ${options}`);
-    return later(`get ${what}`, release);
+    if (what === 'cdp-url') throw new NotHere('get cdp-url', 'it keeps its one connection to the browser to itself');
+    return refused(`Unknown subcommand: ${what}`, `Valid options: ${GET_WHAT.join(', ')}`);
   },
 };
 
@@ -173,25 +237,35 @@ const EVAL: Command = {
   async run(call, session) {
     const given = has(call, '--stdin') ? (call.stdin ?? '') : call.words.join(' ');
     const script = has(call, '-b', '--base64') ? Buffer.from(given, 'base64').toString('utf8') : given;
-    if (script.trim() === '') return printed('undefined');
     const tab = await tabsOf(session).current();
     try {
-      return printed(valueText(await tab.evaluate(script)));
+      // in the frame `frame` chose, when it chose one
+      const value = script.trim() === '' ? undefined : await tab.evaluate(script, undefined, await chosenPlace(tab));
+      return printed(valueText(value));
     } catch (error) {
-      if (error instanceof PageError) return failed(`Evaluation error: ${error.message}`);
+      if (error instanceof PageError) return failed(`Evaluation error: ${thrown(error.message)}`);
       throw error;
     }
   },
 };
 
-/** `session` and `session list`: this agent's session, the one Tabrika runs for it. */
+/** `session`, `session list` and `session info`: this agent's session, the one Tabrika runs for it. */
 const SESSION: Command = {
   whileDialog: true,
   async run(call, session) {
     const [word] = call.words;
-    if (word === undefined) return printed(session.agent);
-    if (word === 'list') return printed('Active sessions:', `→ ${session.agent}`);
-    return later(`session ${word}`, '0.26.0');
+    if (word === 'list') {
+      return { ...printed('Active sessions:', `→ ${session.agent}`), data: { sessions: [session.agent] } };
+    }
+    if (word === 'info') {
+      const { pid } = process;
+      return {
+        ...printed(`Session: ${session.agent}`, `Daemon: running (pid ${pid})`, `Version: ${VERSION}`),
+        data: { session: session.agent, pid, version: VERSION },
+      };
+    }
+    if (word === 'id') throw new NotHere('session id', "Tabrika names each agent's session; `session` says its name");
+    return { ...printed(session.agent), data: { session: session.agent } };
   },
 };
 
@@ -200,7 +274,10 @@ const CLOSE: Command = {
   whileDialog: true,
   async run(_call, session) {
     session.end();
-    return printed('✓ Browser closed');
+    return {
+      ...printed('✓ Browser closed'),
+      data: { closed: true, restoreStatus: 'not_configured', saveStatus: 'not_configured' },
+    };
   },
 };
 
@@ -212,7 +289,10 @@ const DONE: Command = {
     const own = await tabs.own();
     for (const targetId of own) await tabs.close(targetId).catch(() => {});
     session.end();
-    return printed(`tabrika: closed your ${own.length} tab(s) and ended your session (${session.agent})`);
+    return {
+      ...printed(`tabrika: closed your ${own.length} tab(s) and ended your session (${session.agent})`),
+      data: { closed: own.length, session: session.agent },
+    };
   },
 };
 
@@ -224,18 +304,13 @@ const where = (part: 'url' | 'title'): Command => ({
   },
 });
 
-/** A command of agent-browser's this driver does not have yet: the dispatcher says so, with what it has. */
-const later = (command: string, release: string): never => {
-  throw new NotYet(command, release);
-};
-
 export const BASIC_COMMANDS: Readonly<Record<string, Command>> = {
   open: OPEN,
   goto: OPEN,
   navigate: OPEN,
   back: moving('back', (tabs) => tabs.step('back')),
   forward: moving('forward', (tabs) => tabs.step('forward')),
-  reload: moving('reload', (tabs) => tabs.reload()),
+  reload: moving('reload', (tabs) => tabs.reload(), true),
   tab: TAB,
   dialog: DIALOG,
   get: GET,

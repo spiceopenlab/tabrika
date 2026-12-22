@@ -1,0 +1,34 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["trace"]
+! Missing arguments for: trace
+! Usage: agent-browser trace <start|stop> [path]
+= 1
+$ ["trace","bogus"]
+! Unknown subcommand: bogus
+! Valid options: start, stop
+= 1
+$ ["trace","stop","t.json"]
+! ✗ No tracing in progress
+= 1
+$ ["trace","start","--bogus"]
+! unknown flag '--bogus' for trace start
+! Usage: agent-browser trace start
+= 1
+$ ["profiler"]
+! Missing arguments for: profiler
+! Usage: agent-browser profiler <start|stop> [options]
+= 1
+$ ["profiler","bogus"]
+! Unknown subcommand: bogus
+! Valid options: start, stop
+= 1
+$ ["profiler","stop"]
+! ✗ No profiling in progress
+= 1
+$ ["profiler","start","--bogus"]
+! unknown flag '--bogus' for profiler start
+! Usage: agent-browser profiler start [--categories <list>]
+= 1

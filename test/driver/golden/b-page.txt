@@ -1,0 +1,109 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["pushstate","/x?y=1"]
+> {origin}/x?y=1
+= 0
+$ ["get","url"]
+> {origin}/x?y=1
+= 0
+$ ["pushstate"]
+! Missing arguments for: pushstate
+! Usage: agent-browser pushstate <url>
+= 1
+$ ["pushstate","--bogus","/a"]
+! unknown flag '--bogus' for pushstate
+! Usage: agent-browser pushstate <url>
+= 1
+$ ["eval","window.next = { router: { push(to) { window.pushed = to; } } }; 1"]
+> 1
+= 0
+$ ["pushstate","/z"]
+> {origin}/x?y=1
+= 0
+$ ["eval","window.pushed"]
+> "/z"
+= 0
+$ ["removeinitscript"]
+! Missing arguments for: removeinitscript
+! Usage: agent-browser removeinitscript <identifier>
+= 1
+$ ["removeinitscript","nope"]
+! ✗ CDP error (Page.removeScriptToEvaluateOnNewDocument): Script not found
+= 1
+$ ["clipboard","bogus"]
+! Unknown subcommand: bogus
+! Valid options: read, write, copy, paste
+= 1
+$ ["clipboard","write"]
+! Missing arguments for: clipboard write
+! Usage: agent-browser clipboard write <text>
+= 1
+$ ["a11y","--selector","#nothing"]
+! ✗ No element matches selector: #nothing
+= 1
+$ ["a11y","--bogus"]
+! Unknown flag: --bogus
+! Usage: agent-browser a11y [url] [--tags <tag1,tag2>] [--selector <css>] [--json]
+= 1
+$ ["webmcp"]
+! Missing arguments for: webmcp
+! Usage: agent-browser webmcp <list|invoke|result|cancel>
+= 1
+$ ["webmcp","bogus"]
+! Unknown subcommand: bogus
+! Valid options: list, invoke, result, cancel
+= 1
+$ ["webmcp","list"]
+> No WebMCP tools registered on the current page
+= 0
+$ ["webmcp","list","--bogus"]
+! Unexpected argument for webmcp list: --bogus
+! Usage: agent-browser webmcp list [tool] [--frame <frame-id>]
+= 1
+$ ["webmcp","invoke"]
+! Missing arguments for: webmcp invoke
+! Usage: agent-browser webmcp invoke <tool> [<json|@file> | --params <json|@file>] [--frame <frame-id>] [--detach] [--timeout <ms>]
+= 1
+$ ["webmcp","invoke","x"]
+! ✗ webmcp_tool_not_found: No WebMCP tool named 'x'
+= 1
+$ ["webmcp","invoke","x","[1]"]
+! webmcp_invalid_input: WebMCP params must be a JSON object
+! Usage: agent-browser webmcp invoke <tool> --params <json|@file>
+= 1
+$ ["webmcp","invoke","x","{}","--params","{}"]
+! WebMCP params given twice; pass them once, as JSON after the tool name or with --params
+! Usage: agent-browser webmcp invoke <tool> [<json|@file> | --params <json|@file>] [--frame <frame-id>] [--detach] [--timeout <ms>]
+= 1
+$ ["webmcp","invoke","x","--params"]
+! Missing arguments for: webmcp invoke --params
+! Usage: agent-browser webmcp invoke <tool> [<json|@file> | --params <json|@file>] [--frame <frame-id>] [--detach] [--timeout <ms>]
+= 1
+$ ["webmcp","invoke","x","--timeout","y"]
+! --timeout expects a number in ms, got 'y'
+! Usage: agent-browser webmcp invoke <tool> --timeout <ms>
+= 1
+$ ["webmcp","result","x","y"]
+! Unknown webmcp result option: y
+! Usage: agent-browser webmcp result <invocation-id> [--timeout <ms>]
+= 1
+$ ["webmcp","invoke","x","@missing.json"]
+! Unable to read WebMCP params file 'missing.json': No such file or directory (os error 2)
+! Usage: agent-browser webmcp invoke <tool> --params @input.json
+= 1
+$ ["webmcp","result"]
+! Missing arguments for: webmcp result
+! Usage: agent-browser webmcp result <invocation-id> [--timeout <ms>]
+= 1
+$ ["webmcp","result","x"]
+! ✗ webmcp_invocation_not_found: Unknown WebMCP invocation 'x'
+= 1
+$ ["webmcp","cancel"]
+! Missing arguments for: webmcp cancel
+! Usage: agent-browser webmcp cancel <invocation-id>
+= 1
+$ ["webmcp","cancel","x"]
+! ✗ webmcp_invocation_not_found: Unknown WebMCP invocation 'x'
+= 1

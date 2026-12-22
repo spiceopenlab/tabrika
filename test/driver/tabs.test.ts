@@ -62,7 +62,7 @@ describe("the agent's tabs", withChrome, () => {
     assert.match(list.stdout, new RegExp(`^  \\[t\\d+\\] .* - ${origin}/late$`, 'm'));
   });
 
-  it("keeps a person's tab live and leaves it theirs, when the agent has no tab of its own", async () => {
+  it("leaves a person's tab theirs, and as it is, when the agent has no tab of its own", async () => {
     const origin = rig.fixtures.url('');
     const all = { TABRIKA_TABS: 'all' };
     const theirs = `${origin}/late?theirs`;
@@ -74,11 +74,11 @@ describe("the agent's tabs", withChrome, () => {
     assert.ok(label !== undefined, list.stdout);
     // its one tab closed, the agent has no current tab
     assert.equal((await rig.cli(['tab', 'close'], 'drv-live', all)).code, 0);
-    assert.deepEqual(await rig.cli(['tab', 'keep', 'live', label], 'drv-live', all), {
-      code: 0,
-      stdout: `✓ Tab [${label}] stays live in the background\n`,
-      stderr: '',
-    });
+    for (const mode of ['live', 'frozen']) {
+      const { code, stdout, stderr } = await rig.cli(['tab', 'keep', mode, label], 'drv-live', all);
+      assert.deepEqual([code, stdout], [1, '']);
+      assert.match(stderr, new RegExp(`^✗ Tab \\[${label}\\] is the person's own: `));
+    }
     const next = `${origin}/next?live`;
     assert.deepEqual(await rig.cli(['open', next], 'drv-live', all), {
       code: 0,

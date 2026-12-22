@@ -1,0 +1,21 @@
+$ ["open","{origin}/files"]
+> ✓ Files
+>   {origin}/files
+= 0
+$ ["pdf","a.pdf"]
+> ✓ PDF saved to a.pdf
+= 0
+$ ["pdf"]
+! Missing arguments for: pdf
+! Usage: agent-browser pdf <path>
+= 1
+$ ["pdf","nodir/a.pdf"]
+! ✗ Failed to save PDF: No such file or directory (os error 2)
+= 1
+$ ["pdf",""]
+! ✗ Failed to save PDF: No such file or directory (os error 2)
+= 1
+$ ["pdf","--bogus","a.pdf"]
+! unknown flag '--bogus' for pdf
+! Usage: agent-browser pdf <path>
+= 1

@@ -35,17 +35,28 @@ export function oneLine(text: string): string {
   return kept;
 }
 
-/** A page's text, or a value that holds it, as JSON writes it (`JSON.stringify`) and agent-browser prints it in a
- * line of its own, with the characters that would act and JSON leaves as they are written as escapes too (`\u2028`,
+/** What a page threw, as its error says it, stack and all: the characters that would act taken out, and each line after
+ * the first set in, so that none of them reads as a line of the driver's. */
+export const thrown = (message: string): string =>
+  message
+    .split(/\r\n|\n/)
+    .map((line, at) => (at === 0 || /^ {4}/.test(line) ? '' : '    ') + line.split('\t').map(oneLine).join('\t'))
+    .join('\n');
+
+/** Written JSON with the characters that would act and JSON leaves as they are written as escapes too (`\u2028`,
  * `\u202e`…). */
-export function asJson(value: unknown): string {
+export function escaped(json: string): string {
   let written = '';
-  for (const character of JSON.stringify(value) ?? 'undefined') {
+  for (const character of json) {
     const code = character.codePointAt(0) ?? 0;
     written += acts(code) ? `\\u${code.toString(16).padStart(4, '0')}` : character;
   }
   return written;
 }
+
+/** A page's text, or a value that holds it, as JSON writes it (`JSON.stringify`) and agent-browser prints it in a
+ * line of its own. */
+export const asJson = (value: unknown): string => escaped(JSON.stringify(value) ?? 'undefined');
 
 /** A page reached: its title, then its address. */
 export const reached = (title: string, url: string): Output => printed(`✓ ${oneLine(title)}`, `  ${oneLine(url)}`);
@@ -81,6 +92,14 @@ export class NotYet extends Error {
   }
 }
 
+/** A command of agent-browser's that Tabrika's own driver does not do: one that drives no page, or one the relay's
+ * policy refuses; with why, or what does it instead. No release is promised. */
+export class NotHere extends Error {
+  constructor(command: string, why?: string) {
+    super(`${command} is not in Tabrika's own driver${why === undefined ? '' : `: ${why}`}`);
+  }
+}
+
 /** The page threw: its exception as the page describes it. */
 export class PageError extends Error {}
 
@@ -95,7 +114,13 @@ export class DialogOpen extends Error {
 }
 
 /** A dialog that waits, as `dialog status` says it. */
-export function dialogText({ type, message, defaultPrompt }: Dialog): string[] {
+export function dialogText({ type, message, defaultPrompt, earlier }: Dialog): string[] {
+  if (earlier === true) {
+    return [
+      '⚠ The page does not answer: a dialog was open in it already when this session came to the tab, or a script keeps it busy',
+      '  A dialog like that can only be answered in the browser itself; `reload`, `open <url>` and `tab close` leave the page',
+    ];
+  }
   return [
     `⚠ JavaScript ${type} dialog is open: ${asJson(message)}`,
     `  Default prompt text: ${asJson(defaultPrompt)}`,
@@ -104,5 +129,7 @@ export function dialogText({ type, message, defaultPrompt }: Dialog): string[] {
 }
 
 /** The line an action adds when a dialog it opened now holds the page, as agent-browser's `click` says it. */
-export const dialogBlocking = ({ type, message }: Dialog): string =>
-  `⚠ A JavaScript ${type} dialog is blocking the page: ${asJson(message)} — use \`dialog accept\` or \`dialog dismiss\` to resolve it`;
+export const dialogBlocking = ({ type, message, earlier }: Dialog): string =>
+  earlier === true
+    ? '⚠ The page does not answer: see `dialog status`'
+    : `⚠ A JavaScript ${type} dialog is blocking the page: ${asJson(message)} — use \`dialog accept\` or \`dialog dismiss\` to resolve it`;

@@ -1,0 +1,127 @@
+$ ["open","{origin}/article"]
+> ✓ Field notes
+>   {origin}/article
+= 0
+$ ["eval","for (let i = 0; i < 40; i++) document.body.append(Object.assign(document.createElement('button'), { id: 'b' + i, textContent: 'Button number ' + i })); 1"]
+> 1
+= 0
+$ ["snapshot","-i","--delta"]
+> - link "Home" [ref=e41]
+> - link "Next" [ref=e42]
+> - heading "Field notes" [level=1, ref=e43]
+> - link "a link" [ref=e47]
+> - heading "Lists" [level=2, ref=e44]
+> - link "The form" [ref=e48]
+> - heading "Table" [level=2, ref=e45]
+> - columnheader "Fruit" [ref=e53]
+> - columnheader "Count" [ref=e54]
+> - cell "Apples" [ref=e49]
+> - cell "3" [ref=e50]
+> - cell "Pears" [ref=e51]
+> - cell "5" [ref=e52]
+> - heading "Quoted" [level=3, ref=e46]
+> - button "Button number 0" [ref=e1]
+> - button "Button number 1" [ref=e2]
+> - button "Button number 2" [ref=e3]
+> - button "Button number 3" [ref=e4]
+> - button "Button number 4" [ref=e5]
+> - button "Button number 5" [ref=e6]
+> - button "Button number 6" [ref=e7]
+> - button "Button number 7" [ref=e8]
+> - button "Button number 8" [ref=e9]
+> - button "Button number 9" [ref=e10]
+> - button "Button number 10" [ref=e11]
+> - button "Button number 11" [ref=e12]
+> - button "Button number 12" [ref=e13]
+> - button "Button number 13" [ref=e14]
+> - button "Button number 14" [ref=e15]
+> - button "Button number 15" [ref=e16]
+> - button "Button number 16" [ref=e17]
+> - button "Button number 17" [ref=e18]
+> - button "Button number 18" [ref=e19]
+> - button "Button number 19" [ref=e20]
+> - button "Button number 20" [ref=e21]
+> - button "Button number 21" [ref=e22]
+> - button "Button number 22" [ref=e23]
+> - button "Button number 23" [ref=e24]
+> - button "Button number 24" [ref=e25]
+> - button "Button number 25" [ref=e26]
+> - button "Button number 26" [ref=e27]
+> - button "Button number 27" [ref=e28]
+> - button "Button number 28" [ref=e29]
+> - button "Button number 29" [ref=e30]
+> - button "Button number 30" [ref=e31]
+> - button "Button number 31" [ref=e32]
+> - button "Button number 32" [ref=e33]
+> - button "Button number 33" [ref=e34]
+> - button "Button number 34" [ref=e35]
+> - button "Button number 35" [ref=e36]
+> - button "Button number 36" [ref=e37]
+> - button "Button number 37" [ref=e38]
+> - button "Button number 38" [ref=e39]
+> - button "Button number 39" [ref=e40]
+= 0
+$ ["snapshot","-i","--delta"]
+> unchanged (revision 2)
+= 0
+$ ["eval","document.querySelector('#b7').remove(); 1"]
+> 1
+= 0
+$ ["snapshot","-i","--delta"]
+> {
+>   "baseRevision": 2,
+>   "changes": [
+>     {
+>       "op": "remove",
+>       "ref": "@e8"
+>     }
+>   ],
+>   "kind": "delta",
+>   "revision": 3,
+>   "treeChange": {
+>     "deleteCount": 1,
+>     "lines": [],
+>     "startLine": 21
+>   }
+> }
+= 0
+$ ["eval","document.querySelector('#b5').textContent = 'Renamed five'; 1"]
+> 1
+= 0
+$ ["snapshot","-i","--delta"]
+> {
+>   "baseRevision": 3,
+>   "changes": [
+>     {
+>       "field": "name",
+>       "op": "replace",
+>       "ref": "@e6",
+>       "value": "Renamed five"
+>     }
+>   ],
+>   "kind": "delta",
+>   "revision": 4,
+>   "treeChange": {
+>     "deleteCount": 1,
+>     "lines": [
+>       "- button \"Renamed five\" [ref=e6]"
+>     ],
+>     "startLine": 19
+>   }
+> }
+= 0
+$ ["open","{origin}/next"]
+> ✓ Next
+>   {origin}/next
+= 0
+$ ["snapshot","-i","--delta"]
+> - heading "Next" [level=1, ref=e55]
+> - link "Back to the form" [ref=e56]
+= 0
+$ ["snapshot","-u"]
+> - heading "Next" [level=1, ref=e55]
+> - paragraph
+>   - StaticText "The second page."
+> - paragraph
+>   - link "Back to the form" [ref=e56, url={origin}/form]
+= 0

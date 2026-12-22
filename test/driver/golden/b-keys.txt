@@ -1,0 +1,76 @@
+$ ["open","{origin}/form"]
+> ✓ Sign up
+>   {origin}/form
+= 0
+$ ["fill","input","- item"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector('input').value"]
+> "- item"
+= 0
+$ ["fill","input","-x"]
+> ✓ Done
+= 0
+$ ["type","input","-y"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector('input').value"]
+> "-x-y"
+= 0
+$ ["fill","input",""]
+> ✓ Done
+= 0
+$ ["keyboard","type","a@b"]
+> ✓ Done
+= 0
+$ ["keyboard","inserttext","Zé"]
+> ✓ Done
+= 0
+$ ["keyboard","type","-","c"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector('input').value"]
+> "a@bZé- c"
+= 0
+$ ["keydown","Shift"]
+> ✓ Done
+= 0
+$ ["keyup","Shift"]
+> ✓ Done
+= 0
+$ ["keydown","d"]
+> ✓ Done
+= 0
+$ ["keyup","d"]
+> ✓ Done
+= 0
+$ ["eval","document.querySelector('input').value"]
+> "a@bZé- cd"
+= 0
+$ ["keyboard"]
+! Missing arguments for: keyboard
+! Usage: agent-browser keyboard <type|inserttext> <text>
+= 1
+$ ["keyboard","bogus"]
+! Unknown subcommand: bogus
+! Valid options: type, inserttext
+= 1
+$ ["keyboard","type"]
+! Missing arguments for: keyboard type
+! Usage: agent-browser keyboard type <text>
+= 1
+$ ["keyboard","inserttext"]
+! Missing arguments for: keyboard inserttext
+! Usage: agent-browser keyboard inserttext <text>
+= 1
+$ ["keydown"]
+! Missing arguments for: keydown
+! Usage: agent-browser keydown <key>
+= 1
+$ ["keyup"]
+! Missing arguments for: keyup
+! Usage: agent-browser keyup <key>
+= 1
+$ ["keyup","Bogus"]
+> ✓ Done
+= 0
