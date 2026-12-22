@@ -38,9 +38,9 @@ goes on and says so at its end: the browser is ready for agents on another compu
 this PC cannot browse yet. Leave Smart App Control on.
 
 When it stops, it prints one line that says why and what to do. Exit 3: a tool or the browser is missing, or (on
-Windows) an administrator window. Exit 5: the download was not a signed release (nothing of it ran), or setup failed.
-Exit 6: the extension did not connect in 10 minutes. Never run it as administrator, never turn off an antivirus or
-unblock files, and never click in the browser for the person.
+Windows) an administrator window. Exit 5: the download was not a signed release (nothing of it ran), setup failed, or an
+earlier copy could not be moved aside. Exit 6: the extension did not connect in 10 minutes. Never run it as
+administrator, never turn off an antivirus or unblock files, and never click in the browser for the person.
 
 ## What it does
 

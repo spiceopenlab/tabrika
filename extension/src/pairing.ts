@@ -383,7 +383,7 @@ export function askText(agent: string, until: string | undefined, now = new Date
   const end = until === undefined ? 'its end' : whenText(until, now);
   return (
     `If you allow it, ${agent} can do in this profile what you can, on every site you are signed in to, until ${end}. ` +
-    'What it does shows as yours. It works in background tabs, in the 🪟 group, and its tabs close when its access ends.'
+    'What it does shows as yours. It works in background tabs, in a collapsed tab group, and its tabs close when its access ends.'
   );
 }
 
@@ -1764,7 +1764,7 @@ function siteAsk(prompt: PagePrompt & { sites: Site[] }, choice: GrantChoice): P
   const { view, allowed } = siteChoice(prompt, choice);
   const detail =
     prompt.host === undefined
-      ? 'It works in background tabs in the 🪟 group, which close when its pairing ends. Nothing happens until you ' +
+      ? 'It works in background tabs in a collapsed tab group, which close when its pairing ends. Nothing happens until you ' +
         'click Allow; Refuse, or closing this tab, gives it nothing.'
       : `${agent} works from another computer, through ${prompt.host}. Nothing happens until you click Allow; Refuse, ` +
         'or closing this tab, gives it nothing.';

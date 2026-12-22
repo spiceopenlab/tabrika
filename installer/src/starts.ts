@@ -44,15 +44,27 @@ export function smartAppControlOn(env: Readonly<Record<string, string | undefine
 export type Start =
   { is: 'running'; printed: string } | { is: 'absent' } | { is: 'blocked' } | { is: 'stopped'; said: string };
 
+/** What a run that did not work said, on one line: the system's error, else what it printed, else how it ended. */
+function saidOf(ran: Ran): string {
+  const printed = `${ran.stderr ?? ''}\n${ran.stdout ?? ''}`.replace(/\s+/g, ' ').trim();
+  const ended = ran.signal ? `it was stopped by ${ran.signal}` : `it ended with ${ran.status}`;
+  return (ran.error?.message ?? (printed || ended)).slice(0, 300);
+}
+
 /** Reads a tool's answer. "Blocked" is said only when both are true: Windows refused to start it, and Smart App Control
  * (`controlOn`, asked only then) is on. */
 export function startOf(ran: Ran, controlOn: () => boolean): Start {
   if (ran.error === undefined && ran.status === 0) return { is: 'running', printed: ran.stdout ?? '' };
   if ((ran.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return { is: 'absent' };
   if (refused(ran) && controlOn()) return { is: 'blocked' };
-  const printed = `${ran.stderr ?? ''}\n${ran.stdout ?? ''}`.replace(/\s+/g, ' ').trim();
-  const ended = ran.signal ? `it was stopped by ${ran.signal}` : `it ended with ${ran.status}`;
-  return { is: 'stopped', said: (ran.error?.message ?? (printed || ended)).slice(0, 300) };
+  return { is: 'stopped', said: saidOf(ran) };
+}
+
+/** The line the installer says when its own pnpm is there and did not answer `--version`, before it takes the one on
+ * the computer: what it ran, and why that did not start (its start error, else what it said). */
+export function ownPnpmLine({ file, prefix }: Tool, ran: Ran): string {
+  const why = (startError(ran) ?? saidOf(ran)).slice(0, 300).replace(/\.$/, '');
+  return `its own pnpm did not run (${[file, ...prefix, '--version'].join(' ')}): ${why}. It uses the pnpm of this computer instead.`;
 }
 
 const at = (name: string, { file, prefix }: Tool): string => {

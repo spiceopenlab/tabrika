@@ -5,6 +5,20 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.24.1 (2026-12-22)
+
+- **Tabrika installs on a Windows PC with Smart App Control on, to the end.** Its setup no longer runs pnpm: the pnpm on
+  the PC's own PATH, a newer one, ran it instead of Tabrika's own, and fetched another version's program that Windows
+  blocks. Setup now runs with Node and TypeScript's own compiler, which Microsoft signs, on Windows and on a Mac.
+- **Tabrika tells every pnpm it runs not to fetch another version of itself**, its own and the one on your PATH; and the
+  install says why when Tabrika's own pnpm could not run.
+- A copy with no `tabrika` command, older than the installer (an install that stopped early, or one removed), is set
+  aside and fetched again, so running the new version's install command is enough.
+- Agents on such a PC still cannot browse: Windows blocks agent-browser, which its makers do not sign yet.
+- **The agents' tab group is named Tabrika**, in words, where it showed the 🪟 emoji: Chrome gives a group a name and a
+  colour, never a picture. Tabrika's logo stays the window and the cursor everywhere else, and a group an older version
+  made takes the new name.
+
 ## 0.24.0 (2026-12-22)
 
 - **Your phone can tell you when an agent waits.** On a phone or another device you added, open its page and turn on

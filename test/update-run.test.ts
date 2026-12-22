@@ -74,6 +74,27 @@ else if (how !== 'works') process.exit(1);
 else if (step === 'install') cpSync(dirname(__dirname), 'node_modules/pnpm', { recursive: true });
 `,
 };
+/** The new code's setup, scripts/setup.ts in a release that carries one: run by Node and no pnpm, it notes its run as
+ * the stand-in for pnpm does, with its arguments and whether this Node ran it, and does what the next word of `../plan`
+ * says. */
+const SETUP = `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+const plan = readFileSync('../plan', 'utf8').split(' ').filter(Boolean);
+const how = plan.shift() ?? 'works';
+writeFileSync('../plan', plan.join(' '));
+let mark = 'no mark';
+try {
+  mark = JSON.parse(readFileSync('../home/${UNFINISHED}', 'utf8')).tag ?? 'a broken mark';
+} catch (error) {
+  if (error.code !== 'ENOENT') mark = 'a broken mark';
+}
+const node = process.execPath === ${JSON.stringify(process.execPath)} ? 'this node' : process.execPath;
+const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+appendFileSync('../ran', \`setup by \${node} of \${version}, \${mark}: \${how} \${process.argv.slice(2).join(' ')}\\n\`);
+if (existsSync('../home/${LOCK}'))
+  appendFileSync('../watched', JSON.parse(readFileSync('../home/${LOCK}', 'utf8')).child === process.pid ? 'yes\\n' : 'no\\n');
+if (how === 'waits') setTimeout(() => process.exit(1), 20_000);
+else if (how !== 'works') process.exit(1);
+`;
 function putPnpm(folder: string): void {
   for (const [path, text] of Object.entries(PNPM)) {
     mkdirSync(dirname(join(folder, path)), { recursive: true });
@@ -467,7 +488,8 @@ describe('an update that was killed', () => {
     assert.ok(existsSync(join(home, LOCK)), 'it left its lock');
     assert.equal(readUnfinished(home)?.tag, 'v1.13.0');
     assert.equal(computer.version(), '1.13.0');
-    assert.ok(!updateRuns(home));
+    // its pnpm has ended, but the system may not have taken it off its list yet: a moment, never a lock's wait
+    await until(() => !updateRuns(home), 'its pnpm to be gone', 2_000);
     const { status, ran } = await computer.update();
     assert.equal(status, 0);
     assert.deepEqual(ran, ['install of 1.13.0, v1.13.0: works', 'setup of 1.13.0, v1.13.0: works']);
@@ -544,6 +566,72 @@ describe('an update that was killed', () => {
     rmSync(lock);
     assert.equal((await computer.update()).status, 0);
     computer.clean();
+  });
+});
+
+describe("the new code's setup", () => {
+  it('runs with this Node and no pnpm, once its packages are in, and is taken up again when it failed', async () => {
+    const computer = installed();
+    mkdirSync(join(author, 'scripts'));
+    writeFileSync(join(author, 'scripts', 'setup.ts'), SETUP);
+    publish('1.16.0', 'sixteen');
+    const moved = await computer.update('works fails');
+    assert.equal(moved.status, 1, moved.log);
+    assert.deepEqual(moved.ran, [
+      'install of 1.16.0, v1.16.0: works',
+      'setup by this node of 1.16.0, v1.16.0: fails --keep-relay',
+    ]);
+    assert.match(moved.log, /the update to v1\.16\.0 did not finish: the next check takes it up again\./);
+    const again = await computer.update();
+    assert.equal(again.status, 0, again.log);
+    assert.deepEqual(again.ran, [
+      'install of 1.16.0, v1.16.0: works',
+      'setup by this node of 1.16.0, v1.16.0: works --keep-relay',
+    ]);
+    computer.clean();
+    // the lockfile is the same: no install, and no pnpm
+    publish('1.17.0', 'sixteen');
+    const setUp = await computer.update();
+    assert.equal(setUp.status, 0, setUp.log);
+    assert.deepEqual(setUp.ran, ['setup by this node of 1.17.0, v1.17.0: works --keep-relay']);
+    computer.clean();
+  });
+
+  it('stops when another update took its lock over as it looked gone', async () => {
+    const computer = installed();
+    publish('1.18.0', 'eighteen');
+    const { root, home, base } = computer;
+    writeFileSync(join(base, 'plan'), 'works waits');
+    const lines: string[] = [];
+    const line = (text: string): void => void lines.push(text);
+    const fetch = () =>
+      git(root, 'fetch', '--quiet', '--force', '--tags', remote, '+refs/heads/main:refs/remotes/origin/main');
+    const running = locked(
+      home,
+      () => 9,
+      (held) => update({ root, home, system: 'darwin', out: line, err: line, fetch, held }),
+      20,
+    );
+    const lock = join(home, LOCK);
+    await until(() => computer.ran().at(-1)?.endsWith(': waits --keep-relay'), 'its setup to be at work', 10_000);
+    const setup = (JSON.parse(readFileSync(lock, 'utf8')) as { child?: number }).child;
+    assert.ok(setup !== undefined, 'the lock names its setup');
+    const other = JSON.stringify({
+      id: 'another',
+      pid: process.pid,
+      beat: Number(process.hrtime.bigint() / 1_000_000n),
+    });
+    rmSync(lock);
+    writeFileSync(lock, other);
+    assert.equal(await running, 1);
+    assert.throws(() => process.kill(setup, 0), /ESRCH/);
+    assert.match(lines.join('\n'), /another update took this one over: it goes on from here\.$/);
+    assert.equal(readFileSync(lock, 'utf8'), other);
+    rmSync(lock);
+    assert.equal((await computer.update()).status, 0);
+    computer.clean();
+    rmSync(join(author, 'scripts'), { recursive: true });
+    ok(git(author, 'commit', '--quiet', '--all', '-m', 'no setup script'));
   });
 });
 

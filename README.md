@@ -9,8 +9,8 @@ Chrome, Brave or Edge instead of a fresh browser, and keeps their work out of yo
 Windows 10 and 11.
 
 - **Your environment:** your cookies and sessions, in your own browser profile. Nothing is copied.
-- **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled 🪟 per window, one
-  emoji's width in your tab strip. Nothing comes to the front, and links a page opens in a new tab open behind your work.
+- **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled Tabrika per window, one
+  short name's width in your tab strip. Nothing comes to the front, and links a page opens in a new tab open behind your work.
   Drag a tab out of the group and it is yours again: no agent sees it. A new tab you open (Cmd+T, Ctrl+T or +) while
   an agent's tab is the active one opens outside the group.
 - **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
@@ -81,11 +81,11 @@ Agents see the `tabrika` skill from their next session (a session already runnin
 **Installing with an agent.** Give a coding agent (Claude Code, Codex, any agent with a shell) this, and it does steps 1,
 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this Mac: run `npx --yes tabrika@0.24.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this Mac: run `npx --yes tabrika@0.24.1 guide` and follow what it prints. Ask me before you install
 > anything with Homebrew, tell me the clicks to make in the browser and wait for them, add `~/.local/bin` to my PATH if
 > the install says so, then run `tabrika status` and `node scripts/smoke.ts chrome` in `~/.tabrika/app`.
 
-`npx --yes tabrika@0.24.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
+`npx --yes tabrika@0.24.1 guide` installs nothing: it prints the agent's steps for this computer, with its own folders
 and the fingerprint of each release key the package carries (the npm page says the same). The version is pinned on
 purpose: an agent runs exactly the release this README describes, never whatever npm calls the latest. The install waits up to 10 minutes for your clicks, so the agent starts it in the
 background or with a longer timeout.
@@ -190,7 +190,7 @@ while it runs.
 **Installing with an agent.** Give a coding agent on the PC (Claude Code, Codex, any agent with a shell) this, and it does
 steps 1, 2, 4 and 5, and tells you the clicks of step 3:
 
-> Install Tabrika on this PC: run `npx --yes tabrika@0.24.0 guide` and follow what it prints. Ask me before you install
+> Install Tabrika on this PC: run `npx --yes tabrika@0.24.1 guide` and follow what it prints. Ask me before you install
 > Node, Git for Windows or anything else, start the install in the background because it waits for my clicks, tell me
 > the clicks to make in the browser and wait for them, then run `tabrika status`.
 

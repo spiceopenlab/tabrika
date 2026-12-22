@@ -5,9 +5,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { pnpmBeside } from '../installer/src/release.ts';
+import { asideOf, ownPnpmEnv, pnpmBeside, unfinishedCopy, versionIn } from '../installer/src/release.ts';
 import {
   type Checked,
+  ownPnpmLine,
   type Ran,
   type Start,
   smartAppControlOn,
@@ -299,5 +300,101 @@ describe("the installer's own pnpm", () => {
     const modules = join(root, 'whole', 'node_modules');
     const script = put(modules);
     assert.equal(pnpmBeside(join(modules, 'tabrika'), '10.34.6'), script);
+  });
+
+  it('is said, with what it ran and why, when it is there and did not start: the pnpm of the computer runs instead', () => {
+    const own = { file: NODE, prefix: ['C:\\npx\\node_modules\\pnpm\\bin\\pnpm.cjs'] };
+    const ran = `${NODE} C:\\npx\\node_modules\\pnpm\\bin\\pnpm.cjs --version`;
+    const refused: Ran = {
+      status: null,
+      error: Object.assign(new Error(`spawnSync ${NODE} UNKNOWN`), { code: 'UNKNOWN' }),
+    };
+    const broken: Ran = { status: 1, stdout: '', stderr: "Error: Cannot find module './worker.cjs'\r\n  at x\r\n" };
+    for (const [what, answer, why] of [
+      ['the system refused it', refused, `spawnSync ${NODE} UNKNOWN`],
+      ['its launcher said so', { status: 1, stderr: 'Error executing binary: spawn UNKNOWN\n' }, 'spawn UNKNOWN'],
+      ['it failed', broken, "Error: Cannot find module './worker.cjs' at x"],
+      ['it was killed', { status: null, signal: 'SIGKILL', stdout: '', stderr: '' }, 'it was stopped by SIGKILL'],
+    ] as const) {
+      assert.equal(
+        ownPnpmLine(own, answer),
+        `its own pnpm did not run (${ran}): ${why}. It uses the pnpm of this computer instead.`,
+        what,
+      );
+    }
+  });
+
+  it('runs, as does the pnpm of the computer, with no switch to another version of itself', () => {
+    const env = ownPnpmEnv({
+      PATH: '/bin',
+      npm_config_manage_package_manager_versions: 'true',
+      pnpm_config_pm_on_fail: 'download',
+    });
+    // pnpm 9 and 10: manage-package-manager-versions, under both names they read
+    assert.equal(env.npm_config_manage_package_manager_versions, 'false');
+    assert.equal(env.pnpm_config_manage_package_manager_versions, 'false');
+    // pnpm 11, which removed that one: pm-on-fail, under its pnpm_config_ name alone
+    assert.equal(env.pnpm_config_pm_on_fail, 'ignore');
+    assert.equal(env.npm_config_scripts_prepend_node_path, 'true');
+    assert.equal(env.PATH, '/bin');
+  });
+});
+
+describe('a copy whose install stopped before its end', () => {
+  const app = '/home/a/.tabrika/app';
+  const command = '/home/a/.local/bin/tabrika';
+  const cli = '/home/a/.tabrika/app/src/cli/main.ts';
+  /** The copy's answer: the files that are there, and the version its package.json declares. */
+  const copy = (files: string[], version: string | undefined, own = '0.24.1') =>
+    unfinishedCopy(
+      { app, command, own },
+      (path) => files.includes(path),
+      () => version,
+    );
+
+  it('is one older than this installer, its code there and its tabrika command not: its version', () => {
+    assert.equal(copy([cli], '0.24.0'), '0.24.0');
+    assert.equal(copy([cli], '0.9.3', '0.10.0'), '0.9.3');
+  });
+
+  it('is no other folder: one whose setup ended, one as new as this installer or newer, one with no version', () => {
+    assert.equal(copy([cli, command], '0.24.0'), undefined, 'its command is there');
+    assert.equal(copy([cli], '0.24.1'), undefined, 'the same version');
+    assert.equal(copy([cli], '0.25.0'), undefined, 'a newer one');
+    assert.equal(copy([cli], undefined), undefined, 'no version that can be read');
+    assert.equal(copy([], '0.24.0'), undefined, 'no Tabrika code');
+  });
+
+  it('reads the version its package.json declares, and none from one that cannot be read or declares none', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'tabrika-copy-'));
+    try {
+      assert.equal(versionIn(folder), undefined, 'no package.json');
+      for (const [text, version] of [
+        ['{ "name": "tabrika", "version": "0.24.0" }', '0.24.0'],
+        ['{ "name": "tabrika", "vers', undefined],
+        ['{ "name": "app", "packageManager": "pnpm@12.0.0" }', undefined],
+        ['{ "version": "0.24.0; rm" }', undefined],
+        ['[]', undefined],
+      ] as const) {
+        writeFileSync(join(folder, 'package.json'), text);
+        assert.equal(versionIn(folder), version, text);
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('is set aside beside it, under its version, and the time too when that name is taken', () => {
+    const taken = new Set<string>();
+    const aside = () =>
+      asideOf(
+        app,
+        '0.24.0',
+        (path) => taken.has(path),
+        () => 1_766_400_000_000,
+      );
+    assert.equal(aside(), '/home/a/.tabrika/app.old-0.24.0');
+    taken.add('/home/a/.tabrika/app.old-0.24.0');
+    assert.equal(aside(), '/home/a/.tabrika/app.old-0.24.0-1766400000000');
   });
 });

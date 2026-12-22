@@ -142,11 +142,16 @@ public issue for it.
   later), which Microsoft signs, else with the one of Git for Windows' own `usr\bin`, never a copy found on the drive's
   root. Any other kind of signature goes to a program that says no (`false`, of that `usr\bin`). When Windows blocks
   either program, or it is gone, no signature passes.
-- **Its own pnpm.** Tabrika installs its packages, on the first install and at each update, with its own copy of pnpm, at
-  one exact version, run by Node. An update runs a copy of it that it makes in Tabrika's folder, and checks that the copy
-  runs; when the packages hold none whole at that version (an install that stopped half way), a copy an earlier update
-  kept there, of any version. It takes the one on your PATH only when there is neither, as in a folder an older version
-  installed, and only one that answers. That copy never fetches another version of itself to run instead.
+- **Its own pnpm.** Tabrika installs its packages, on the first install and at each update, with its own copy of pnpm,
+  at one exact version, run by Node. An update runs a copy of it that it makes in Tabrika's folder, and checks that the
+  copy runs; when the packages hold none whole at that version (an install that stopped half way), a copy an earlier
+  update kept there, of any version. It takes the one on your PATH only when there is neither, as in a folder an older
+  version installed, and only one that answers. Tabrika tells every pnpm it runs, its own and that one, not to fetch
+  another version of itself to run instead (pnpm 10's manage-package-manager-versions, under its `npm_config_` and
+  `pnpm_config_` names, and pnpm 11's pm-on-fail); a pnpm that reads neither, such as a Corepack shim, still may. Setup,
+  after the packages are in, runs no pnpm: it runs Node, TypeScript's own compiler, a program Microsoft signs, taken
+  from the code folder's packages alone (never from a folder above it), and the system tools it always ran (`launchctl`
+  on a Mac; `reg` and PowerShell on Windows).
 - **Signed updates only.** An installed copy updates itself only to a release tag that is that version's own tag
   object, signed with an SSH key in the `release-signers.txt` the installed copy already holds (checked by
   `git verify-tag`, with no other kind of signature accepted), naming a commit on `main` that comes after its own and

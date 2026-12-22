@@ -2,9 +2,9 @@
 // that folder holds, pnpm among them: a release that changes pnpm's version removes the old one (at once when it is a
 // week since pnpm last cleaned its folder), and pnpm empties `node_modules` whole when it finds it made with other
 // settings. pnpm reads its files as it needs them (its worker, the programs of a script), so the one that runs would
-// lose them half way. The copy runs the whole update, the new code's setup included. It is kept while the update is
-// unfinished (unfinished.ts), and the one before it with it: an install that stopped half way may have left no other
-// pnpm to finish it with. They go once an update finished (run.ts).
+// lose them half way. The copy runs the update's install; the new code's setup runs with Node alone (run.ts). It is
+// kept while the update is unfinished (unfinished.ts), and the one before it with it: an install that stopped half way
+// may have left no other pnpm to finish it with. They go once an update finished (run.ts).
 import { spawn, spawnSync } from 'node:child_process';
 import {
   constants,
@@ -18,6 +18,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
+import { ownPnpmEnv } from '../../installer/src/release.ts';
 import { argsOf, type Command, cachedCommand, pathOf, readTools } from '../platform/command.ts';
 import { type OwnPnpm, ownPnpm, pnpmAt, pnpmFolder } from '../platform/pnpm.ts';
 import { type System, systemOf } from '../platform/system.ts';
@@ -66,10 +67,41 @@ function copyOf(from: string, home: string): string {
 }
 
 /** The person's own pnpm, for a folder without Tabrika's: by its name on macOS; on Windows by the path setup saved, or
- * else found on PATH; never through a shell. */
-function personsPnpm(home: string, system: System): Command | string {
+ * else found on PATH; never through a shell. It runs with the settings of Tabrika's own, so that it never fetches
+ * another version of itself to run instead (the one package.json names, a program Windows may not start). */
+function personsPnpm(home: string, system: System): OwnPnpm | string {
   const saved = system === 'win32' ? readTools(home) : {};
-  return cachedCommand('pnpm', saved, { system, path: pathOf(process.env), node: process.execPath }).command;
+  const found = cachedCommand('pnpm', saved, { system, path: pathOf(process.env), node: process.execPath }).command;
+  return typeof found === 'string' ? found : { ...found, env: ownPnpmEnv(process.env) };
+}
+
+/** Runs `command` with `args` in the code folder `cwd`, its output the update's own: whether it ended with 0. `held`:
+ * the lock, told of the program while it runs, whose loss kills it. `name` is what `say` names when it cannot start. */
+export function runHeld(
+  command: Command,
+  args: string[],
+  {
+    cwd,
+    env = process.env,
+    held,
+    say,
+    name,
+  }: { cwd: string; env?: NodeJS.ProcessEnv; held?: Held | undefined; say: (line: string) => void; name: string },
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (held?.signal.aborted) return resolve(false);
+    const options = { cwd, stdio: 'inherit', windowsHide: true, env } as const;
+    // killed when another update takes the lock over
+    const child = spawn(command.file, argsOf(command, args), { ...options, signal: held?.signal });
+    held?.child(child.pid);
+    child.on('error', (error) => {
+      if (!held?.signal.aborted) say(`could not run ${name}: ${error.message}`);
+    });
+    child.on('close', (status) => {
+      held?.child(undefined);
+      resolve(status === 0);
+    });
+  });
 }
 
 /** How long a pnpm may take to say its version. */
@@ -111,21 +143,8 @@ export function pnpmForUpdate(
     held,
   }: { say: (line: string) => void; system?: System; keep?: string | undefined; held?: Held | undefined },
 ): UpdatePnpm | string {
-  const run = (command: Command, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<boolean> =>
-    new Promise((resolve) => {
-      if (held?.signal.aborted) return resolve(false);
-      const options = { cwd: root, stdio: 'inherit', windowsHide: true, env } as const;
-      // killed when another update takes the lock over
-      const child = spawn(command.file, argsOf(command, args), { ...options, signal: held?.signal });
-      held?.child(child.pid);
-      child.on('error', (error) => {
-        if (!held?.signal.aborted) say(`could not run pnpm: ${error.message}`);
-      });
-      child.on('close', (status) => {
-        held?.child(undefined);
-        resolve(status === 0);
-      });
-    });
+  const run = (command: Command, args: string[], env: NodeJS.ProcessEnv): Promise<boolean> =>
+    runHeld(command, args, { cwd: root, env, held, say, name: 'pnpm' });
   // nobody is there to answer when pnpm asks before it empties a `node_modules` made with other settings
   const runs =
     (pnpm: OwnPnpm): Pnpm =>
@@ -152,7 +171,12 @@ export function pnpmForUpdate(
     if (pnpm !== undefined && answers(pnpm, root, pnpm.env)) return { run: runs(pnpm), copy };
   }
   const persons = personsPnpm(home, system);
-  if (typeof persons !== 'string' && answers(persons, root)) return { run: (args) => run(persons, args) };
+  if (typeof persons !== 'string' && answers(persons, root, persons.env)) {
+    say(
+      `Tabrika's own pnpm is not there or did not run: it runs this computer's, ${[persons.file, ...persons.prefix].join(' ')}`,
+    );
+    return { run: (args) => run(persons, args, persons.env) };
+  }
   const wanted = pnpmVersion(readFileSync(join(root, 'package.json'), 'utf8'));
   return `there is no pnpm to update it with: run \`npm install --global pnpm${wanted === undefined ? '' : `@${wanted}`}\`, then \`tabrika update\``;
 }

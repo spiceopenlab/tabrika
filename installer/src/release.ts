@@ -3,7 +3,7 @@
 // dependency, pnpm, runs once the copy is checked.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gitEnv, installedOnWindows } from './windows.ts';
 
@@ -123,11 +123,19 @@ export function pnpmBeside(folder: string, version: string): string | undefined 
   return undefined;
 }
 
-/** The environment that pnpm runs in: it stays the pnpm that runs, where it would else fetch and run the version a
- * newer release's package.json names (a program of its own from pnpm 12 on, which Windows may not start); and the
- * `node` of a script it runs is this Node, whatever PATH has. */
+/** The environment that pnpm runs in, Tabrika's own or the person's: it stays the pnpm that runs, where it would else
+ * fetch and run the version package.json names (a newer pnpm fetches it as a program of its own, which Windows may not
+ * start); and the `node` of a script it runs is this Node, whatever PATH has. Each pnpm has its own switch for that:
+ * pnpm 9 and 10 read manage-package-manager-versions, from `npm_config_*` and from `pnpm_config_*`; pnpm 11, which
+ * removed it, reads pm-on-fail from `pnpm_config_*` only. */
 export function ownPnpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { ...env, npm_config_manage_package_manager_versions: 'false', npm_config_scripts_prepend_node_path: 'true' };
+  return {
+    ...env,
+    npm_config_manage_package_manager_versions: 'false',
+    pnpm_config_manage_package_manager_versions: 'false',
+    pnpm_config_pm_on_fail: 'ignore',
+    npm_config_scripts_prepend_node_path: 'true',
+  };
 }
 
 /** The release the copy's newest commit is, checked as an update checks one: a tag `v<x.y.z>` on that commit, under
@@ -237,6 +245,46 @@ export function fetchRelease(
     return { problem: moved };
   }
   return checked;
+}
+
+/** A version as package.json declares one: `major.minor.patch`. */
+const PLAIN_VERSION = /^\d+\.\d+\.\d+$/;
+
+/** The version a Tabrika folder's package.json declares; undefined when it cannot be read or declares none. */
+export function versionIn(app: string): string | undefined {
+  try {
+    const { version } = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')) as { version?: unknown };
+    return typeof version === 'string' && PLAIN_VERSION.test(version) ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The version of the Tabrika at `app` when it has no `tabrika` command (at `command`) and is older than this installer
+ * (`own`): its code is there and the command is not, as after an install that stopped early or a `tabrika uninstall`,
+ * which keeps the code. Such a copy is set aside and fetched again. Undefined for any other folder: one with its
+ * command, one at this installer's version or newer (its own install goes on from there), one whose version cannot be
+ * read. */
+export function unfinishedCopy(
+  { app, command, own }: { app: string; command: string; own: string },
+  exists: (path: string) => boolean = existsSync,
+  versionAt: (app: string) => string | undefined = versionIn,
+): string | undefined {
+  if (!exists(join(app, 'src', 'cli', 'main.ts')) || exists(command)) return undefined;
+  const version = versionAt(app);
+  return version === undefined || atLeast(version, own) ? undefined : version;
+}
+
+/** Where a copy at `app`, of `version`, is set aside: `<app>.old-<version>`, and the time after it when a copy set
+ * aside before has that name. */
+export function asideOf(
+  app: string,
+  version: string,
+  exists: (path: string) => boolean = existsSync,
+  now: () => number = Date.now,
+): string {
+  const aside = `${app}.old-${version}`;
+  return exists(aside) ? `${aside}-${now()}` : aside;
 }
 
 /** The folder of a Tabrika already on this Mac, the one its `tabrika` command (`~/.local/bin/tabrika`) runs: a git

@@ -122,7 +122,7 @@ ${tools}
 
 If a step stops, the command prints one line that says why and what to do: do it, then run step 2 again.
 Exit 3: a tool or the browser is missing${windows ? ', or this is an administrator window' : ''}. Exit 5: the download was not a signed
-release (nothing of it ran), or setup failed. Exit 6: the extension did not connect in 10 minutes: check the clicks.
+release (nothing of it ran), setup failed, or an earlier copy could not be moved aside. Exit 6: the extension did not connect in 10 minutes: check the clicks.
 ${windows ? 'Never run it as administrator, never turn off an antivirus or unblock files, and never' : 'Never'} click in the browser for the person.
 
 Guide: ${README}#install-${windows ? 'windows' : 'macos'}`;

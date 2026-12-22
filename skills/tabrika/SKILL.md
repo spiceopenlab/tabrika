@@ -7,7 +7,7 @@ description: Drive the person's own browser (Chrome, Brave or Edge, any of their
 # tabrika: the person's own browser, in background tabs
 
 `tabrika <command> [args]` runs an [agent-browser](https://github.com/vercel-labs/agent-browser) command in the person's
-real browser. Each agent gets its own background tabs, in a collapsed tab group titled 🪟; the browser never comes to
+real browser. Each agent gets its own background tabs, in a collapsed tab group titled Tabrika; the browser never comes to
 the front, so the person keeps working while agents browse. Never call `agent-browser` yourself for their browser.
 
 ## Start
@@ -37,9 +37,9 @@ tabrika open <url>        # opens <url> in a background tab of yours
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
   one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.24.0 guide` and follow what it prints, the steps for that computer with its own folders (the
+  `npx --yes tabrika@0.24.1 guide` and follow what it prints, the steps for that computer with its own folders (the
   README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.24.0 install chrome`
+  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.24.1 install chrome`
   (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
   the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
   as administrator, and never turn off an antivirus or unblock files. When the install ends with a line on

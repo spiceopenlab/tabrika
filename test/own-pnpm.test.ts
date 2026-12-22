@@ -1,5 +1,5 @@
-// Tabrika's own pnpm: the one of its packages, run by this Node, by an install, setup and an update; and an update that
-// changes it, whose install removes the very pnpm that a plain run would be running.
+// Tabrika's own pnpm: the one of its packages, run by this Node, by an install and an update; and an update that
+// changes it, whose install removes the very pnpm that a plain run would be running. Setup runs no pnpm at all.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { ownPnpmEnv } from '../installer/src/release.ts';
-import { setupPnpm } from '../src/cli/install.ts';
+import { setup } from '../src/cli/install.ts';
 import { ownPnpm, pnpmAt, pnpmFolder, toolsKept } from '../src/platform/pnpm.ts';
 import { copiesIn, type Pnpm, pnpmForUpdate, sweepCopies, type UpdatePnpm } from '../src/update/pnpm.ts';
 import { pnpmVersion } from '../src/version/version.ts';
@@ -133,29 +133,67 @@ describe("Tabrika's own pnpm", () => {
     assert.equal(which.stdout.trim(), process.execPath, which.stderr);
   });
 
-  it('runs setup, and only a folder without one takes the pnpm of the person', () => {
-    const { root } = codeFolder('10.0.0');
-    const script = join(pnpmFolder(root), 'bin', 'pnpm.cjs');
-    const own = setupPnpm(root, { system: 'win32', env: {}, isFile: () => assert.fail('PATH is not looked at') });
-    assert.ok(typeof own !== 'string', String(own));
-    assert.deepEqual([own.pnpm.file, own.pnpm.prefix], [process.execPath, [script]]);
-    assert.equal(own.env.npm_config_manage_package_manager_versions, 'false');
-    const without = newFolder();
-    const program = 'C:\\pnpm\\pnpm.exe';
-    const persons = setupPnpm(without, {
-      system: 'win32',
-      env: { Path: 'C:\\pnpm' },
-      isFile: (path) => path === program,
-    });
-    assert.deepEqual(persons, { pnpm: { file: program, prefix: [] }, env: process.env });
-    assert.match(
-      String(setupPnpm(without, { system: 'win32', env: {}, isFile: () => false })),
-      /pnpm is not installed/,
+  it('is not what setup runs: setup needs no pnpm, in node_modules or on PATH', () => {
+    // a code folder with its setup script and stand-ins for its steps, which note the Node that ran them
+    const root = newFolder();
+    writeFileSync(
+      join(root, 'package.json'),
+      '{ "name": "tabrika", "type": "module", "packageManager": "pnpm@10.0.0" }',
     );
-    assert.deepEqual(setupPnpm(without, { system: 'darwin', env: {} }), {
-      pnpm: { file: 'pnpm', prefix: [] },
-      env: process.env,
-    });
+    mkdirSync(join(root, 'scripts'));
+    cpSync(join(ROOT, 'scripts', 'setup.ts'), join(root, 'scripts', 'setup.ts'));
+    const standIn = (name: string): string =>
+      [
+        "import { appendFileSync } from 'node:fs';",
+        `const node = process.execPath === ${JSON.stringify(process.execPath)} ? 'this node' : process.execPath;`,
+        `appendFileSync('ran', [${JSON.stringify(name)}, ...process.argv.slice(2), node].join(' ') + '\\n');`,
+        `if (process.env.TABRIKA_TEST_FAILS === ${JSON.stringify(name)}) process.exit(4);`,
+      ].join('\n');
+    for (const [path, name] of [
+      ['scripts/build-id.ts', 'build-id'],
+      ['node_modules/typescript/bin/tsc', 'tsc'],
+      ['src/setup/main.ts', 'install'],
+    ] as const) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), standIn(name));
+    }
+    // TypeScript's packages, which setup takes its compiler from
+    const compiler = join(root, 'node_modules', '@typescript', `typescript-${process.platform}-${process.arch}`);
+    mkdirSync(compiler, { recursive: true });
+    writeFileSync(join(compiler, 'package.json'), '{}');
+    writeFileSync(
+      join(root, 'node_modules', 'typescript', 'package.json'),
+      '{ "name": "typescript", "type": "module" }',
+    );
+    const ran = (): string[] => readFileSync(join(root, 'ran'), 'utf8').trimEnd().split('\n');
+    // the only pnpm on PATH fails, and notes that it ran
+    const bin = newFolder();
+    writeFileSync(join(bin, 'pnpm'), `#!/bin/sh\necho pnpm >> '${join(root, 'ran')}'\nexit 1\n`, { mode: 0o755 });
+    assert.equal(existsSync(pnpmFolder(root)), false, 'and none in node_modules');
+    const saved = process.env.TABRIKA_TEST_FAILS;
+    try {
+      withPath(bin, () => {
+        assert.ok(setup(root));
+        assert.deepEqual(ran(), [
+          'build-id this node',
+          'tsc -p extension this node',
+          'tsc -p extension/page this node',
+          'build-id --built this node',
+          'install this node',
+        ]);
+        rmSync(join(root, 'ran'));
+        process.env.TABRIKA_TEST_FAILS = 'tsc';
+        assert.equal(setup(root), false, 'a step that fails is a setup that failed');
+        assert.deepEqual(
+          ran(),
+          ['build-id this node', 'tsc -p extension this node'],
+          'and the steps after it never run',
+        );
+      });
+    } finally {
+      if (saved === undefined) delete process.env.TABRIKA_TEST_FAILS;
+      else process.env.TABRIKA_TEST_FAILS = saved;
+    }
   });
 
   it('is not the one of node_modules when an install that stopped left half of it, or another version of it', () => {
@@ -354,19 +392,25 @@ describe('the pnpm an update runs', () => {
     names(root, '10.0.0');
     const home = newFolder();
     const bin = newFolder();
-    writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\n[ "$1" = --version ] && echo 10.0.0\necho "$@" >> ran\n', {
+    // it notes whether it may fetch another version of itself: the settings pnpm 10 reads, then pnpm 11's
+    const switches =
+      '$npm_config_manage_package_manager_versions/$pnpm_config_manage_package_manager_versions/$pnpm_config_pm_on_fail';
+    writeFileSync(join(bin, 'pnpm'), `#!/bin/sh\n[ "$1" = --version ] && echo 10.0.0\necho "$@ ${switches}" >> ran\n`, {
       mode: 0o755,
     });
     const PATH = process.env.PATH;
     if (process.platform !== 'win32') {
       process.env.PATH = `${bin}:${PATH}`;
       try {
-        const pnpm = found(root, home);
+        const said: string[] = [];
+        const pnpm = pnpmForUpdate(root, home, { say: (line) => said.push(line) });
+        assert.ok(typeof pnpm !== 'string', String(pnpm));
         assert.equal(pnpm.copy, undefined);
+        assert.deepEqual(said, ["Tabrika's own pnpm is not there or did not run: it runs this computer's, pnpm"]);
         assert.equal(await update(pnpm.run), 0);
         assert.equal(
           readFileSync(join(root, 'ran'), 'utf8'),
-          '--version\ninstall --frozen-lockfile\nrun --silent setup --keep-relay\n',
+          '--version false/false/ignore\ninstall --frozen-lockfile false/false/ignore\nrun --silent setup --keep-relay false/false/ignore\n',
         );
       } finally {
         process.env.PATH = PATH;

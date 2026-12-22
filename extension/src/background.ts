@@ -439,12 +439,13 @@ async function openTab(agent: string, url: string): Promise<Target> {
 }
 
 // ---- owners -------------------------------------------------------------------------------------------------------
-// The agents' tabs share one tab group per window: collapsed, purple and titled 🪟, so it takes one emoji's width in the
+// The agents' tabs share one tab group per window: collapsed, purple and titled Tabrika, so it takes one short name's width in the
 // tab strip however many agents work. Which agent owns each tab is kept here, with the group the tab was put in. A tab
 // belongs to its agent only while it is still in that group: one the person drags out is theirs again.
 
-/** The agents' group's title: the window of Tabrika's logo. Ownership goes by group id, never by this title. */
-const GROUP_TITLE = '🪟';
+/** The agents' group's title: Tabrika's name, as Chrome gives a group a name and a colour, never a picture. Ownership goes
+ * by group id, never by this title. */
+const GROUP_TITLE = 'Tabrika';
 
 /** { [tabId]: the agent that owns the tab, and the agents' group it was put in }. */
 type Owners = Record<number, { agent: string; groupId: number }>;
@@ -462,7 +463,7 @@ function adopt(agent: string, tab: chrome.tabs.Tab): Promise<void> {
     const ours = new Set(Object.values(owners).map(({ groupId }) => groupId));
     const group = (await chrome.tabGroups.query({ windowId: tab.windowId })).find(({ id }) => ours.has(id));
     if (group) {
-      // a group an earlier version titled (🌶️) takes today's title
+      // a group an earlier version titled (🌶️, then 🪟) takes today's title
       if (group.title !== GROUP_TITLE) await chrome.tabGroups.update(group.id, { title: GROUP_TITLE });
       // Owner first: the tab's move into the group then reports it with its agent.
       await writeOwners({ ...owners, [tabId]: { agent, groupId: group.id } });

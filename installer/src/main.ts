@@ -5,12 +5,13 @@
 // runs its own install. `npx tabrika guide`, and `npx tabrika` with no command on a computer without Tabrika, print
 // the install steps for an AI agent (guide.ts). Any other command goes to an installed Tabrika's `tabrika` command.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { homedir, release } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installGuide } from './guide.ts';
 import {
+  asideOf,
   fetchRelease,
   type Git,
   installedAt,
@@ -20,8 +21,9 @@ import {
   REPOSITORY,
   type Run,
   systemProblem,
+  unfinishedCopy,
 } from './release.ts';
-import { type Start, smartAppControlOn, startOf, toolsProblem } from './starts.ts';
+import { ownPnpmLine, type Ran, type Start, smartAppControlOn, startOf, toolsProblem } from './starts.ts';
 import {
   findTool,
   gitEnv,
@@ -48,6 +50,9 @@ const { version: OWN_VERSION, dependencies: OWN_PACKAGES } = JSON.parse(
   readFileSync(new URL('package.json', PACKAGE), 'utf8'),
 ) as { version: string; dependencies: { pnpm: string } };
 const CLI = join(APP, 'src/cli/main.ts');
+/** The `tabrika` command setup installs, at its end: ~/.local/bin/tabrika on a Mac, bin\tabrika.cmd in Tabrika's own
+ * folder on Windows. */
+const COMMAND = HOME === undefined ? join(homedir(), '.local/bin/tabrika') : win32.join(HOME, 'bin', 'tabrika.cmd');
 
 function fail(code: number, message: string): never {
   console.error(`tabrika: ${message}`);
@@ -63,19 +68,13 @@ function tool(name: string): Tool | undefined {
   return found;
 }
 
-/** How a tool answers --version, run from the home folder (npx puts this folder's own tools first on PATH). */
+/** What a tool printed for --version, run from the home folder (npx puts this folder's own tools first on PATH). */
+const versionOf = (found: Tool, env?: NodeJS.ProcessEnv): Ran =>
+  spawnSync(found.file, [...found.prefix, '--version'], { cwd: homedir(), encoding: 'utf8', env, windowsHide: true });
+const answerOf = (ran: Ran): Start => startOf(ran, () => WINDOWS && smartAppControlOn(process.env));
+/** How a tool answers --version. */
 const started = (found: Tool | undefined, env?: NodeJS.ProcessEnv): Start =>
-  found === undefined
-    ? { is: 'absent' }
-    : startOf(
-        spawnSync(found.file, [...found.prefix, '--version'], {
-          cwd: homedir(),
-          encoding: 'utf8',
-          env,
-          windowsHide: true,
-        }),
-        () => WINDOWS && smartAppControlOn(process.env),
-      );
+  found === undefined ? { is: 'absent' } : answerOf(versionOf(found, env));
 
 const run: Run = (command, args, cwd, env) =>
   spawnSync(command, args, { cwd, stdio: 'inherit', env, windowsHide: true }).status === 0;
@@ -86,7 +85,7 @@ const guide = (): string =>
   installGuide({
     windows: WINDOWS,
     extension: WINDOWS ? win32.join(APP, 'extension') : join(APP, 'extension'),
-    command: HOME === undefined ? join(homedir(), '.local/bin/tabrika') : win32.join(HOME, 'bin', 'tabrika.cmd'),
+    command: COMMAND,
     ...(existsSync(CLI) ? { installed: APP } : {}),
   });
 if (args[0] === 'guide') {
@@ -105,18 +104,23 @@ if (unsupported !== undefined) fail(3, unsupported);
 if (Number(process.versions.node.split('.')[0]) < 24)
   fail(3, `Tabrika needs Node 24 or later; this is ${process.version}.`);
 // This package's own pnpm, run by this Node: the person installs none, and Windows has no program of it to block. One
-// that npm left out or half put there gives way to the person's.
+// that npm left out or half put there gives way to the person's, which runs with the same settings: no pnpm fetches
+// another version of itself, whichever runs.
+const pnpmEnv = ownPnpmEnv(process.env);
 const ownPnpm = pnpmBeside(fileURLToPath(PACKAGE), OWN_PACKAGES.pnpm);
 const own: Tool | undefined = ownPnpm === undefined ? undefined : { file: process.execPath, prefix: [ownPnpm] };
-const ownRuns = own !== undefined && started(own, ownPnpmEnv(process.env)).is === 'running';
-const pnpm = ownRuns ? own : tool('pnpm');
-const pnpmEnv = ownRuns ? ownPnpmEnv(process.env) : undefined;
+const ownRan = own === undefined ? undefined : versionOf(own, pnpmEnv);
+const ownStart = ownRan === undefined ? undefined : answerOf(ownRan);
+// one that is there and does not run is said, with why, before the person's is looked for
+if (own !== undefined && ownRan !== undefined && ownStart?.is !== 'running')
+  console.error(`tabrika: ${ownPnpmLine(own, ownRan)}`);
+const pnpm = ownStart?.is === 'running' ? own : tool('pnpm');
 const [git, agentBrowser] = [tool('git'), tool('agent-browser')];
 const problem = toolsProblem(
   WINDOWS,
   [
     { name: 'git', tool: git, start: started(git, WINDOWS ? gitEnv(process.env) : undefined) },
-    { name: 'pnpm', tool: pnpm, start: started(pnpm, pnpmEnv) },
+    { name: 'pnpm', tool: pnpm, start: ownStart?.is === 'running' ? ownStart : started(pnpm, pnpmEnv) },
     { name: 'agent-browser', tool: agentBrowser, start: started(agentBrowser) },
   ],
   OWN_PACKAGES.pnpm,
@@ -137,11 +141,8 @@ function gitHere(found: Tool | undefined): Git {
 }
 const GIT = gitHere(git);
 
-if (existsSync(APP)) {
-  // a copy this installer checked before it moved it here, or one installed with git: it updates itself
-  if (!existsSync(CLI)) fail(3, `${APP} is there and is not Tabrika: move it, or set TABRIKA_APP to another folder.`);
-  console.log(`Tabrika is in ${APP} already: it updates itself to each signed release.`);
-} else {
+/** Puts the newest signed release in APP, checked before any of its code runs. */
+function fetchSigned(): void {
   mkdirSync(dirname(APP), { recursive: true, mode: 0o700 });
   console.log(`Getting Tabrika from ${REPOSITORY}...`);
   const fetched = fetchRelease(
@@ -160,6 +161,40 @@ if (existsSync(APP)) {
   if (WINDOWS) markInstall(APP);
   console.log(`✓ ${fetched.tag} is signed by a Tabrika release key, and is in ${APP}.`);
 }
+
+/** Moves a folder, on Windows trying again while another program holds a file in it: a line when it cannot. */
+function moveFolder(from: string, to: string): string | undefined {
+  try {
+    if (WINDOWS) return moveHeld(from, to);
+    renameSync(from, to);
+    return undefined;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+if (existsSync(APP)) {
+  // a copy this installer checked before it moved it here, or one installed with git: it updates itself
+  if (!existsSync(CLI)) fail(3, `${APP} is there and is not Tabrika: move it, or set TABRIKA_APP to another folder.`);
+  // An older copy with no `tabrika` command (an install that stopped early, or one `tabrika uninstall` removed, which
+  // keeps the code) is set aside, never removed, and the signed release is fetched in its place: its own older install
+  // may be the one that stopped. A folder TABRIKA_APP names is the person's choice, and stays where it is.
+  const left = process.env.TABRIKA_APP ? undefined : unfinishedCopy({ app: APP, command: COMMAND, own: OWN_VERSION });
+  if (left === undefined) console.log(`Tabrika is in ${APP} already: it updates itself to each signed release.`);
+  else {
+    const aside = asideOf(APP, left);
+    const moved = moveFolder(APP, aside);
+    if (moved !== undefined)
+      fail(
+        5,
+        `Tabrika ${left} in ${APP} has no \`tabrika\` command, and it could not be moved aside (${moved}): move that folder away, then run this again.`,
+      );
+    console.log(
+      `Tabrika ${left} in ${APP} has no \`tabrika\` command (an install that stopped early, or one removed): it is moved to ${aside}, and this installer fetches Tabrika ${OWN_VERSION} or later.`,
+    );
+    fetchSigned();
+  }
+} else fetchSigned();
 const install = pnpm ?? { file: 'pnpm', prefix: [] };
 if (
   !existsSync(join(APP, 'node_modules')) &&

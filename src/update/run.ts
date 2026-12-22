@@ -9,10 +9,13 @@ import { gitEnv, INSTALLED_BY } from '../../installer/src/windows.ts';
 import type { System } from '../platform/system.ts';
 import { declared } from '../version/version.ts';
 import type { Held } from './lock.ts';
-import { type Pnpm, pnpmForUpdate, sweepCopies, type UpdatePnpm } from './pnpm.ts';
+import { type Pnpm, pnpmForUpdate, runHeld, sweepCopies, type UpdatePnpm } from './pnpm.ts';
 import { backToRelease, checkTag, git as gitIn, gitSetup } from './release.ts';
 import { clearUnfinished, markUnfinished, readUnfinished, type Unfinished } from './unfinished.ts';
 import { type Checkout, chooseRelease, mayReset, OPT_OUT, SIGNERS, skipReason } from './update.ts';
+
+/** The script that sets up a code folder, run by Node. */
+const SETUP_SCRIPT = join('scripts', 'setup.ts');
 
 /** A line of the update's log. */
 export const stamped = (line: string): string => `${new Date().toISOString()} tabrika update: ${line}`;
@@ -146,10 +149,20 @@ class Folder {
   /** The packages, when `install` says they may have changed, then the new code's setup; whether both worked. */
   async setUp(pnpm: Pnpm, install: boolean): Promise<boolean> {
     if (install && !(await pnpm(['install', '--frozen-lockfile']))) return false;
+    if (this.lost()) return false;
     // Builds the extension and sets up the new code. The relay keeps running while agents work and restarts on the new
     // code once none is connected, or at once when none is, or when it is too old to prove itself to this code; each
-    // browser's extension then reloads itself (relay.ts, `restartIfStale`).
-    return !this.lost() && (await pnpm(['run', '--silent', 'setup', '--keep-relay']));
+    // browser's extension then reloads itself (relay.ts, `restartIfStale`). It runs with this Node, and no pnpm: the
+    // person's could fetch another version of itself, a program Windows may not start. Code without that script, older
+    // than any an update moves to, has pnpm run it as before.
+    const script = join(this.root, SETUP_SCRIPT);
+    if (!existsSync(script)) return await pnpm(['run', '--silent', 'setup', '--keep-relay']);
+    return await runHeld({ file: process.execPath, prefix: [script] }, ['--keep-relay'], {
+      cwd: this.root,
+      held: this.held,
+      say: (line) => this.warn(`${line}.`),
+      name: 'its setup',
+    });
   }
 
   /** Nothing is left to finish: the mark goes first, then the copies of pnpm kept for another try. A mark that will not

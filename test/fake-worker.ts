@@ -17,6 +17,15 @@ export interface Tab {
   windowId: number;
   url: string;
 }
+/** A tab group of the browser's, as `chrome.tabGroups` gives one. */
+export interface Group {
+  id: number;
+  windowId: number;
+  title: string;
+  color: string;
+  collapsed: boolean;
+}
+
 /** A tab of the person's own, at the home page, and one an agent drives. */
 export const OWN_TAB = { id: 3, groupId: -1, windowId: 1, url: HOME };
 export const AGENT_TAB = { id: 7, groupId: 5, windowId: 1, url: 'https://crm.example.com/' };
@@ -24,6 +33,8 @@ export const AGENT_TAB = { id: 7, groupId: 5, windowId: 1, url: 'https://crm.exa
 /** The extension's worker, running in a browser of the test's own, with the relay's side of its link. */
 export interface Worker extends FakeChrome {
   tabs: Tab[];
+  /** The browser's tab groups, when the test gave some to start with: else none, and grouping does nothing. */
+  groups: Group[];
   /** What the extension sent the relay on its last link. */
   sent: Record<string, unknown>[];
   /** The relay sends a request. */
@@ -56,10 +67,48 @@ const RELAY_PORT = 9333;
 /** The ids of the requests, past the 1 of those whose answer no test reads. */
 let asked = 1_000;
 let workers = 0;
-/** Starts the worker: `kept`, what the browser had stored before; `more`, what it has or lacks. */
+/** What `chrome.tabs.group` is given. */
+interface Grouping {
+  tabIds: number | number[];
+  groupId?: number;
+  createProperties?: { windowId?: number };
+}
+
+/** The tab group calls of a browser that keeps `groups`: a query by window, an update, and a group that tabs join or
+ * that they make, in the window `createProperties` names. */
+function groupCalls(groups: Group[], tabs: Tab[]): Record<string, (...args: unknown[]) => unknown> {
+  return {
+    'tabGroups.query': async (query) =>
+      structuredClone(groups.filter(({ windowId }) => windowId === (query as { windowId?: number }).windowId)),
+    'tabGroups.update': async (id, change) => {
+      const group = groups.find((each) => each.id === id);
+      if (group === undefined) throw new Error('no such group');
+      Object.assign(group, change);
+      return structuredClone(group);
+    },
+    'tabs.group': async (options) => {
+      const { tabIds, groupId, createProperties } = options as Grouping;
+      let id = groupId;
+      if (id === undefined) {
+        id = 100 + groups.length;
+        groups.push({ id, windowId: createProperties?.windowId ?? 1, title: '', color: 'grey', collapsed: false });
+      } else if (!groups.some((each) => each.id === id)) throw new Error('no such group');
+      for (const tabId of [tabIds].flat()) {
+        const at = tabs.findIndex((each) => each.id === tabId);
+        // a copy: the tabs every worker starts with are shared
+        if (at !== -1) tabs[at] = { ...(tabs[at] as Tab), groupId: id };
+      }
+      return id;
+    },
+  };
+}
+
+/** Starts the worker: `kept`, what the browser had stored before; `more`, what it has or lacks; `groups`, the tab groups
+ * it has, which its group calls then keep (without them, a query finds none and the other calls do nothing). */
 export async function startWorker(
   kept: Partial<FakeChrome['stored']> & { keys?: Map<string, unknown> } = {},
   more: Record<string, unknown> = {},
+  groups?: Group[],
 ) {
   const tabs: Tab[] = [OWN_TAB, AGENT_TAB];
   const debugged = new Set<number>();
@@ -99,6 +148,7 @@ export async function startWorker(
         for (const id of removeRuleIds) rules.delete(id);
         for (const rule of addRules) rules.set(rule.id, rule);
       },
+      ...(groups === undefined ? {} : groupCalls(groups, tabs)),
       ...(more as Record<string, () => unknown>),
     },
     { 'runtime.id': ID, ...('sidePanel' in more ? { sidePanel: more.sidePanel } : {}) },
@@ -113,6 +163,7 @@ export async function startWorker(
   const worker: Worker = {
     ...fake,
     tabs,
+    groups: groups ?? [],
     debugged,
     keys,
     get sent() {

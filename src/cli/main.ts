@@ -565,7 +565,7 @@ async function install(relay: RelayClient, key: string, profile?: string): Promi
   );
   const { blocked, problem } = atInstall(versionRun, agentBrowser, { system: SYSTEM, env: process.env });
   if (problem !== undefined) return fail(3, `tabrika: ${problem}`);
-  if (!setup(SYSTEM, home)) return fail(5, 'tabrika: setup failed; its output is above.');
+  if (!setup()) return fail(5, 'tabrika: setup failed; its output is above.');
   const ofBrowser = (name: string) => name.toLowerCase().includes(key === 'chrome' ? 'chrome' : key);
   const named = async () => (await relay.start()).browsers.filter(({ name }) => ofBrowser(name));
   // Another profile: the extension that connects next, in a profile not connected before, is the one installed.

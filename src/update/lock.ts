@@ -1,6 +1,6 @@
 // One update at a time: an agent's background check and `tabrika update` never install or set up side by side. The lock
-// is a file that says which program holds it and the pnpm it runs now: it holds while either runs, so a killed update
-// is taken up again at once and its pnpm, which outlives it, is still waited for. As a number is given to another
+// is a file that says which program holds it and the child it runs now (its pnpm, or the new code's setup): it holds
+// while either runs, so a killed update is taken up again at once and its child, which outlives it, is still waited for. As a number is given to another
 // program once the one it was is gone, the program writes the lock again every half minute while it runs, and a lock
 // not written for longer than any update goes. Its clock is the computer's awake time, which a sleeping computer does
 // not count, so a long install or a night with the lid closed never makes it look dead.
@@ -68,8 +68,9 @@ function remove(path: string): void {
 
 const ageOf = (path: string): number => Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
 
-/** Whether the update that made this lock is gone: neither its program nor its pnpm runs, or it has not written the lock
- * for longer than any update takes. A beat later than now is from before the computer started again. */
+/** Whether the update that made this lock is gone: neither its program nor its child (its pnpm, or the new code's
+ * setup) runs, or it has not written the lock for longer than any update takes. A beat later than now is from before
+ * the computer started again. */
 function stale(path: string): boolean {
   if (statSync(path, { throwIfNoEntry: false }) === undefined) return false;
   const holder = holderOf(path);
