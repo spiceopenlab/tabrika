@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { compilerInside, type Running, type Step, setup } from '../scripts/setup.ts';
+import { compilerProblem, type Running, refusal, type Step, setup } from '../scripts/setup.ts';
 import { until } from './helpers.ts';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -87,6 +87,7 @@ function codeFolder(name: string): { root: string; script: string; ran: () => st
   });
   const script = join(root, 'scripts', 'setup.ts');
   cpSync(join(ROOT, 'scripts', 'setup.ts'), script);
+  cpSync(join(ROOT, 'installer', 'src'), join(root, 'installer', 'src'), { recursive: true });
   return { root, script, ran: () => readFileSync(join(root, 'ran'), 'utf8').trimEnd().split('\n') };
 }
 
@@ -109,7 +110,7 @@ describe("setup's script", () => {
         ran.push(named(root, step));
         return ended(0);
       },
-      () => true,
+      () => undefined,
     );
     assert.equal(status, 0);
     assert.deepEqual(ran, [
@@ -135,7 +136,7 @@ describe("setup's script", () => {
           steps += 1;
           return ended(steps === failing + 1 ? status : 0);
         },
-        () => true,
+        () => undefined,
       );
       assert.equal(got, expected, String(status));
       assert.equal(steps, failing + 1, 'no step after it ran');
@@ -168,7 +169,7 @@ describe("setup's script", () => {
             },
           };
         },
-        () => true,
+        () => undefined,
       );
       assert.deepEqual([stoppedWith, steps, signalled], [expected, 2, ['SIGTERM']], String(status));
     }
@@ -184,36 +185,60 @@ describe("setup's script", () => {
         signal('SIGHUP');
         return ended(0);
       },
-      () => true,
+      () => undefined,
     );
     assert.deepEqual([between, steps], [1, 1]);
     assert.equal(process.listenerCount('SIGTERM'), listeners, 'and setup leaves no handler behind');
   });
 
-  it("runs no step when TypeScript's compiler is not in the folder's own packages", async () => {
+  it('runs no step when it is refused, and ends with the status that says why', async () => {
     let steps = 0;
     const counted = () => {
       steps += 1;
       return ended(0);
     };
-    assert.equal(await setup(join(base, 'code'), [], counted, () => false), 1);
+    for (const status of [1, 3])
+      assert.equal(await setup(join(base, 'code'), [], counted, () => ({ status, line: 'no' })), status);
     assert.equal(steps, 0);
+  });
+
+  it('stops first inside an app Windows keeps apart, and says where to run the install instead', () => {
+    // its packages are not even looked at: what they look like there is not the truth
+    const root = join(base, 'no-packages');
+    const { status, line = '' } = refusal(root, 'Claude_pzs8sxrjxfjjc') ?? {};
+    assert.equal(status, 3);
+    assert.match(line, /Claude_pzs8sxrjxfjjc/);
+    assert.match(line, /PowerShell from the Start menu/);
+    assert.match(line, /--yes tabrika@\S+ install chrome/);
+    assert.doesNotMatch(line, /TypeScript/);
+    assert.equal(refusal(root, undefined)?.status, 1, 'and any other computer is asked about its packages');
+    assert.equal(refusal(ROOT, undefined), undefined);
   });
 
   it("takes TypeScript's compiler from the folder's own packages, never from a folder above it", () => {
     // this checkout, as pnpm lays its packages out: each a link into node_modules/.pnpm
-    assert.equal(compilerInside(ROOT), true, 'this checkout');
+    assert.equal(compilerProblem(ROOT), undefined, 'this checkout');
     const inside = join(base, 'inside');
     put(inside, typescript());
-    assert.equal(compilerInside(inside), true);
+    assert.equal(compilerProblem(inside), undefined);
     // the launcher's lookup goes on up, as far as C:\node_modules: a folder any account of a PC may write
     const outer = join(base, 'outer');
     const app = join(outer, 'app');
     put(outer, { [`node_modules/${COMPILER}/package.json`]: `{ "name": "${COMPILER}" }\n` });
     put(app, { 'node_modules/typescript/package.json': '{ "name": "typescript" }\n' });
-    assert.equal(compilerInside(app), false, 'only above it');
-    assert.equal(compilerInside(join(base, 'no-typescript')), false, 'no TypeScript');
-    assert.equal(compilerInside(inside, process.platform, `${process.arch}-other`), false, 'another computer');
+    const above = compilerProblem(app) ?? '';
+    assert.match(above, /is outside .*, in .*so it is not run/, 'only above it');
+    assert.ok(above.includes(join('outer', 'node_modules', '@typescript')), 'names where it is');
+    assert.doesNotMatch(above, /not found/);
+    // a compiler that is nowhere is said as that, with the lines that put it back
+    for (const missing of [
+      compilerProblem(join(base, 'no-typescript')),
+      compilerProblem(inside, process.platform, `${process.arch}-other`),
+    ]) {
+      assert.match(missing ?? '', /was not found in .*not installed whole/);
+      assert.match(missing ?? '', /node_modules['"]\n.*--yes tabrika@\S+ install chrome$/);
+      assert.doesNotMatch(missing ?? '', /outside/);
+    }
   });
 
   it('runs as a program in the folder above it, whatever the current folder, with this Node and no pnpm', async () => {
@@ -239,10 +264,7 @@ describe("setup's script", () => {
     rmSync(join(root, 'node_modules', '@typescript'), { recursive: true });
     const refused = run(script);
     assert.equal(refused.status, 1);
-    assert.match(
-      refused.stderr,
-      /TypeScript's compiler for this computer is not inside .*: install Tabrika again from its own installer\./,
-    );
+    assert.match(refused.stderr, /TypeScript's compiler for this computer .*was not found in .*program/);
     assert.ok(!existsSync(join(root, 'ran')), 'no step ran');
     if (process.platform === 'win32') return; // a link needs an administrator there
     put(root, { ...typescript(standIn('tsc')), fails: '' });

@@ -1,11 +1,12 @@
 // Installs Tabrika for this user: the relay as a LaunchAgent (on Windows, started now and at each sign-in), the native
 // messaging host for each browser installed, the `tabrika` command and the agents' skill. Run it again after moving
 // this folder or changing Node.
-//   pnpm run setup [--port 9340] [--keep-relay]
+//   pnpm run setup [--port 9340] [--keep-relay] [--installing]
 // --keep-relay (the automatic update's): a relay whose job is unchanged keeps running; it restarts itself on the new
 // code once no agent is at work (Relay's `onStale`: none connected, or all silent for 10 minutes with no command
 // waiting), so an update never cuts a command off. A relay older than 0.11.0, which cannot prove itself to this code,
 // restarts at once: its agents cannot reach it through this code anyway.
+// --installing (`tabrika install`'s): says one line, as the install says the clicks, the command and the PATH itself.
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -48,7 +49,9 @@ import { isTabrikaSkill, linksTo, windowsSetup } from './windows.ts';
 const ROOT = resolve(import.meta.dirname, '../..');
 const LIBRARY = join(homedir(), 'Library');
 
-const { values } = parseArgs({ options: { port: { type: 'string' }, 'keep-relay': { type: 'boolean' } } });
+const { values } = parseArgs({
+  options: { port: { type: 'string' }, 'keep-relay': { type: 'boolean' }, installing: { type: 'boolean' } },
+});
 if (requireSupported() === 'win32') process.exit(await setUpWindows());
 if (values.port !== undefined) {
   mkdirSync(homeOf(), { recursive: true, mode: 0o700 });
@@ -130,6 +133,10 @@ for (const folder of SKILL_FOLDERS.map((path) => join(homedir(), path))) {
   skills.push(link);
 }
 
+if (values.installing === true) {
+  console.log('Tabrika is set up on this Mac.');
+  process.exit(0);
+}
 console.log(`Tabrika is set up.
   relay:    127.0.0.1:${config.port} (LaunchAgent ${RELAY_LABEL}, log ~/Library/Logs/tabrika-relay.log)
   host:     ${host}, for ${browsers.map(([name]) => name).join(', ') || 'no browser found'}
@@ -242,13 +249,18 @@ async function setUpWindows(): Promise<number> {
     }
   }
 
+  if (values.installing === true) {
+    for (const line of failed) console.error(`tabrika: ${line}`);
+    if (failed.length === 0) console.log('Tabrika is set up on this PC.');
+    return failed.length === 0 ? 0 : 1;
+  }
   console.log(`Tabrika is set up.
   relay:    127.0.0.1:${config.port} (started now and at each sign-in, log in ${join(config.home, 'logs')})
   host:     ${plan.host}, for Chrome, Edge, Brave and Chromium
   command:  ${plan.command} (and ${join(plan.bin, 'tabrika')} for Git Bash), its folder now on your PATH
   skill:    ${skills.join(', ') || 'no coding agent found'}
 
-Once per browser, \`tabrika install chrome\` (or brave, edge) loads the extension, id ${id}; it updates itself after.`);
+Once per browser, \`tabrika.cmd install chrome\` (or brave, edge) loads the extension, id ${id}; it updates itself after.`);
   const advice = windowsPathAdvice(pathOf(env), plan.bin);
   if (advice !== undefined) console.log(`\n${advice}`);
   for (const line of failed) console.error(`tabrika: ${line}`);

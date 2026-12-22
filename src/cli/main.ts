@@ -3,20 +3,27 @@
 // agent-browser session and its own background tabs, grouped under its name.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import {
-  constants,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  browserProblem,
+  type Found,
+  INSTALLABLE,
+  installArgs,
+  installUsage,
+  lookFor,
+} from '../../installer/src/browsers.ts';
+import {
+  commandLine,
+  elevationProblem,
+  forTerminal,
+  npxLine,
+  privateApp,
+  privateAppText,
+  stopText,
+} from '../../installer/src/checks.ts';
 import { argsOf, type Command, pathOf, spawnOptions } from '../platform/command.ts';
 import { requireSupported, systemOf, windowsFolders } from '../platform/system.ts';
 import type { Download } from '../relay/browser.ts';
@@ -38,19 +45,31 @@ import {
   stateProblem,
   windowsParts,
 } from '../setup/uninstall.ts';
+import { apartLine, checkInBackground } from '../update/check.ts';
 import { updateRuns } from '../update/lock.ts';
-import { checkEvery, unfinishedLine } from '../update/unfinished.ts';
-import { due } from '../update/update.ts';
+import { unfinishedLine } from '../update/unfinished.ts';
 import { VERSION } from '../version/version.ts';
-import { atInstall, BLOCKED_INSTALL, notStarted } from './agent-browser.ts';
+import { atInstall, notStarted } from './agent-browser.ts';
 import { agentName } from './agent-name.ts';
-import { EXTENSION_FOLDER, INSTALLABLE, isInstalled, openExtensionsPage, ROOT, setup } from './install.ts';
+import {
+  EXTENSION_FOLDER,
+  installed,
+  launchdHolds,
+  notLoaded,
+  openExtensionsPage,
+  portHeld,
+  ROOT,
+  setup,
+  steps,
+  waitForExtension,
+} from './install.ts';
 import { keyCommand, keysCommand } from './keys.ts';
 import { meetingPointCommand } from './meeting-point.ts';
 import { notAllowed } from './not-allowed.ts';
+import { otherProgram } from './other-program.ts';
 import { outOfStep } from './out-of-step.ts';
 import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
-import { pathAdvice, windowsPathAdvice } from './prerequisites.ts';
+import { agentBrowserProblem, pathAdvice, windowsPathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
 import { downloadTarget, type TransferIo, type TransferRelay, download as takeDownload, upload } from './transfer.ts';
 import {
@@ -64,7 +83,6 @@ import {
   tunnelFor,
 } from './tunnel.ts';
 import {
-  findBrowser,
   mayStartRelay,
   openExtensionsPageOnWindows,
   prepareFolders,
@@ -81,7 +99,12 @@ const WINDOWS = SYSTEM === 'win32';
 /** This computer, as a message names it. */
 const COMPUTER = WINDOWS ? 'PC' : 'Mac';
 
-const USAGE = `tabrika: drive your own browser (your sign-ins) in background tabs, with agent-browser.
+const USAGE = `tabrika: drive your own browser (your sign-ins) in background tabs, with agent-browser.${
+  WINDOWS
+    ? `\nIn PowerShell: type tabrika.cmd, put a ref in quotes (tabrika.cmd click '@e3'), and set a variable first, for the
+window ($env:TABRIKA_AGENT = 'research-1').`
+    : ''
+}
 
   tabrika <agent-browser command> [args]   e.g. tabrika open https://mail.google.com; tabrika snapshot -i
   tabrika download <selector> <path>       click what starts a download and copy the file to the path
@@ -90,7 +113,7 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
   tabrika status                           the relay, the browsers connected, and your agent name
   tabrika version                          the versions of this code, the relay and each browser's extension
   tabrika install [chrome|brave|edge] [--profile <folder>]
-                                           set Tabrika up on this Mac and in a browser (chrome by default), or in
+                                           set Tabrika up on this ${COMPUTER} and in a browser (chrome by default), or in
                                            another profile of it (its folder, e.g. "Profile 1", from chrome://version)
   tabrika update                           bring Tabrika to the newest version now (it also does so by itself)
   tabrika mcp [add claude|codex]           serve the same tools over MCP, or add that server to Claude Code or Codex
@@ -117,7 +140,7 @@ const USAGE = `tabrika: drive your own browser (your sign-ins) in background tab
                                            again; --off: remove one, and end what was paired through it
   tabrika pairings                         the agents paired by a link, and until when
   tabrika unpair <agent>                   end that agent's pairing now and close its tabs
-  tabrika uninstall [--yes [--now]]        list what Tabrika put on this Mac; with --yes, remove it (--now: even
+  tabrika uninstall [--yes [--now]]        list what Tabrika put on this ${COMPUTER}; with --yes, remove it (--now: even
                                            while agents work)
   tabrika name                             your agent name
 
@@ -176,9 +199,7 @@ class RelayClient {
   /** The relay's version and the browsers connected, or undefined when the relay does not answer. */
   async status(): Promise<RelayStatus | undefined> {
     try {
-      if (!(await this.isRelay())) {
-        return fail(4, `tabrika: another program answers on port ${this.config.port}; it is not sent the token.`);
-      }
+      if (!(await this.isRelay())) return this.otherProgram();
       const response = await fetch(`${this.base}/status${this.forAgent}`, {
         headers: this.headers,
         // through the tunnel each request is a new connection through the meeting point
@@ -266,6 +287,11 @@ class RelayClient {
     return ((await response.json()) as { downloads: Download[] }).downloads;
   }
 
+  private otherProgram(): never {
+    const paired = this.pairing !== undefined;
+    return fail(4, otherProgram(this.config.port, { windows: WINDOWS, home: this.config.home, paired }));
+  }
+
   /** The program on the port proves it holds the token, before the token is sent to it. Throws when nothing answers. */
   private async isRelay(): Promise<boolean> {
     const nonce = randomBytes(16).toString('hex');
@@ -282,7 +308,7 @@ class RelayClient {
 
   /** The pairings, waiting or live (relay token). */
   async pairings(): Promise<{ agent: string; state: string; browser?: string; until?: string }[]> {
-    if (!(await this.isRelay())) return fail(4, `tabrika: another program answers on port ${this.config.port}.`);
+    if (!(await this.isRelay())) return this.otherProgram();
     const response = await fetch(`${this.base}/pairings`, { headers: this.headers, signal: AbortSignal.timeout(5000) });
     if (!response.ok) return fail(4, `tabrika: the relay did not list its pairings (${response.status}).`);
     return ((await response.json()) as { pairings: { agent: string; state: string }[] }).pairings;
@@ -308,7 +334,7 @@ class RelayClient {
 
   /** Ends an agent's pairing (relay token): 1 when there was one. */
   async unpair(agent: string): Promise<number> {
-    if (!(await this.isRelay())) return fail(4, `tabrika: another program answers on port ${this.config.port}.`);
+    if (!(await this.isRelay())) return this.otherProgram();
     const response = await fetch(`${this.base}/unpair/${agent}`, {
       method: 'POST',
       headers: this.headers,
@@ -432,9 +458,12 @@ function mcp(args: string[], home: string | undefined): number {
 }
 
 function fail(code: number, message: string): never {
-  console.error(message);
+  console.error(said(message));
   process.exit(code);
 }
+
+/** A line of Tabrika's own with its commands as this computer's terminal takes them. */
+const said = (line: string): string => forTerminal(WINDOWS, line);
 
 /** Clicks what starts a download in the agent's tab, waits for the browser to save the file, and copies it to the path
  * (a folder, or a path ending in `/`, keeps the file's name). The browser's own copy stays in the person's downloads,
@@ -498,6 +527,9 @@ async function uninstall(argv: string[]): Promise<number> {
   const ofWindows = windows === undefined ? undefined : windowsParts(windows);
   const parts: Part[] = ofWindows ?? installedParts(where);
   const problem = stateProblem(where);
+  const left = (WINDOWS ? leftToPersonOnWindows(root, state) : leftToPerson(root)).map(
+    (line) => `  - ${line.replaceAll('\n', '\n    ')}`,
+  );
   // the relay is asked only when it can be: its token is there and valid (a bad one never stops the removal)
   const config = existsSync(join(state, 'token')) ? configIfValid() : undefined;
   const working = config === undefined ? undefined : await agentsAtWork(config);
@@ -512,9 +544,10 @@ async function uninstall(argv: string[]): Promise<number> {
     if (working) console.log(`${working} agent(s) work in the browser now: removing Tabrika cuts them off.`);
     if (parts.length > 0) {
       console.log(
-        'Run `tabrika uninstall --yes` to remove them (and its MCP server from Claude Code or Codex, if added).',
+        said('Run `tabrika uninstall --yes` to remove them (and its MCP server from Claude Code or Codex, if added).'),
       );
     }
+    console.log(`\nNot removed by it, and left to you:\n${left.join('\n')}`);
     return 0;
   }
   if (working && !argv.includes('--now')) {
@@ -525,7 +558,10 @@ async function uninstall(argv: string[]): Promise<number> {
   }
   // an update that runs now installs and sets up again what this takes away
   if (problem === undefined && updateRuns(state))
-    return fail(3, 'tabrika: an update runs now. Run this again once it is done, in a few minutes.');
+    return fail(
+      3,
+      'tabrika: an update runs now. Run `tabrika uninstall --yes` again once it is done, in a few minutes.',
+    );
   // On Windows the relay is stopped first through its token-only route; one that does not answer has nothing to stop.
   const { done, failed } =
     windows === undefined || ofWindows === undefined
@@ -537,78 +573,101 @@ async function uninstall(argv: string[]): Promise<number> {
   for (const line of done) console.log(line);
   for (const line of failed) console.error(`tabrika: ${line}`);
   if (problem !== undefined) console.log(`Its state folder was left alone: ${problem}.`);
-  console.log('\nLeft to you:');
-  for (const line of WINDOWS ? leftToPersonOnWindows(root, state) : leftToPerson(root)) console.log(`  - ${line}`);
+  console.log(`\nLeft to you:\n${left.join('\n')}`);
   return failed.length === 0 ? 0 : 1;
 }
 
-/** How long `tabrika install` waits for the person to load the extension. */
-const INSTALL_WAIT_MS = 10 * 60_000;
+/** The line for a terminal whose PATH does not have the folder of the `tabrika` command; undefined when it does. */
+const pathLine = (): string | undefined =>
+  WINDOWS
+    ? windowsPathAdvice(pathOf(process.env), windowsFolders(process.env).bin)
+    : pathAdvice(process.env.PATH ?? '', homedir());
+
+/** A command as this terminal runs it: `tabrika`, when it is installed and on this PATH, else through npx, which any
+ * terminal has. */
+function lineOf(args: readonly string[]): string {
+  const command = WINDOWS
+    ? join(windowsFolders(process.env).bin, 'tabrika.cmd')
+    : join(homedir(), '.local/bin/tabrika');
+  const here = existsSync(command) && pathLine() === undefined;
+  return here ? commandLine(WINDOWS, args) : npxLine(WINDOWS, VERSION, args);
+}
+
+/** What an install found on this computer. */
+interface Ready {
+  key: string;
+  profile?: string;
+  browser: Found;
+  blocked: boolean;
+}
+
+/** Asks for everything `tabrika install` needs before it changes anything, and stops with all that is missing at once:
+ * the browser, agent-browser, a normal window and the relay's port. A program Windows keeps apart is said alone. */
+async function beforeInstall(args: string[]): Promise<Ready> {
+  const wanted = installArgs(args);
+  const usage = installUsage(wanted);
+  if (usage !== undefined) return fail(2, usage);
+  const again = ['install', ...args];
+  const app = WINDOWS ? privateApp(process.env, homedir()) : undefined;
+  if (app !== undefined)
+    return fail(3, `tabrika: ${privateAppText(app, 'Tabrika cannot be installed', npxLine(WINDOWS, VERSION, again))}`);
+  const look = lookFor(WINDOWS, process.env, homedir());
+  const problems = [
+    browserProblem(wanted.key, { windows: WINDOWS, look, line: (key) => lineOf(['install', key]) }),
+    WINDOWS ? elevationProblem(process.env) : undefined,
+  ];
+  let blocked = false;
+  const agentBrowser = toolCommand('agent-browser', { system: SYSTEM, env: process.env });
+  if (typeof agentBrowser === 'string') problems.push(agentBrowserProblem(undefined, SYSTEM));
+  else {
+    const ran = spawnSync(agentBrowser.file, argsOf(agentBrowser, ['--version']), spawnOptions({ encoding: 'utf8' }));
+    const answer = atInstall(ran, agentBrowser, { system: SYSTEM, env: process.env });
+    blocked = answer.blocked;
+    problems.push(answer.problem);
+  }
+  const config = existsSync(join(homeOf(), 'token')) ? configIfValid() : undefined;
+  const port = config?.port ?? relayPort();
+  const kept = (): boolean => !WINDOWS && launchdHolds(port, `gui/${process.getuid?.()}/${RELAY_JOB}`);
+  problems.push(await portHeld(port, config, { windows: WINDOWS, kept }));
+  const missing = problems.filter((problem) => problem !== undefined);
+  const browser = look(wanted.key);
+  if (missing.length > 0 || browser === undefined) return fail(3, `tabrika: ${stopText(missing, lineOf(again))}`);
+  return { ...wanted, browser, blocked };
+}
 
 /** Sets Tabrika up, then waits for the browser's extension to connect at this folder's version. */
-async function install(relay: RelayClient, key: string, profile?: string): Promise<number> {
+async function install(relay: RelayClient, args: string[], { key, profile, browser, blocked }: Ready): Promise<number> {
   const target = INSTALLABLE[key];
-  if (target === undefined || (profile !== undefined && profile.trim() === '')) {
-    return fail(2, `usage: tabrika install [${Object.keys(INSTALLABLE).join('|')}] [--profile "Profile 1"]`);
-  }
-  // On Windows the browser is found by App Paths, then its usual folders, and opened by its own program.
-  const exe = WINDOWS ? findBrowser(key, process.env) : undefined;
-  if (WINDOWS ? exe === undefined : !isInstalled(target.app))
-    return fail(3, `tabrika: ${target.app} is not installed on this ${COMPUTER}.`);
-  const home = homeOf();
-  const agentBrowser = toolCommand('agent-browser', { system: SYSTEM, env: process.env, home });
-  if (typeof agentBrowser === 'string') return fail(3, agentBrowser);
-  const versionRun = spawnSync(
-    agentBrowser.file,
-    argsOf(agentBrowser, ['--version']),
-    spawnOptions({ encoding: 'utf8' }),
-  );
-  const { blocked, problem } = atInstall(versionRun, agentBrowser, { system: SYSTEM, env: process.env });
-  if (problem !== undefined) return fail(3, `tabrika: ${problem}`);
-  if (!setup()) return fail(5, 'tabrika: setup failed; its output is above.');
-  const ofBrowser = (name: string) => name.toLowerCase().includes(key === 'chrome' ? 'chrome' : key);
+  if (target === undefined) return 2;
+  const again = lineOf(['install', ...args]);
+  if (!setup())
+    return fail(5, `tabrika: setup failed: the lines above say why. Once that is done, run this again:\n  ${again}`);
+  const ofBrowser = (name: string) => name.toLowerCase().includes(key);
   const named = async () => (await relay.start()).browsers.filter(({ name }) => ofBrowser(name));
   // Another profile: the extension that connects next, in a profile not connected before, is the one installed.
   const before = new Set(profile === undefined ? [] : (await named()).map(({ name }) => name));
-  const extensionIn = async () => (await named()).find(({ name }) => !before.has(name));
-  let found = await extensionIn();
-  if (found === undefined) {
-    if (exe !== undefined) openExtensionsPageOnWindows({ ...target, exe }, EXTENSION_FOLDER, profile);
+  const connected = async () => (await named()).find(({ name }) => !before.has(name))?.version;
+  const now = await connected();
+  if (now === undefined) {
+    const shown = { exe: browser.place, folder: EXTENSION_FOLDER, steps: steps(target, WINDOWS) };
+    if (WINDOWS) openExtensionsPageOnWindows(shown, profile);
     else openExtensionsPage(target, profile);
-  } else if (found.version !== VERSION)
-    console.log(`${target.app} has Tabrika ${found.version || 'older than 0.2.0'}: it updates itself now.`);
-  const started = Date.now();
-  while (found?.version !== VERSION) {
-    if (Date.now() - started > INSTALL_WAIT_MS) {
-      return fail(6, `tabrika: ${target.app} did not connect in 10 minutes. Run \`tabrika install ${key}\` again.`);
-    }
-    await new Promise((done) => setTimeout(done, 1000));
-    found = await extensionIn();
-  }
-  const use = key === 'chrome' ? 'tabrika <command>' : `TABRIKA_BROWSER=${key} tabrika <command>`;
-  console.log(`✓ Tabrika ${VERSION} works in ${target.app}.${blocked ? '' : ` Agents use it with \`${use}\`.`}`);
-  const advice = WINDOWS
-    ? windowsPathAdvice(pathOf(process.env), windowsFolders(process.env).bin)
-    : pathAdvice(process.env.PATH ?? '', homedir());
-  if (advice !== undefined) console.log(advice);
-  console.log(blocked ? BLOCKED_INSTALL : 'Agents already running see the tabrika skill in their next session.');
+  } else if (now !== VERSION)
+    console.log(`${target.app} has Tabrika ${now || 'from before 0.2.0'}: it updates itself now.`);
+  const say = (line: string): void => console.log(line);
+  const { ready, found } = await waitForExtension({ app: target.app, version: VERSION, connected, say });
+  if (!ready) return fail(6, notLoaded(target, { windows: WINDOWS, version: VERSION, found, again }));
+  const several = (await relay.start()).browsers.length > 1;
+  const advice = pathLine();
+  console.log(installed(target, { key, version: VERSION, blocked, several, line: lineOf, advice }));
   return 0;
 }
 
-/** At most every 6 hours, sooner when an update did not finish, starts `tabrika update` in the background: the agent's
- * command does not wait for it. */
+/** Starts an update in the background when one is due (src/update/check.ts): the agent's command does not wait for it.
+ * Inside an app Windows keeps apart it starts none, and the relay does it. */
 function checkForUpdate(config: Config): void {
-  const stampFile = join(config.home, 'update-checked');
-  if (!due(statSync(stampFile, { throwIfNoEntry: false })?.mtimeMs, Date.now(), checkEvery(config.home))) return;
   try {
-    writeFileSync(stampFile, `${new Date().toISOString()}\n`);
-    const logs = WINDOWS ? join(config.home, 'logs') : join(homedir(), 'Library/Logs');
-    if (WINDOWS) mkdirSync(logs, { recursive: true });
-    const log = openSync(join(logs, WINDOWS ? 'update.log' : 'tabrika-update.log'), 'a');
-    const runner = fileURLToPath(new URL('../update/main.ts', import.meta.url));
-    // on Windows from the code folder: the current one may be a cloned repo's
-    const cwd = WINDOWS ? ROOT : undefined;
-    spawn(process.execPath, [runner], spawnOptions({ detached: true, stdio: ['ignore', log, log], cwd })).unref();
+    checkInBackground(config.home, SYSTEM);
   } catch (error) {
     // The check never stops the agent's command: the next one tries again.
     console.error(`tabrika: could not check for an update: ${(error as Error).message}`);
@@ -616,7 +675,8 @@ function checkForUpdate(config: Config): void {
 }
 
 const NO_BROWSER =
-  'tabrika: no browser is connected. Open Chrome, Brave or Edge with the Tabrika extension on (chrome://extensions).';
+  'tabrika: no browser is connected. Open Chrome, Brave or Edge, and on its extensions page (chrome://extensions) ' +
+  'check that Tabrika and Developer mode are both on. Not installed in that browser yet: `tabrika install chrome` (or brave, edge).';
 
 /** The port of this Mac's relay, read without its token: TABRIKA_PORT, else the one setup saved, else 9339. */
 function relayPort(): number {
@@ -690,8 +750,8 @@ async function main(args: string[]): Promise<number> {
     const io = {
       sleep,
       now: Date.now,
-      out: (line: string) => console.log(line),
-      err: (line: string) => console.error(line),
+      out: (line: string) => console.log(said(line)),
+      err: (line: string) => console.error(said(line)),
     };
     if (options.remote !== undefined) {
       return pairRemote(options, { ...io, meetingPoint: new HttpMeetingPoint(options.remote), home: homeOf() });
@@ -699,7 +759,11 @@ async function main(args: string[]): Promise<number> {
     return pair(options, relayPort(), { ...io, fetch });
   }
   if (argv[0] === 'key' || argv[0] === 'keys') {
-    const io = { home: homeOf(), out: (line: string) => console.log(line), err: (line: string) => console.error(line) };
+    const io = {
+      home: homeOf(),
+      out: (line: string) => console.log(said(line)),
+      err: (line: string) => console.error(said(line)),
+    };
     return argv[0] === 'key' ? keyCommand(argv.slice(1), io) : keysCommand(argv.slice(1), io);
   }
   if (argv[0] === 'tunnel') {
@@ -725,6 +789,7 @@ async function main(args: string[]): Promise<number> {
     paired = await remotePaired(file, tokenFile, argv[0] ?? '');
   }
   if (argv[0] === 'uninstall') return uninstall(argv.slice(1));
+  const ready = argv[0] === 'install' ? await beforeInstall(argv.slice(1)) : undefined;
   // On Windows Tabrika's folder is the person's alone before the config below makes the token in it.
   const unshared = WINDOWS && argv[0] === 'install' ? prepareFolders(process.env) : undefined;
   if (unshared !== undefined) return fail(3, unshared);
@@ -742,7 +807,11 @@ async function main(args: string[]): Promise<number> {
   /** An update of this computer's Tabrika that did not finish: why the relay may not answer. */
   const sayUnfinished = (): void => {
     const line = paired === undefined ? unfinishedLine(config.home) : undefined;
-    if (line !== undefined) console.error(line);
+    if (line !== undefined) console.error(said(line));
+  };
+  /** A relay that looks for no update, on Windows: why, and what the person can do. */
+  const sayApart = ({ apart }: RelayStatus): void => {
+    if (apart !== undefined) console.error(`tabrika: ${apartLine(apart)}`);
   };
 
   switch (argv[0]) {
@@ -758,12 +827,13 @@ async function main(args: string[]): Promise<number> {
     case 'status': {
       const status = await relay.start();
       sayUnfinished();
+      sayApart(status);
       if (status.browsers.length === 0) return fail(3, NO_BROWSER);
       const names = status.browsers.map(({ name }) => name).join(', ');
       console.log(`ok: relay on 127.0.0.1:${config.port}; browsers: ${names}; you are ${agent}`);
       // A paired agent whose pairing names its sites: what the person kept, and until when, in this computer's zone.
       if (status.grant !== undefined) console.log(grantText(status.grant.sites, status.grant.until));
-      for (const line of outOfStep(status, VERSION)) console.error(line);
+      for (const line of outOfStep(status, VERSION)) console.error(said(line));
       return 0;
     }
     case 'version':
@@ -777,16 +847,15 @@ async function main(args: string[]): Promise<number> {
         return 0;
       }
       console.log(`relay ${status.relay || 'older than 0.2.0'}`);
+      sayApart(status);
       for (const { name, version } of status.browsers)
         console.log(`${name} extension ${version || 'older than 0.2.0'}`);
-      for (const line of outOfStep(status, VERSION)) console.error(line);
+      for (const line of outOfStep(status, VERSION)) console.error(said(line));
       return 0;
     }
     case 'install': {
-      const at = argv.indexOf('--profile');
-      const profile = at === -1 ? undefined : argv[at + 1];
-      const key = argv.slice(1).find((arg, index) => !arg.startsWith('-') && argv[index] !== '--profile');
-      return install(relay, (key ?? 'chrome').toLowerCase(), profile);
+      if (ready === undefined) return 2;
+      return install(relay, argv.slice(1), ready);
     }
     case 'update': {
       const runner = fileURLToPath(new URL('../update/main.ts', import.meta.url));
@@ -806,8 +875,8 @@ async function main(args: string[]): Promise<number> {
         home: config.home,
         meetingPointAt: (host) => new HttpMeetingPoint(host),
         tell: () => relay.meetingPointChanged(),
-        out: (line) => console.log(line),
-        err: (line) => console.error(line),
+        out: (line) => console.log(said(line)),
+        err: (line) => console.error(said(line)),
       });
     case 'unpair': {
       const name = argv[1];
@@ -896,6 +965,7 @@ async function main(args: string[]): Promise<number> {
           },
         }
       : {}),
+    own: said,
     sleep,
   });
   process.stdout.write(result.stdout);

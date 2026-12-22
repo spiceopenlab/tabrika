@@ -17,6 +17,15 @@ tabrika status            # ok, the browsers connected, your agent name; a line 
 tabrika open <url>        # opens <url> in a background tab of yours
 ```
 
+The examples in this skill are for bash, zsh and Git Bash, and run there as they are. **In PowerShell** four things change:
+
+```powershell
+tabrika.cmd status                                   # .cmd, also for npx.cmd, npm.cmd and agent-browser.cmd
+tabrika.cmd click '@e3'                              # a ref in quotes: a bare one never arrives
+tabrika.cmd open '"https://example.com/?a=1&b=2"'    # two pairs of quotes around an & | < or >
+$env:TABRIKA_AGENT = 'research-1'                    # a variable first, on its own, in each new shell
+```
+
 - **Parallel agents** each set their own name: `TABRIKA_AGENT=research-1 tabrika open <url>`. Two agents never share
   tabs or refs.
 - **A name the browser has not seen** waits for one click from the person: the browser opens a page in a new tab that
@@ -35,18 +44,19 @@ tabrika open <url>        # opens <url> in a background tab of yours
   alone for its Retry-After (or 30 s, doubling); a load in that time fails with how long is left: wait, do not retry
   in a loop.
 - **Not connected?** `tabrika status` says what to do; `tabrika install chrome` (or `brave`, `edge`) sets it up, with
-  one click from the person. A stale extension or relay updates itself; `tabrika update` forces it.
+  the browser's clicks from the person. A stale extension or relay updates itself; `tabrika update` forces it.
+- **No web page loads** (`waiting for the page to start navigating`), most often just after an install: ask the person to
+  restart the browser once, then run the command again.
 - **A computer without Tabrika** (or a person who asks to install it, or to add a browser): run
-  `npx --yes tabrika@0.24.1 guide` and follow what it prints, the steps for that computer with its own folders (the
-  README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you install a tool (Homebrew on
-  a Mac; Node and Git for Windows from their own installers on Windows); start `npx --yes tabrika@0.24.1 install chrome`
-  (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as it waits for the person's clicks; tell
-  the person the clicks it prints and wait for them, never make them yourself; then `tabrika status`. On Windows, never
-  as administrator, and never turn off an antivirus or unblock files. When the install ends with a line on
-  Smart App Control, tell the person what it says. Agents see this skill from their next session.
-
-On Windows in PowerShell, `tabrika` is a `.cmd` command: put a second pair of quotes around an argument that holds `&`,
-`|`, `<` or `>`, such as a link with a query (`tabrika open '"https://example.com/?a=1&b=2"'`). Git Bash needs none.
+  `npx --yes tabrika@0.24.2 guide` (`npx.cmd` in PowerShell) and follow what it prints, the steps for that computer with
+  its own folders (the README's "Install (macOS)" and "Install (Windows)" say the same). In short: ask before you
+  install a tool (Homebrew on a Mac; Node and Git for Windows from their own installers on Windows); start
+  `npx --yes tabrika@0.24.2 install chrome` (or `brave`, `edge`) in the background or with a timeout over 10 minutes, as
+  it waits for the person's clicks; tell the person the clicks it prints and wait for them, never make them yourself;
+  then open a first page, which asks them to click Allow once. On Windows, never as administrator, and never turn off an
+  antivirus, unblock files or change the execution policy. When it says it `cannot be installed from inside this app`,
+  ask the person to run the line it gives in Windows PowerShell from the Start menu. When the install ends with a line
+  on Smart App Control, tell the person what it says. Agents see this skill from their next session.
 
 ## A paired agent (on another computer, or without access to this computer's Tabrika)
 
@@ -95,8 +105,9 @@ person for the sites you need in one browser profile, by a link.
    lowered to Read, a shorter time); `tabrika status` with the token file says it again. Work with that list only, and
    if the task needs more, tell the person which site or access and why, and ask for a new pairing once the first has
    ended.
-5. Run every command with `TABRIKA_TOKEN_FILE=<path>` (on another computer, a local tunnel starts by itself). You work
-   in that profile alone, on the sites you were given, where you may do what a local agent does (0.14.0): network mocks
+5. Run every command as `tabrika --token-file <path> <command>`, or with `TABRIKA_TOKEN_FILE` set to that path (on another
+   computer, a local tunnel starts by itself). You work in that profile alone, on the sites you were given, where you may
+   do what a local agent does (0.14.0): network mocks
    (`network route`), extra headers, PDFs, downloads, and WebMCP. From 0.15.0, on this computer or another:
    `tabrika upload <selector> <file…>` names your own files: it sends each to the person's Tabrika, which keeps it in
    your pairing's own folder until it ends, then puts it in the form, where the person's copy takes your path's place
@@ -170,7 +181,7 @@ The token file is a secret: never print, copy or commit it. `tabrika pairings`, 
 ```bash
 tabrika open https://example.com
 tabrika snapshot -i            # the interactive elements, each with a ref like @e35
-tabrika click @e35             # or fill / select / check / hover a ref
+tabrika click '@e35'           # or fill / select / check / hover a ref
 tabrika snapshot -i            # again after anything that changes the page
 tabrika read                   # the page as text
 ```
@@ -180,7 +191,7 @@ screenshots; take a screenshot for what only a picture shows (layout, colour, an
 
 **Screenshot, then act** (for a canvas, a chart, a map, anything a snapshot does not list): `tabrika screenshot
 --annotate <path>.png` numbers each interactive element on the picture, and `[N]` is ref `@eN`: look, then
-`click @eN`. What has no label: `mouse move <x> <y>`, `mouse down left`, `mouse up left` at the picture's coordinates.
+`click '@eN'`. What has no label: `mouse move <x> <y>`, `mouse down left`, `mouse up left` at the picture's coordinates.
 
 **As an MCP server**, for a tool that speaks MCP rather than a shell: `tabrika mcp` serves the same commands as
 `browser_*` tools on this computer only (`browser_screenshot` returns the picture itself); `tabrika mcp add claude` or
@@ -190,27 +201,27 @@ Through MCP: web addresses only, `browser_download` puts the file in a new folde
 
 ## Every command
 
-| Need                    | Command                                                                                                                                                                                                                                                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Navigate                | `open <url>`, `back`, `forward`, `reload`                                                                                                                                                                                                                                                                     |
-| Click, hover, drag      | `click @e3`, `dblclick @e3`, `hover @e3`, `drag @e3 @e9`                                                                                                                                                                                                                                                      |
-| At coordinates          | `mouse move 300 200`, `mouse down left`, `mouse up left`, `mouse wheel 400`                                                                                                                                                                                                                                   |
-| Type, forms             | `fill @e5 "text"` (clears first), `type @e5 "text"`, `press Enter`, `keyboard type "text"`, `select @e7 "Label" --by label`, `check @e8`                                                                                                                                                                      |
-| Find without a snapshot | `find text "Sign in" click`, `find label "Email" fill "x"`, `find role button click`                                                                                                                                                                                                                          |
-| Read                    | `read`, `get text @e3`, `get title`, `get url`, `get count <css>`, `get html @e3`, `is visible @e3`                                                                                                                                                                                                           |
-| Scroll, wait            | `scroll down 800`, `scrollintoview @e3`, `wait @e3`, `wait --text "Saved"`, `wait 2000` (not `wait --load networkidle` on an app with a live stream: it never ends)                                                                                                                                           |
-| Screenshot, PDF         | `screenshot <path>.png`, `screenshot --full <path>.png`, `screenshot @e3 <path>.png`, `pdf <path>.pdf`                                                                                                                                                                                                        |
-| Record                  | `record start <path>.webm`, then `record stop`                                                                                                                                                                                                                                                                |
-| JavaScript              | `eval "document.title"`                                                                                                                                                                                                                                                                                       |
-| Console, errors         | `console`, `errors` (`--clear` resets them)                                                                                                                                                                                                                                                                   |
-| Network                 | `network requests --filter api`, `network har start`, then `network har stop <path>.har`                                                                                                                                                                                                                      |
-| Tabs                    | `tab new <url>`, `tab list`, `tab <tN>`. A link that opens a new tab, or `window.open`, opens a background tab of yours                                                                                                                                                                                       |
-| Upload                  | `upload @e4 <file>`; paired: `tabrika upload @e4 <file>` (your own file: sent to the person's Tabrika first, whose copy goes in the form; at most 100 MB, never a folder)                                                                                                                                     |
-| Download                | `tabrika download @e6 <path>` (clicks, waits for the file, copies it; a path ending in `/` is a folder; never over a file that is there; the browser's own copy stays in the person's downloads; a paired agent gets its bytes through the person's Tabrika), `tabrika downloads` (what your tabs downloaded) |
-| Dialogs                 | after the click that opens one: `dialog accept` or `dialog dismiss`; until then every command says a dialog is blocking                                                                                                                                                                                       |
-| Formats                 | `set device "iPhone 16"`, `set viewport 1440 900`, `set media dark` (QA: [references/qa.md](references/qa.md))                                                                                                                                                                                                |
-| Several steps           | `batch "open <url>" "snapshot -i"`                                                                                                                                                                                                                                                                            |
-| Done                    | `tabrika done` closes every tab you opened and ends your session                                                                                                                                                                                                                                              |
+| Need                    | Command                                                                                                                                                                                                                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Navigate                | `open <url>`, `back`, `forward`, `reload`                                                                                                                                                                                                                                                                       |
+| Click, hover, drag      | `click '@e3'`, `dblclick '@e3'`, `hover '@e3'`, `drag '@e3' '@e9'`                                                                                                                                                                                                                                              |
+| At coordinates          | `mouse move 300 200`, `mouse down left`, `mouse up left`, `mouse wheel 400`                                                                                                                                                                                                                                     |
+| Type, forms             | `fill '@e5' "text"` (clears first), `type '@e5' "text"`, `press Enter`, `keyboard type "text"`, `select '@e7' "Label" --by label`, `check '@e8'`                                                                                                                                                                |
+| Find without a snapshot | `find text "Sign in" click`, `find label "Email" fill "x"`, `find role button click`                                                                                                                                                                                                                            |
+| Read                    | `read`, `get text '@e3'`, `get title`, `get url`, `get count <css>`, `get html '@e3'`, `is visible '@e3'`                                                                                                                                                                                                       |
+| Scroll, wait            | `scroll down 800`, `scrollintoview '@e3'`, `wait '@e3'`, `wait --text "Saved"`, `wait 2000` (not `wait --load networkidle` on an app with a live stream: it never ends)                                                                                                                                         |
+| Screenshot, PDF         | `screenshot <path>.png`, `screenshot --full <path>.png`, `screenshot '@e3' <path>.png`, `pdf <path>.pdf`                                                                                                                                                                                                        |
+| Record                  | `record start <path>.webm`, then `record stop`                                                                                                                                                                                                                                                                  |
+| JavaScript              | `eval "document.title"`                                                                                                                                                                                                                                                                                         |
+| Console, errors         | `console`, `errors` (`--clear` resets them)                                                                                                                                                                                                                                                                     |
+| Network                 | `network requests --filter api`, `network har start`, then `network har stop <path>.har`                                                                                                                                                                                                                        |
+| Tabs                    | `tab new <url>`, `tab list`, `tab <tN>`. A link that opens a new tab, or `window.open`, opens a background tab of yours                                                                                                                                                                                         |
+| Upload                  | `upload '@e4' <file>`; paired: `tabrika upload '@e4' <file>` (your own file: sent to the person's Tabrika first, whose copy goes in the form; at most 100 MB, never a folder)                                                                                                                                   |
+| Download                | `tabrika download '@e6' <path>` (clicks, waits for the file, copies it; a path ending in `/` is a folder; never over a file that is there; the browser's own copy stays in the person's downloads; a paired agent gets its bytes through the person's Tabrika), `tabrika downloads` (what your tabs downloaded) |
+| Dialogs                 | after the click that opens one: `dialog accept` or `dialog dismiss`; until then every command says a dialog is blocking                                                                                                                                                                                         |
+| Formats                 | `set device "iPhone 16"`, `set viewport 1440 900`, `set media dark` (QA: [references/qa.md](references/qa.md))                                                                                                                                                                                                  |
+| Several steps           | `batch "open <url>" "snapshot -i"`                                                                                                                                                                                                                                                                              |
+| Done                    | `tabrika done` closes every tab you opened and ends your session                                                                                                                                                                                                                                                |
 
 Write files (screenshots, PDFs, recordings, HARs) to your scratch folder, never into a repo. More of agent-browser:
 `agent-browser --help`, `agent-browser <command> --help`.
@@ -241,20 +252,20 @@ try another way round: say what you needed.
 
 ## When something goes wrong
 
-| You see                                                   | Do                                                                                                                                                                                                             |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tabrika status` says the extension or the relay is older | Nothing: it updates itself once no agent works (an agent silent 10 min counts as not working); `tabrika update` to force it                                                                                    |
-| `runs old code that cannot update itself`                 | Tell the person the one click it names (Reload on Tabrika, on the browser's extensions page); never click it yourself                                                                                          |
-| `no browser is connected`                                 | Ask the person to open the browser; if it is new, `tabrika install <browser>`                                                                                                                                  |
-| A pause, then the answer                                  | Nothing: a lost connection reconnects by itself, up to 10 tries (about 30 s), on the same tabs in the same format                                                                                              |
-| `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                                                                                                            |
-| `tabrika: command not found`                              | On a Mac run `~/.local/bin/tabrika` instead, and tell the person the PATH line the README's install step 4 gives; on Windows, open a new terminal (the install added `%LOCALAPPDATA%\Tabrika\bin` to the PATH) |
-| `agent-browser is not installed` (or `is older than`)     | On a Mac ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again; on Windows, to install or update it, then try again                                             |
-| `Windows' Smart App Control blocks agent-browser`         | You cannot browse from this PC: tell the person, and that this browser works for an agent on another computer, by a remote link ("A paired agent", above). Never ask them to turn Smart App Control off        |
-| `agent-browser is installed` and `did not start`          | Tell the person what the line says; it is installed, so do not install it again without their yes                                                                                                              |
-| `the update to v… did not finish`                         | Run `tabrika update`, then your command again. `is being finished now`: wait a minute and try again                                                                                                            |
-| `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                                                                                                                   |
-| `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                                                                                                                      |
-| `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                                                                                                            |
-| A sign-in page where the person is normally signed in     | Stop and ask the person to sign in; never type their password                                                                                                                                                  |
-| `the connection dropped during the command and is back`   | Check the page (`snapshot -i`) before you repeat an action that changes something                                                                                                                              |
+| You see                                                   | Do                                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tabrika status` says the extension or the relay is older | Nothing: it updates itself once no agent works (an agent silent 10 min counts as not working); `tabrika update` to force it                                                                                                                                            |
+| `runs old code that cannot update itself`                 | Tell the person the one click it names (Reload on Tabrika, on the browser's extensions page); never click it yourself                                                                                                                                                  |
+| `no browser is connected`                                 | Ask the person to open the browser; if it is new, `tabrika install <browser>`                                                                                                                                                                                          |
+| A pause, then the answer                                  | Nothing: a lost connection reconnects by itself, up to 10 tries (about 30 s), on the same tabs in the same format                                                                                                                                                      |
+| `did not come back after 10 tries`                        | `tabrika status`, then tell the person what it says                                                                                                                                                                                                                    |
+| `tabrika: command not found`                              | On a Mac run `~/.local/bin/tabrika` instead, and give the person the line that puts it on the PATH: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`; on Windows open a new terminal, or run `& "$env:LOCALAPPDATA\Tabrika\bin\tabrika.cmd"` in PowerShell |
+| `agent-browser is not installed` (or `is older than`)     | On a Mac ask the person to run `brew install agent-browser` (or `brew upgrade agent-browser`), then try again; on Windows, to install or update it, then try again                                                                                                     |
+| `Windows' Smart App Control blocks agent-browser`         | You cannot browse from this PC: tell the person, and that this browser works for an agent on another computer, by a remote link ("A paired agent", above). Never ask them to turn Smart App Control off                                                                |
+| `agent-browser is installed` and `did not start`          | Tell the person what the line says; it is installed, so do not install it again without their yes                                                                                                                                                                      |
+| `the update to v… did not finish`                         | Run `tabrika update`, then your command again. `is being finished now`: wait a minute and try again                                                                                                                                                                    |
+| `asked for fewer requests`                                | The site said "too many": wait the time it gives, then go on, slower (`TABRIKA_PACE=polite`)                                                                                                                                                                           |
+| `covered by <::after>` on a click                         | The element's own decoration: click it by CSS selector instead of its ref                                                                                                                                                                                              |
+| `A JavaScript ... dialog is blocking the page`            | `dialog accept` or `dialog dismiss`                                                                                                                                                                                                                                    |
+| A sign-in page where the person is normally signed in     | Stop and ask the person to sign in; never type their password                                                                                                                                                                                                          |
+| `the connection dropped during the command and is back`   | Check the page (`snapshot -i`) before you repeat an action that changes something                                                                                                                                                                                      |

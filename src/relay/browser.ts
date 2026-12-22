@@ -7,7 +7,7 @@ import { GUARD_BINDING, GUARD_SCRIPT, guardedUrl } from './guard.ts';
 import type { ExtensionLink } from './link.ts';
 import { log } from './log.ts';
 import { isLook, Memory } from './memory.ts';
-import { type Pace, Pacer } from './pace.ts';
+import { type Pace, Pacer, siteOf } from './pace.ts';
 import { eventWithoutCookies } from './policy.ts';
 import { SessionState } from './session-state.ts';
 
@@ -74,6 +74,12 @@ const addressOf = (url: string | undefined): string => (url ?? '').split('#')[0]
 
 /** How long the relay waits for its own work on a tab (`ownCommand`, `waitAtMost`). */
 export const OWN_COMMAND_MS = 10_000;
+
+/** How long a `Page.navigate` or `Page.reload` may wait for the browser before the relay logs that it is still waiting
+ * (once): a page that never starts navigating leaves an agent's command hanging with no limit, so the log says the tab
+ * and the host it was going to, and nothing more (never the full address, the title or a token), to settle the next
+ * report of such a hang. */
+export const NAVIGATE_WAIT_MS = 15_000;
 
 let lastSessionId = 0;
 
@@ -168,6 +174,8 @@ export class Browser {
 
   /** Its extension runs old code and cannot reload itself: agents wait until the person reloads it once. */
   needsReload = false;
+  /** The extension's version is older than the relay's. */
+  older = false;
 
   join(client: Client): void {
     this.clients.add(client);
@@ -337,13 +345,36 @@ export class Browser {
     if (method === 'Fetch.enable') this.fetching.add(session.id);
     else if (method === 'Fetch.disable') this.fetching.delete(session.id);
     const sent = this.children.toTab(tabId, method, state.translate(method, params));
-    const result = await this.link.request('command', { tabId, method, params: sent });
+    const waited = this.watchNavigate(
+      tabId,
+      method,
+      method === 'Page.navigate' ? params.url : this.tabs.get(tabId)?.url,
+    );
+    let result: unknown;
+    try {
+      result = await this.link.request('command', { tabId, method, params: sent });
+    } finally {
+      waited();
+    }
     state.record(method, params, result);
     if (method === 'Target.setAutoAttach' && session.client.scoped !== true) this.children.asked(tabId, undefined);
     if (method.startsWith('Emulation.') || isLook(method)) {
       this.memory.keep(this.name, session.client.name, tabId, state.look());
     }
     return result;
+  }
+
+  /** Watches a `Page.navigate` or `Page.reload` the relay sent the browser: if no answer comes within NAVIGATE_WAIT_MS
+   * the relay logs it once, naming the tab and the host it was going to and nothing more (a page that never starts
+   * navigating leaves the agent's command hanging with no limit). Returns the function that stops the watch. */
+  private watchNavigate(tabId: number, method: string, url: unknown): () => void {
+    if (method !== 'Page.navigate' && method !== 'Page.reload') return () => {};
+    const host = typeof url === 'string' ? (siteOf(url) ?? 'a blank or local page') : 'the same page';
+    const timer = setTimeout(() => {
+      log(`tab ${tabId}: ${method} to ${host} has waited ${NAVIGATE_WAIT_MS / 1000} s for the browser with no answer`);
+    }, NAVIGATE_WAIT_MS);
+    timer.unref?.();
+    return () => clearTimeout(timer);
   }
 
   /** Holds a page load for its site's pace, or refuses it while the site asked for fewer requests. */
@@ -402,15 +433,14 @@ export class Browser {
     const target = await this.link.request('attach', { tabId });
     for (const mine of this.notices.values()) mine.delete(tabId); // Tabrika works in it again
     this.tabs.set(tabId, target);
-    if (target.agent !== undefined) {
-      try {
-        await this.prepare(tabId, target.agent);
-      } catch (error) {
-        // not readied as its pairing needs: the tab is left, and the agent hears why
-        log(`tab ${tabId}:`, error instanceof Error ? error.message : error);
-        this.link.request('detach', { tabId }).catch((detachError: unknown) => log('detach failed:', detachError));
-        throw error;
-      }
+    try {
+      await this.offExtensionPage(tabId);
+      if (target.agent !== undefined) await this.prepare(tabId, target.agent);
+    } catch (error) {
+      // not readied as its pairing needs, or no page for an agent: the tab is left, and the agent hears why
+      log(`tab ${tabId}:`, error instanceof Error ? error.message : error);
+      this.link.request('detach', { tabId }).catch((detachError: unknown) => log('detach failed:', detachError));
+      throw error;
     }
     const attachment = { sessions: new Set<Session>() };
     this.attachments.set(tabId, attachment);
@@ -450,6 +480,17 @@ export class Browser {
           `which a pairing scoped to sites needs (${error instanceof Error ? error.message : String(error)})`,
       );
     }
+  }
+
+  /** With an extension older than the relay: throws when the tab's page has an extension's origin, or does not say which
+   * it has. A newer extension reads that itself each time it attaches, and moves the tab off (extension/src/blank.ts). */
+  private async offExtensionPage(tabId: number): Promise<void> {
+    if (!this.older) return;
+    const read = await this.within(this.link.request('command', { tabId, method: 'Page.getFrameTree', params: {} }));
+    const origin = (read as { frameTree?: { frame?: { securityOrigin?: unknown } } } | null)?.frameTree?.frame
+      ?.securityOrigin;
+    if (typeof origin === 'string' && !/-extension:/i.test(origin)) return;
+    throw new CdpError(`tabrika: tab ${tabId} holds a page no agent works in: close it and open a new tab`);
   }
 
   /** The browser's answer to the relay's own command, or a rejection once OWN_COMMAND_MS pass without one. */
@@ -703,15 +744,14 @@ export class Browser {
    * that waited hear why. */
   private async restore(tabId: number, attachment: Attachment): Promise<string | undefined> {
     const agent = this.tabs.get(tabId)?.agent;
-    if (agent !== undefined) {
-      try {
-        await this.prepare(tabId, agent);
-      } catch (error) {
-        const why = error instanceof Error ? error.message : String(error);
-        this.tabDetached(tabId, why, false);
-        this.link.request('detach', { tabId }).catch((detachError: unknown) => log('detach failed:', detachError));
-        return why;
-      }
+    try {
+      await this.offExtensionPage(tabId);
+      if (agent !== undefined) await this.prepare(tabId, agent);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      this.tabDetached(tabId, why, false);
+      this.link.request('detach', { tabId }).catch((detachError: unknown) => log('detach failed:', detachError));
+      return why;
     }
     await this.children.hold(tabId);
     const run = (method: string, params: Params) =>

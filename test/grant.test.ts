@@ -697,7 +697,8 @@ describe('what a scoped pairing runs', () => {
       checkCommand(grant, 'Page.navigate', { url: 'https://crm.example.com/' }, 'news.example.org'),
       undefined,
     );
-    assert.equal(checkCommand(grant, 'Page.navigate', { url: 'about:blank' }, 'news.example.org'), undefined);
+    for (const url of ['about:blank', 'about:blank#top', 'about:blank?x'])
+      assert.equal(checkCommand(grant, 'Page.navigate', { url }, 'news.example.org'), undefined, url);
     assert.equal(
       checkCommand(grant, 'Page.navigate', { url: 'https://other.example.org/' }, 'news.example.org'),
       NEWS_REFUSED.replace('news.example.org', 'other.example.org'),

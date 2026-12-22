@@ -5,6 +5,7 @@
 // traces) out of a scoped pairing. From 0.14.0 a pairing runs what an agent with the relay token runs, on its sites
 // alone; from 0.16.0 cookies and site data too (cookies.ts); from 0.17.0 in the frames and workers of its sites
 // (children.ts); from 0.18.0 with the copy, cut and paste keys and its sites' permissions (permissions.ts).
+import { isBlank } from '../../extension/src/blank-address.ts';
 import type { PairGrant, Site } from '../../extension/src/protocol.ts';
 import { beforeSiteData, SITE_DATA_METHODS } from './cookies.ts';
 import { hasMethodOverride } from './fetch-guard.ts';
@@ -240,7 +241,7 @@ const isKept = (sites: readonly Site[], host: string | undefined): boolean =>
 /** Why a scoped pairing may not open this address, or undefined: `about:blank`, or an `http:` or `https:` address whose
  * host is a kept site. */
 export function openRefusal(grant: ScopedGrant, url: unknown): string | undefined {
-  if (url === undefined || url === '' || url === 'about:blank') return undefined;
+  if (url === undefined || url === '' || isBlank(url)) return undefined;
   let parsed: URL | undefined;
   try {
     parsed = new URL(String(url));

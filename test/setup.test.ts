@@ -16,12 +16,11 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { describe, it } from 'node:test';
+import { appPathArgs, browserCandidates, findBrowser, INSTALLABLE, regDefault } from '../installer/src/browsers.ts';
 import { agentName } from '../src/cli/agent-name.ts';
+import { steps } from '../src/cli/install.ts';
 import { agentBrowserProblem, windowsPathAdvice } from '../src/cli/prerequisites.ts';
 import {
-  appPathArgs,
-  browserCandidates,
-  findBrowser,
   isWithin,
   makePrivateFolders,
   markRelayStarted,
@@ -30,13 +29,11 @@ import {
   othersWhoCanRead,
   outsideProfile,
   RELAY_START_MS,
-  regDefault,
   type SecretFiles,
   sameDrive,
   secretPlaceProblem,
   toolCommand,
   toolPath,
-  windowsSteps,
   writeSecretFile,
 } from '../src/cli/windows.ts';
 import type { AclPlace } from '../src/platform/acl.ts';
@@ -44,6 +41,7 @@ import { type Env, windowsFolders } from '../src/platform/system.ts';
 import type { Run } from '../src/platform/windows.ts';
 import { extensionId, hostManifest, hostScript, launchAgent } from '../src/setup/files.ts';
 import {
+  codeFolders,
   installedParts,
   leftToPerson,
   leftToPersonOnWindows,
@@ -172,7 +170,15 @@ describe('tabrika uninstall', () => {
       assert.ok(existsSync(join(library, 'Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts')));
       assert.ok(existsSync(join(user, '.codex/skills/tabrika')), "the person's own folder stays");
       assert.ok(lstatSync(join(user, '.agents/skills/tabrika')).isSymbolicLink(), "another project's link stays");
-      assert.match(leftToPerson(root).join('\n'), /click Remove on Tabrika's card/);
+      // what stays is said whole: the extension, the code with an older copy set aside beside it, and npm's packages
+      mkdirSync(`${root}.old-0.23.0`);
+      mkdirSync(`${root}.old-notes`); // the person's own
+      const left = leftToPerson(root).join('\n');
+      assert.match(left, /click Remove on Tabrika's card/);
+      assert.ok(left.includes(`rm -rf "${root}" "${root}.old-0.23.0"`), left);
+      assert.doesNotMatch(left, /old-notes/);
+      assert.match(left, /npm uninstall --global tabrika\b/);
+      assert.match(left, /npm uninstall --global agent-browser/);
     } finally {
       rmSync(user, { recursive: true, force: true });
     }
@@ -415,9 +421,12 @@ describe('setup on Windows', () => {
       cmd,
       '@echo off\r\n' +
         "rem The tabrika command, written by Tabrika's setup.\r\n" +
-        'setlocal DisableDelayedExpansion\r\n' +
-        `"${NODE}" "C:\\Users\\a%%b\\AppData\\Local\\Tabrika\\app\\src\\cli\\main.ts" %* & exit /b\r\n`,
+        `goto #_undefined_# 2>nul || title %COMSPEC% & "${NODE}" "C:\\Users\\a%%b\\AppData\\Local\\Tabrika\\app\\src\\cli\\main.ts" %*\r\n`,
     );
+    // PowerShell gets 0 from a batch that ends with `exit /b` and no number, whatever Node ended with
+    assert.doesNotMatch(cmd, /exit \/b\r/);
+    // and nothing follows that line, which cmd.exe would read from a file rewritten meanwhile
+    assert.match(cmd, /%\*\r\n$/);
     assert.equal(
       fileText(plan, 'tabrika'),
       "#!/bin/sh\n# The tabrika command for Git Bash, written by Tabrika's setup.\n" +
@@ -507,10 +516,19 @@ describe('setup on Windows', () => {
   it("says to open a new terminal while this one's PATH lacks the command's folder", () => {
     const bin = 'C:\\Users\\gabri\\AppData\\Local\\Tabrika\\bin';
     assert.match(windowsPathAdvice('C:\\Windows', bin) ?? '', /open a new terminal/);
+    // a user's name may hold a space, and PowerShell runs a path in quotes only after an &
+    const spaced = windowsPathAdvice('C:\\Windows', 'C:\\Users\\Ann Lee\\bin') ?? '';
+    assert.ok(spaced.endsWith("\n  & 'C:\\Users\\Ann Lee\\bin\\tabrika.cmd'"), spaced);
+    // nothing in the path is expanded, and no quote of its own ends it
+    const odd = windowsPathAdvice('C:\\Windows', "C:\\Users\\O'Neil $5\\bin") ?? '';
+    assert.ok(odd.endsWith("\n  & 'C:\\Users\\O''Neil $5\\bin\\tabrika.cmd'"), odd);
     assert.equal(windowsPathAdvice(`C:\\Windows;"${bin.toUpperCase()}\\"`, bin), undefined);
     assert.ok(onPath(`C:\\x;${bin}`, bin) && !onPath('C:\\x;;', bin));
-    assert.match(agentBrowserProblem(undefined, 'win32') ?? '', /not installed: npm install -g agent-browser$/);
-    assert.match(agentBrowserProblem('0.1.0', 'win32') ?? '', /npm install -g agent-browser@latest$/);
+    assert.match(
+      agentBrowserProblem(undefined, 'win32') ?? '',
+      /not installed: npm\.cmd install --global agent-browser$/,
+    );
+    assert.match(agentBrowserProblem('0.1.0', 'win32') ?? '', /npm\.cmd install --global agent-browser@latest$/);
   });
 });
 
@@ -594,10 +612,19 @@ describe('the CLI on Windows', () => {
     assert.ok(!run.args.join(' ').includes('Profile 1') && !run.args.join(' ').includes('chrome'));
     assert.equal((openBrowserRun(exe, undefined, {}) as Run).env.TABRIKA_BROWSER_ARGS, undefined);
     assert.match(String(openBrowserRun(exe, 'x" --load-extension=C:\\evil "', {})), /is not a profile's folder name/);
-    const steps = windowsSteps('Google Chrome', 'chrome://extensions', 'C:\\T\\app\\extension');
-    assert.match(steps, /type chrome:\/\/extensions and press Enter/);
-    assert.match(steps, /paste the folder in the dialog's address bar/);
-    assert.ok(!steps.includes('Cmd+'));
+    const { chrome } = INSTALLABLE;
+    assert.ok(chrome !== undefined);
+    const said = steps(chrome, true, 'C:\\T\\app\\extension');
+    assert.match(said, /^1\. In Google Chrome, .*type chrome:\/\/extensions and press Enter/);
+    assert.match(said, /^2\. .*"Developer mode".*leave it on/m);
+    assert.match(said, /^3\. Click "Load unpacked".*address bar.*Ctrl\+V/m);
+    assert.ok(said.includes('C:\\T\\app\\extension'));
+    assert.match(said, /^4\. .*Allow access to file URLs/m);
+    assert.ok(!said.includes('Cmd+'));
+    const mac = steps(chrome, false, '/T/app/extension');
+    assert.match(mac, /^1\. .*"Developer mode".*leave it on/m);
+    assert.match(mac, /Cmd\+Shift\+G/);
+    assert.ok(!mac.includes('Ctrl+'));
   });
 });
 
@@ -969,6 +996,19 @@ describe('tabrika uninstall on Windows', () => {
   it('says how to delete the code folder in PowerShell, where nothing in single quotes is expanded', () => {
     const lines = leftToPersonOnWindows("C:\\Users\\o'neil\\Tabrika\\app", "C:\\Users\\o'neil\\Tabrika");
     assert.match(lines[0] ?? '', /click Remove on Tabrika's card/);
-    assert.match(lines.join('\n'), /Remove-Item -Recurse -Force 'C:\\Users\\o''neil\\Tabrika\\app'/);
+    assert.match(lines.join('\n'), /Remove-Item -Recurse -Force -LiteralPath 'C:\\Users\\o''neil\\Tabrika\\app'/);
+    // npm's own script would not run in PowerShell: its .cmd does
+    assert.match(lines.join('\n'), /npm\.cmd uninstall --global tabrika\b/);
+    assert.match(lines.join('\n'), /npm\.cmd uninstall --global agent-browser/);
+  });
+
+  it('names each older copy the installer set aside beside the code, and nothing else of that folder', () => {
+    const beside = ['app', 'app.old-0.24.0-1766400000000', 'app.old-0.23.0', 'app.old-mine', 'application', 'token'];
+    assert.deepEqual(
+      codeFolders(join('/h', 'app'), () => beside),
+      ['app', 'app.old-0.23.0', 'app.old-0.24.0-1766400000000'].map((name) => join('/h', name)),
+    );
+    const none = (): never => assert.fail('no such folder');
+    assert.deepEqual(codeFolders(join('/h', 'app'), none), [join('/h', 'app')]);
   });
 });

@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { win32 } from 'node:path';
+import { csvFields, isElevated, type WhoamiReader } from '../../installer/src/windows.ts';
 import { spawnOptions } from './command.ts';
 import { type Env, envValue, isDrivePath, type System, system32 } from './system.ts';
 
@@ -332,13 +333,17 @@ export function setAcl(
 }
 
 // Who runs this: the person's SID, and whether the process is elevated. Both come from whoami, which every supported
-// Windows has in System32, read by SID so the system's language changes nothing.
-
-/** Runs whoami with these arguments: what it printed, or undefined when it failed. */
-export type WhoamiReader = (args: readonly string[]) => string | undefined;
+// Windows has in System32, read by SID so the system's language changes nothing. The installer asks for the level before
+// it downloads anything, so its reading is there (installer/src/windows.ts), and is given on from here.
+export {
+  HIGH_INTEGRITY,
+  isElevated,
+  parseIntegrity,
+  WHOAMI_GROUPS,
+  type WhoamiReader,
+} from '../../installer/src/windows.ts';
 
 export const WHOAMI_USER: readonly string[] = ['/user', '/fo', 'csv', '/nh'];
-export const WHOAMI_GROUPS: readonly string[] = ['/groups', '/fo', 'csv', '/nh'];
 
 /** whoami from System32, with no window and no shell. */
 export function whoamiReader(env: Env = process.env): WhoamiReader {
@@ -347,26 +352,6 @@ export function whoamiReader(env: Env = process.env): WhoamiReader {
     const result = spawnSync(whoami, args, spawnOptions({ encoding: 'utf8', timeout: 10_000 }));
     return result.status === 0 ? result.stdout : undefined;
   };
-}
-
-/** The fields of one CSV line as whoami writes it: each quoted, `""` for a quote inside. */
-export function csvFields(line: string): string[] {
-  const fields: string[] = [];
-  let field = '';
-  let quoted = false;
-  for (let at = 0; at < line.length; at += 1) {
-    const char = line[at];
-    if (quoted && char === '"' && line[at + 1] === '"') {
-      field += '"';
-      at += 1;
-    } else if (char === '"') quoted = !quoted;
-    else if (char === ',' && !quoted) {
-      fields.push(field);
-      field = '';
-    } else field += char;
-  }
-  fields.push(field);
-  return fields;
 }
 
 const nonEmptyLines = (output: string): string[] => output.split(/\r?\n/).filter((line) => line.trim() !== '');
@@ -379,31 +364,10 @@ export function parseUserSid(output: string): string | undefined {
   return sid !== undefined && isSid(sid) ? sid.toUpperCase() : undefined;
 }
 
-/** The mandatory label's level in what `whoami /groups /fo csv /nh` printed (its SID column holds `S-1-16-<level>`):
- * 8192 for a normal window, 12288 for one run as administrator, 16384 for SYSTEM. The highest when several appear. */
-export function parseIntegrity(output: string): number | undefined {
-  let level: number | undefined;
-  for (const line of nonEmptyLines(output)) {
-    const label = /^S-1-16-(\d+)$/i.exec(csvFields(line)[2]?.trim() ?? '');
-    if (label?.[1] !== undefined) level = Math.max(level ?? 0, Number(label[1]));
-  }
-  return level;
-}
-
-/** The level from which a process runs as administrator: High, `S-1-16-12288`. */
-export const HIGH_INTEGRITY = 12_288;
-
 /** The person's SID, or undefined when whoami gives none. */
 export function currentSid(read: WhoamiReader = whoamiReader()): string | undefined {
   const output = read(WHOAMI_USER);
   return output === undefined ? undefined : parseUserSid(output);
-}
-
-/** Whether this process runs as administrator; undefined when whoami gives no level. */
-export function isElevated(read: WhoamiReader = whoamiReader()): boolean | undefined {
-  const output = read(WHOAMI_GROUPS);
-  const level = output === undefined ? undefined : parseIntegrity(output);
-  return level === undefined ? undefined : level >= HIGH_INTEGRITY;
 }
 
 export const ELEVATED = 'tabrika: run this in a normal window, not as administrator';

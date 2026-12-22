@@ -12,7 +12,7 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 /** The files that ship (the code, the extension and the skill): a change to one needs a new version. */
 const SHIPPED = /^(src|extension|skills|installer)\//;
 /** The pin of an install line, `npx --yes tabrika@<version>`; a tag such as `latest` is a pin that never matches. */
-const PIN = /(npx --yes tabrika@)([^\s`'"]+)/g;
+const PIN = /(npx(?:\.cmd)? --yes tabrika@)([^\s`'"]+)/g;
 /** The commit subjects a changelog lists: features, fixes and speed. */
 const LISTED = /^(feat|fix|perf)(\([^)]*\))?!?: (.+)$/;
 
@@ -57,7 +57,8 @@ export function pnpmVersion(json: string): string | undefined {
 const pnpmDependency = (json: string): string | undefined =>
   (JSON.parse(json) as { dependencies?: Record<string, string> }).dependencies?.pnpm;
 
-/** The versions the install lines of a text pin, in order: each `npx --yes tabrika@<version>`. */
+/** The versions the install lines of a text pin, in order: each `npx --yes tabrika@<version>`, or
+ * `npx.cmd` as PowerShell runs it. */
 export function pinned(text: string): string[] {
   return [...text.matchAll(PIN)].map((match) => match[2] ?? '');
 }
@@ -106,7 +107,8 @@ export interface Release {
   /** installer/package.json, when there is one. */
   installer?: string;
   changelog: string;
-  /** The files whose install lines pin a version (README.md and the skill), by path: each must pin package.json's. */
+  /** The files whose install lines pin a version (the READMEs, the install pages and the skill), by path: each must
+   * pin package.json's. */
   pins?: Record<string, string>;
   /** The branch this change merges into: its version and the files the change touches. */
   base?: { packageJson: string; changed: string[] };

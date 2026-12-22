@@ -2,8 +2,8 @@
 //   check [--base <ref>]          package.json, the manifest, CHANGELOG.md and the pin of each install line agree; with
 //                                 a base, a change that ships code has a new version (CI runs it on each pull request)
 //   bump <major|minor|patch>      the next version in package.json and the manifest, the pin of each install line in
-//                                 README.md and the skill, and its CHANGELOG.md section from the feat, fix and perf
-//                                 commits since the last tag
+//                                 the READMEs, the install pages and the skill, and its CHANGELOG.md section from
+//                                 the feat, fix and perf commits since the last tag
 //   release                       on main, after a merge: signs the tag v<version> with the release key (the
 //                                 RELEASE_SIGNING_KEY secret of the main-only `release` environment), checks it
 //                                 against release-signers.txt, pushes it and makes its GitHub release, once
@@ -36,7 +36,13 @@ const FILES = {
   changelog: 'CHANGELOG.md',
 } as const;
 /** The files whose `npx --yes tabrika@<version>` lines pin the version they install. */
-const PINNED = ['README.md', 'skills/tabrika/SKILL.md'] as const;
+const PINNED = [
+  'README.md',
+  'installer/README.md',
+  'docs/install-macos.md',
+  'docs/install-windows.md',
+  'skills/tabrika/SKILL.md',
+] as const;
 
 const read = (file: string): string => readFileSync(new URL(file, root), 'utf8');
 const write = (file: string, text: string): void => writeFileSync(new URL(file, root), text);
@@ -86,7 +92,7 @@ function bump(part: Part): number {
   write(FILES.changelog, withSection(changelog, version, date, subjects));
   for (const file of PINNED) write(file, withPins(pins[file] ?? '', version));
   console.log(
-    `version ${version}: package.json, the manifest, the installer, the install lines of ${PINNED.join(' and ')} and CHANGELOG.md. Read the new section, then commit.`,
+    `version ${version}: package.json, the manifest, the installer, the install lines of ${PINNED.join(', ')}, and CHANGELOG.md. Read the new section, then commit.`,
   );
   return 0;
 }

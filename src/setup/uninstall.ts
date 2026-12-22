@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -14,7 +15,8 @@ import {
   rmSync,
   unlinkSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { npmLine, powershellQuoted } from '../../installer/src/checks.ts';
 import { RELAY_STARTING, toolCommand } from '../cli/windows.ts';
 import { argsOf, type Command, spawnOptions, TOOLS_FILE } from '../platform/command.ts';
 import type { Env, WindowsFolders } from '../platform/system.ts';
@@ -212,11 +214,36 @@ function removeMcpServers(root: string, runner: Run, done: string[], failed: str
 const REMOVE_EXTENSION =
   "In each browser with Tabrika, open its extensions page (chrome://extensions, brave://extensions, edge://extensions) and click Remove on Tabrika's card: a browser lets only you remove an extension.";
 
+/** The code folders this command leaves: the one it runs from, and each older copy the installer set aside beside it
+ * (installer/src/release.ts, `asideOf`). */
+export function codeFolders(
+  root: string,
+  names: (folder: string) => string[] = (folder) => readdirSync(folder),
+): string[] {
+  const aside = `${basename(root)}.old-`;
+  let beside: string[] = [];
+  try {
+    beside = names(dirname(root)).filter(
+      (name) => name.startsWith(aside) && /^\d+\.\d+\.\d+/.test(name.slice(aside.length)),
+    );
+  } catch {
+    // a folder that cannot be listed names none
+  }
+  return [root, ...beside.sort().map((name) => join(dirname(root), name))];
+}
+
+/** The npm packages an install may have added, which npm alone takes away. */
+const packagesStay = (windows: boolean): string =>
+  `The npm packages stay, if you installed them. Tabrika's own installer: ${npmLine(windows, 'uninstall --global tabrika')}\nagent-browser, unless you use it elsewhere: ${npmLine(windows, 'uninstall --global agent-browser')}${windows ? '' : ' (or: brew uninstall agent-browser)'}`;
+
 /** What only the person can do, after. */
 export function leftToPerson(root: string): string[] {
   return [
     REMOVE_EXTENSION,
-    `The code folder stays: delete it with  rm -rf "${root}"`,
+    `Tabrika's code stays, as this command runs from it. Delete it with\n  rm -rf ${codeFolders(root)
+      .map((folder) => `"${folder}"`)
+      .join(' ')}`,
+    packagesStay(false),
     'If you added ~/.local/bin to your PATH for Tabrika alone, take that line out of ~/.zprofile.',
   ];
 }
@@ -318,7 +345,7 @@ export function removeWindowsParts(
     if (kind === 'run') {
       if (!relayStopped) {
         failed.push(
-          'could not stop the relay, so its start at sign-in stays: sign out and in, then run  tabrika uninstall --yes  again',
+          'could not stop the relay, so its start at sign-in stays: sign out and in, then run  tabrika.cmd uninstall --yes  again',
         );
         continue;
       }
@@ -356,16 +383,15 @@ export function removeWindowsParts(
   return { done, failed };
 }
 
-/** A path as PowerShell reads it inside single quotes, where nothing is expanded. */
-const powershellQuoted = (path: string): string => `'${path.replaceAll("'", "''")}'`;
-
 /** What only the person can do, after, on Windows. */
 export function leftToPersonOnWindows(root: string, state: string): string[] {
   const after =
-    within(root, state) && real(root) !== real(state) ? `, then  Remove-Item ${powershellQuoted(state)}` : '';
+    within(root, state) && real(root) !== real(state) ? `\n  Remove-Item -LiteralPath ${powershellQuoted(state)}` : '';
+  const folders = codeFolders(root).map(powershellQuoted).join(', ');
   return [
     REMOVE_EXTENSION,
-    `The code folder stays: delete it in PowerShell with  Remove-Item -Recurse -Force ${powershellQuoted(root)}${after}`,
+    `Tabrika's code stays, as this command runs from it. Delete it in PowerShell with\n  Remove-Item -Recurse -Force -LiteralPath ${folders}${after}`,
+    packagesStay(true),
     'Open a new terminal: one open now keeps the PATH it started with.',
   ];
 }

@@ -13,6 +13,8 @@ import {
   watchCardTabs,
   writeTabs,
 } from './allow-tabs.js';
+import { BlankPages, STEP } from './blank.js';
+import { isBlank } from './blank-address.js';
 import { BUILD } from './build.js';
 import { DeviceAllows } from './device-allows.js';
 import { Devices, devicesFailed } from './device-door.js';
@@ -130,13 +132,18 @@ const RETRY_MAX_MS = 30_000;
 const RECONNECT_ALARM = 'reconnect';
 /** chrome.storage.local key: which agent owns each tab (see Owners). Local, so an extension reload keeps it. */
 const OWNERS_KEY = 'owners';
-/** Tabs the debugger can attach to. */
-const DEBUGGABLE = /^(https?|file):|^about:blank$/;
+/** Whether the debugger can attach to a tab at this address. */
+const debuggable = (url: string): boolean => /^(https?|file):/.test(url) || isBlank(url);
 
 let port: chrome.runtime.Port | undefined;
 let retryMs = RETRY_MIN_MS;
 /** The tabs this extension's debugger is attached to. */
 const attached = new Set<number>();
+/** What keeps every page an agent works in away from the extension's own origin (blank.ts). */
+const blanks = new BlankPages(
+  (session, method, params) => chrome.debugger.sendCommand(session, method, params),
+  chrome.runtime.getURL(''),
+);
 /** The attach or detach running on each tab: one at a time, so they never cross. */
 const tabTurns = new Map<number, Promise<void>>();
 /** The active tab of each window, to give the focus back when a page in an agent tab opens a tab in front. */
@@ -395,7 +402,7 @@ function listTargets(): Promise<Target[]> {
     const tabsById = new Map(tabs.map((tab) => [tab.id, tab]));
     return infos.flatMap((info) => {
       const tab = info.tabId === undefined ? undefined : tabsById.get(info.tabId);
-      return tab && DEBUGGABLE.test(urlOf(tab)) ? [toTarget(info, tab, owners)] : [];
+      return tab && debuggable(urlOf(tab)) ? [toTarget(info, tab, owners)] : [];
     });
   });
 }
@@ -514,9 +521,11 @@ function writeOwners(owners: Owners): Promise<void> {
   return chrome.storage.local.set({ [OWNERS_KEY]: owners });
 }
 
-/** Where the tab is, or is going: a tab still loading its first page has an empty url and a pendingUrl. */
+/** Where the tab is, or is going: a tab still loading its first page has an empty url and a pendingUrl, and one at the
+ * step on the way to a blank page is going there (blank.ts). */
 function urlOf(tab: chrome.tabs.Tab): string {
-  return tab.pendingUrl || tab.url || '';
+  const url = tab.pendingUrl || tab.url || '';
+  return url === STEP ? 'about:blank' : url;
 }
 
 function idOf(tab: chrome.tabs.Tab): number {
@@ -559,11 +568,27 @@ async function attach(tabId: number): Promise<Target> {
     await firstPage(tabId);
     if (await isAgentTab(tabId)) await clearForeignFrames(tabId);
     await attachWithin(chrome.debugger, tabId, endLateAttach(tabId));
+    await offOwnPage(tabId);
     attached.add(tabId);
     home.moved();
     void quietDownloads();
   });
   return targetOf(tabId);
+}
+
+/** The debugger just came on the tab: before any command runs there, an agent's tab is moved off a blank page at the
+ * extension's own origin, and from any other page of that origin, or a tab of the person's, the debugger leaves
+ * (blank.ts). */
+async function offOwnPage(tabId: number): Promise<void> {
+  try {
+    const [targets, tab] = await Promise.all([chrome.debugger.getTargets(), chrome.tabs.get(tabId)]);
+    const main = targets.find((target) => target.tabId === tabId)?.id;
+    await blanks.attached(tabId, main, urlOf(tab), ownerOf(tab, await readOwners()) !== undefined);
+  } catch (error) {
+    blanks.detached(tabId);
+    await within(chrome.debugger.detach({ tabId }), DEBUGGER_LIMIT_MS, 'leaving the tab').catch(() => {});
+    throw error;
+  }
 }
 
 async function isAgentTab(tabId: number): Promise<boolean> {
@@ -677,6 +702,7 @@ function reattach(tabId: number): void {
       try {
         await clearForeignFrames(tabId);
         await attachWithin(chrome.debugger, tabId, endLateAttach(tabId));
+        await offOwnPage(tabId);
         attached.add(tabId);
         home.moved();
         void quietDownloads();
@@ -730,12 +756,13 @@ function firstPage(tabId: number): Promise<void> {
 function onFirstPage(tab: chrome.tabs.Tab): boolean {
   if (tab.pendingUrl !== undefined && tab.pendingUrl !== '') return false;
   const url = tab.url ?? '';
-  return url !== '' && (url !== 'about:blank' || tab.status === 'complete');
+  return url !== '' && (!isBlank(url) || tab.status === 'complete');
 }
 
 function detach(tabId: number): Promise<void> {
   return inTabTurn(tabId, async () => {
     if (!attached.delete(tabId)) return;
+    blanks.detached(tabId);
     home.moved();
     agentDownloads.dropTab(tabId);
     void quietDownloads();
@@ -758,11 +785,7 @@ async function command({ tabId, sessionId, method, params }: Command): Promise<u
     await tabTurns.get(tabId);
     if (!attached.has(tabId)) throw new Error(`tabrika: the debugger is not attached to tab ${tabId}`);
     try {
-      return await chrome.debugger.sendCommand(
-        sessionId === undefined ? { tabId } : { tabId, sessionId },
-        method,
-        params,
-      );
+      return await blanks.command(tabId, sessionId, method, params);
     } catch (error) {
       const reattaching = !attached.has(tabId) && tabTurns.has(tabId);
       if (tries > 0 || sessionId !== undefined || method.startsWith('Input.') || !reattaching) throw error;
@@ -785,6 +808,7 @@ async function detachLeftovers(): Promise<void> {
 
 chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
   if (tabId === undefined || !attached.has(tabId)) return;
+  if (!blanks.heard(tabId, sessionId, method, params as Record<string, unknown> | undefined)) return;
   if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress') agentDownload(tabId, method, params);
   send({
     event: 'cdp',
@@ -797,6 +821,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
 
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   if (tabId === undefined || !attached.delete(tabId)) return;
+  blanks.detached(tabId);
   home.moved();
   agentDownloads.dropTab(tabId);
   void quietDownloads();
@@ -942,7 +967,7 @@ async function tabCreated(tab: chrome.tabs.Tab, personsTab: number | undefined):
       }
       if (!scoped) await adopt(agent, tab);
     }
-    if (!scoped && DEBUGGABLE.test(urlOf(tab))) await report('tabCreated', idOf(tab));
+    if (!scoped && debuggable(urlOf(tab))) await report('tabCreated', idOf(tab));
   } catch (error) {
     console.warn('tabrika: new tab not reported:', error);
   }
@@ -955,7 +980,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
     void keepPersonsTab(tab);
   }
   if (change.url === undefined && change.title === undefined && change.groupId === undefined) return;
-  if (!DEBUGGABLE.test(urlOf(tab))) return;
+  if (!debuggable(urlOf(tab))) return;
   report('tabUpdated', tabId).catch((error: unknown) => console.warn('tabrika: tab change not reported:', error));
 });
 
@@ -2033,7 +2058,7 @@ async function giveTab(tabId: number, agent: string): Promise<void> {
   try {
     const tab = await chrome.tabs.get(tabId);
     await adopt(agent, tab);
-    if (DEBUGGABLE.test(urlOf(tab))) await report('tabCreated', tabId);
+    if (debuggable(urlOf(tab))) await report('tabCreated', tabId);
   } catch (error) {
     console.warn('tabrika: a new tab of a pairing was not given to its agent:', error);
   }

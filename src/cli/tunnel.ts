@@ -60,6 +60,7 @@ import {
   type PairOptions,
   type RemoteTokenFile,
   readTokenFile,
+  runWith,
   tokenFileProblem,
   updateTokenFile,
   validLength,
@@ -582,7 +583,7 @@ async function makeRemotePairing(
       'Use it only once the person says their page showed the same number: a link someone else took first pairs with them, not with the person.',
     );
   } else afterProof(proof, shown, keyFor(), io);
-  io.out(`Run it with TABRIKA_TOKEN_FILE='${path}' tabrika <command>, or tabrika --token-file '${path}' <command>.`);
+  io.out(runWith(path));
   return 0;
 }
 

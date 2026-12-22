@@ -8,6 +8,7 @@ import { after, describe, it } from 'node:test';
 import { asideOf, ownPnpmEnv, pnpmBeside, unfinishedCopy, versionIn } from '../installer/src/release.ts';
 import {
   type Checked,
+  nodeProblem,
   ownPnpmLine,
   type Ran,
   type Start,
@@ -15,7 +16,7 @@ import {
   startError,
   startOf,
   stoppedLine,
-  toolsProblem,
+  toolsProblems,
 } from '../installer/src/starts.ts';
 import { system32, type Tool, type ToolRun } from '../installer/src/windows.ts';
 import { system32 as system32OfTheApp } from '../src/platform/system.ts';
@@ -62,44 +63,64 @@ const tools = (answers: Partial<Record<'git' | 'pnpm' | 'agent-browser', Start>>
   { name: 'agent-browser', tool, start: answers['agent-browser'] ?? running('agent-browser 0.45.1') },
 ];
 const absent: Start = { is: 'absent' };
-const problemOf = (windows: boolean, checked: Checked[]) => toolsProblem(windows, checked, '10.34.6');
+const problemsOf = (windows: boolean, checked: Checked[]) => toolsProblems(windows, checked, '10.34.6');
+/** The one problem of these tools, or none. */
+const problemOf = (windows: boolean, checked: Checked[]): string | undefined => {
+  const problems = problemsOf(windows, checked);
+  assert.ok(problems.length < 2, problems.join('\n'));
+  return problems[0];
+};
 
 describe("the installer's tools", () => {
   it('names on a Mac the Homebrew packages to install first, an agent-browser older than 0.45 included', () => {
     assert.equal(problemOf(false, tools({})), undefined);
-    assert.equal(
-      problemOf(false, tools({ git: absent, 'agent-browser': absent })),
-      'install these first, then run this again:\n  brew install git agent-browser',
-    );
-    assert.match(problemOf(false, tools({ 'agent-browser': running('agent-browser 0.44.2') })) ?? '', /agent-browser$/);
+    const both = problemOf(false, tools({ git: absent, 'agent-browser': absent })) ?? '';
+    assert.match(both, /^ {2}brew install git agent-browser$/m);
+    // a Mac without Homebrew is not left with a command it does not have
+    assert.match(both, /No Homebrew\? Get it at https:\/\/brew\.sh first/);
+    const old = problemOf(false, tools({ 'agent-browser': running('agent-browser 0.44.2') })) ?? '';
+    assert.match(old, /^ {2}brew install agent-browser$/m);
     assert.equal(problemOf(false, tools({ 'agent-browser': running('agent-browser 0.45.0') })), undefined);
     // Apple's own `git` answers with an error until its tools are installed: there is no git yet
     const appleGit: Start = { is: 'stopped', said: 'xcode-select: note: No developer tools were found' };
-    assert.match(problemOf(false, tools({ git: appleGit })) ?? '', /brew install git$/);
+    assert.match(problemOf(false, tools({ git: appleGit })) ?? '', /brew install git$/m);
   });
 
   it('names on a PC Git for Windows and the npm package, never Homebrew', () => {
-    const all = problemOf(true, tools({ git: absent, 'agent-browser': absent })) ?? '';
-    assert.equal(
-      all,
-      'install these first, then run this again:\n  Git for Windows: https://git-scm.com/download/win\n  npm install --global agent-browser   (npm comes with Node)',
-    );
+    const all = problemsOf(true, tools({ git: absent, 'agent-browser': absent })).join('\n');
+    assert.match(all, /Git for Windows.*https:\/\/git-scm\.com\/download\/win/);
+    // PowerShell does not run npm's own script by default, and runs its .cmd
+    assert.match(all, /^ {2}npm\.cmd install --global agent-browser$/m);
+    assert.doesNotMatch(all, /brew/i);
     assert.doesNotMatch(problemOf(true, tools({ 'agent-browser': absent })) ?? '', /Git for Windows/);
   });
 
   it('asks for the pnpm Node runs, by its version, when this package has none that runs', () => {
-    assert.match(
-      problemOf(true, tools({ pnpm: absent })) ?? '',
-      /^install these first, then run this again:\n {2}npm install --global pnpm@10\.34\.6 /,
+    assert.match(problemOf(true, tools({ pnpm: absent })) ?? '', /^ {2}npm\.cmd install --global pnpm@10\.34\.6$/m);
+    assert.match(problemOf(false, tools({ pnpm: absent })) ?? '', /brew install pnpm$/m);
+  });
+
+  it('says every tool at once: what is not here, and what is here and does not start', () => {
+    const stopped: Start = { is: 'stopped', said: 'it ended with 1' };
+    const [missing = '', broken = '', ...rest] = problemsOf(
+      true,
+      tools({ git: stopped, 'agent-browser': absent }, { file: 'C:\\Git\\cmd\\git.exe', prefix: [] }),
     );
-    assert.match(problemOf(false, tools({ pnpm: absent })) ?? '', /brew install pnpm$/);
+    assert.deepEqual(rest, []);
+    assert.match(missing, /install --global agent-browser/);
+    assert.match(broken, /^git is installed .* did not start/);
+  });
+
+  it('says where the Node it needs is, when this one is too old', () => {
+    assert.match(nodeProblem('22.11.0') ?? '', /24 or later.*22\.11\.0.*Install Node 24 from https:\/\/nodejs\.org/);
+    for (const version of ['24.0.0', '25.1.0']) assert.equal(nodeProblem(version), undefined);
   });
 
   it('says a tool that is here and does not start is that, with what it printed, and how to install it again', () => {
     const tool = { file: NODE, prefix: [LAUNCHER] };
     const start = startOf(byLauncher, () => false);
     for (const [windows, again] of [
-      [true, 'npm install --global agent-browser@latest'],
+      [true, 'npm.cmd install --global agent-browser@latest'],
       [false, 'brew reinstall agent-browser (or: npm install -g agent-browser@latest)'],
     ] as const) {
       const line = problemOf(windows, tools({ 'agent-browser': start }, tool)) ?? '';
@@ -116,11 +137,11 @@ describe("the installer's tools", () => {
     );
     assert.match(
       problemOf(true, tools({ pnpm: stopped })) ?? '',
-      /Install it again: npm install --global pnpm@10\.34\.6$/,
+      /Install it again: npm\.cmd install --global pnpm@10\.34\.6$/,
     );
     assert.equal(
       stoppedLine('agent-browser', { file: 'agent-browser', prefix: [] }, 'it ended with 1.', true),
-      'agent-browser is installed and did not start: it ended with 1. Install it again: npm install --global agent-browser@latest',
+      'agent-browser is installed and did not start: it ended with 1. Install it again: npm.cmd install --global agent-browser@latest',
       'a tool run by its name says no path',
     );
   });
@@ -131,11 +152,11 @@ describe("the installer's tools", () => {
     const git = { file: 'C:\\old\\git.exe', prefix: [] };
     const line = problemOf(true, tools({ git: blocked, 'agent-browser': blocked }, git)) ?? '';
     assert.match(line, /^git is installed \(C:\\old\\git\.exe\), and Windows' Smart App Control blocks it: /);
-    assert.match(line, /Install Git for Windows, from https:\/\/git-scm\.com\S+, in its place, then run this again/);
+    assert.match(line, /Install Git for Windows, from https:\/\/git-scm\.com\S+, in its place/);
     // nobody has seen that one start there: its own DLLs are not signed
     assert.match(line, /If Windows blocks that one too, Tabrika cannot be installed on this PC yet/);
     const pnpm = problemOf(true, tools({ pnpm: blocked })) ?? '';
-    assert.match(pnpm, /Install one that Node runs in its place, .*: npm install --global pnpm@10\.34\.6$/);
+    assert.match(pnpm, /Install one that Node runs in its place: npm\.cmd install --global pnpm@10\.34\.6$/);
     for (const said of [line, pnpm]) assert.doesNotMatch(said, /turn|unblock|administrator/i);
   });
 });

@@ -1,46 +1,189 @@
 // `tabrika install [browser]`: sets Tabrika up on this Mac or PC (the relay, the host, the command and the skill), then
 // walks the person through the one step a browser keeps for itself. Chrome refuses an extension added by a script, a
 // flag or a policy on a computer no company manages, so the person loads it once per browser; every update after that
-// loads by itself (src/update). The Windows browser steps are in ./windows.ts.
+// loads by itself (src/update). What is asked before the first change, and the clicks, are the installer's own
+// (installer/src/checks.ts, browsers.ts); how a browser is opened on Windows is in ./windows.ts.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type Browser, clicks, FILE_ACCESS } from '../../installer/src/browsers.ts';
+import { portProblem, portTaken } from '../../installer/src/checks.ts';
 import { spawnOptions } from '../platform/command.ts';
-
-/** The browsers `tabrika install` knows, by the name agents give `TABRIKA_BROWSER`. */
-export const INSTALLABLE: Readonly<Record<string, { app: string; page: string }>> = {
-  chrome: { app: 'Google Chrome', page: 'chrome://extensions' },
-  brave: { app: 'Brave Browser', page: 'brave://extensions' },
-  edge: { app: 'Microsoft Edge', page: 'edge://extensions' },
-};
+import type { Config } from '../relay/config.ts';
+import { relayAnswers } from '../relay/start.ts';
+import { BLOCKED_INSTALL } from './agent-browser.ts';
 
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const EXTENSION_FOLDER = fileURLToPath(new URL('../../extension', import.meta.url));
 
 /** Runs setup in the code folder `root`, this one unless a test gives its own: builds the extension, installs the host
  * and the skill, restarts the relay. Its script (scripts/setup.ts) runs with this Node, and no pnpm: the person's could
- * fetch another version of itself to run, a program Windows' Smart App Control may not start. Whether it worked. */
+ * fetch another version of itself to run, a program Windows' Smart App Control may not start. It is told that an
+ * install runs it, which says the rest itself. Whether it worked. */
 export function setup(root: string = ROOT): boolean {
   const script = join(root, 'scripts', 'setup.ts');
-  return spawnSync(process.execPath, [script], spawnOptions({ cwd: root, stdio: 'inherit' })).status === 0;
+  return (
+    spawnSync(process.execPath, [script, '--installing'], spawnOptions({ cwd: root, stdio: 'inherit' })).status === 0
+  );
 }
 
-export function isInstalled(app: string): boolean {
-  return existsSync(`/Applications/${app}.app`) || existsSync(`${process.env.HOME}/Applications/${app}.app`);
+/** Whether the program on the port is the relay launchd keeps on a Mac: the process of its job (`job`, its domain and
+ * label) is one that listens there. A job that is only loaded proves nothing: it may be waiting for that very port. */
+export function launchdHolds(
+  port: number,
+  job: string,
+  ask: (file: string, args: string[]) => string = (file, args) =>
+    spawnSync(file, args, spawnOptions({ encoding: 'utf8' })).stdout ?? '',
+): boolean {
+  const pid = /^\s*pid = (\d+)$/m.exec(ask('launchctl', ['print', job]))?.[1];
+  if (pid === undefined) return false;
+  return ask('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])
+    .split('\n')
+    .includes(pid);
 }
 
-/** Opens the browser's extensions page with the extension's folder on the clipboard, and says what to click. */
-/** Opens the browser's extensions page, in the given profile's window when one is named (its folder name, e.g.
- * "Profile 1", as chrome://version shows it under "Profile Path"). */
-export function openExtensionsPage({ app, page }: { app: string; page: string }, profile?: string): void {
+/** Why the relay cannot have its port, or undefined: no program is on it, or one that setup restarts, this person's own
+ * relay (it proves it holds the token) or, on a Mac, the one launchd keeps (`kept`), however old. */
+export async function portHeld(
+  port: number,
+  config: Config | undefined,
+  {
+    windows,
+    kept = () => false,
+    taken = portTaken,
+    ours = relayAnswers,
+  }: {
+    windows: boolean;
+    kept?: () => boolean;
+    taken?: (port: number) => Promise<boolean>;
+    ours?: (config: Config) => Promise<boolean>;
+  },
+): Promise<string | undefined> {
+  if (!(await taken(port))) return undefined;
+  if ((config !== undefined && (await ours(config))) || kept()) return undefined;
+  return portProblem(port, windows);
+}
+
+/** What the person clicks, and that it is for once. */
+export const steps = (browser: Browser, windows: boolean, folder: string = EXTENSION_FOLDER): string =>
+  [
+    ...clicks({ windows, app: browser.app, page: browser.page, folder }),
+    'This is the only time: from now on Tabrika updates itself.',
+  ].join('\n');
+
+/** Opens the browser's extensions page with the extension's folder on the clipboard, in the given profile's window when
+ * one is named (its folder name, e.g. "Profile 1", as chrome://version shows it under "Profile Path"), and says what to
+ * click there. */
+export function openExtensionsPage(browser: Browser, profile?: string): void {
+  const { app, page } = browser;
   spawnSync('pbcopy', spawnOptions({ input: EXTENSION_FOLDER }));
   if (profile === undefined) spawnSync('open', ['-a', app, page], spawnOptions());
   else spawnSync('open', ['-na', app, '--args', `--profile-directory=${profile}`, page], spawnOptions());
-  console.log(`In ${app}, on its extensions page (if it did not open, type ${page} in its address bar):
-  1. Turn on "Developer mode", top right.
-  2. Click "Load unpacked", press Cmd+Shift+G, paste with Cmd+V (the folder is on your clipboard:
-     ${EXTENSION_FOLDER}), press Enter, then click "Select".
-  3. On the Tabrika card, click "Details" and turn on "Allow access to file URLs".
-This is the only time: from now on Tabrika updates itself.`);
+  console.log(`In ${app}:\n${steps(browser, false)}`);
+}
+
+/** How long `tabrika install` waits for the person to load the extension. */
+export const INSTALL_WAIT_MS = 10 * 60_000;
+const MINUTE = 60_000;
+
+export interface Wait {
+  app: string;
+  /** The version the wait is for: this folder's. */
+  version: string;
+  /** The version of the extension connected in this browser now ('' for one older than 0.2.0); undefined for none. */
+  connected: () => Promise<string | undefined>;
+  say: (line: string) => void;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Waits until the browser's extension is connected at this version, and says so at the start and each minute, so the
+ * person sees that it is their turn. How it ended: `ready`, or the version connected after 10 minutes, if any. */
+export async function waitForExtension({
+  app,
+  version,
+  connected,
+  say,
+  now = Date.now,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+}: Wait): Promise<{ ready: boolean; found: string | undefined }> {
+  const started = now();
+  let told = 0;
+  for (;;) {
+    const found = await connected();
+    if (found === version) return { ready: true, found };
+    const waited = now() - started;
+    if (waited >= INSTALL_WAIT_MS) return { ready: false, found };
+    if (waited >= told * MINUTE) {
+      const left = Math.ceil((INSTALL_WAIT_MS - waited) / MINUTE);
+      const minutes = `${left} minute${left === 1 ? '' : 's'}`;
+      // an older extension takes this version by itself: nothing is asked of the person
+      if (found === undefined)
+        say(
+          told === 0
+            ? `\nWaiting for you in ${app} (up to ${minutes})…`
+            : `Waiting for you in ${app} (${minutes} left)…`,
+        );
+      else say(`Waiting for ${app} to take this version by itself (up to ${minutes})…`);
+      told = Math.floor(waited / MINUTE) + 1;
+    }
+    await sleep(1000);
+  }
+}
+
+/** What an install says when the extension did not connect in time: what is missing, the clicks, and the line that goes
+ * on from here (`again`). `found`: the older version connected there, if any. */
+export function notLoaded(
+  browser: Browser,
+  { windows, version, found, again }: { windows: boolean; version: string; found: string | undefined; again: string },
+): string {
+  const { app, page } = browser;
+  const then = `Then run this again, and it goes on from here:\n  ${again}`;
+  if (found !== undefined)
+    return `tabrika: ${app} still runs Tabrika ${found || 'from before 0.2.0'}, not ${version}. Type ${page} in its address bar, and click the round arrow on the Tabrika card. ${then}`;
+  return `tabrika: the Tabrika extension was not loaded in ${app} in 10 minutes, so agents cannot use this browser yet. These clicks are still to do:\n${clicks({ windows, app, page, folder: EXTENSION_FOLDER }).join('\n')}\n${then}`;
+}
+
+/** The end of an install: what works now, the click no program can see, a first page to open, and what to do when it
+ * does not load. `line` gives a command as this terminal runs it. */
+export function installed(
+  browser: Browser,
+  {
+    key,
+    version,
+    blocked,
+    several,
+    line,
+    advice,
+  }: {
+    key: string;
+    version: string;
+    /** Smart App Control blocks agent-browser, so no agent of this computer can browse. */
+    blocked: boolean;
+    /** Other browsers are connected too. */
+    several: boolean;
+    line: (args: readonly string[]) => string;
+    /** The line for a terminal whose PATH has no `tabrika` command. */
+    advice: string | undefined;
+  },
+): string {
+  const { app } = browser;
+  const lines = [`✓ Tabrika ${version} is connected to ${app}.`, `If you have not yet: ${FILE_ACCESS}`];
+  const restart = `If no web page loads, restart ${app} once`;
+  if (blocked) return [...lines, `${restart}.`, BLOCKED_INSTALL].join('\n');
+  lines.push(
+    '',
+    'Try it. The first time, a tab asks you to click Allow: click it, then run the first line again.',
+    `  ${line(['open', 'https://example.com'])}`,
+    `  ${line(['get', 'title'])}`,
+    `${restart}, then try again.`,
+    '',
+    `Agents use your browser from their next session: one already running does not see the tabrika skill yet.`,
+  );
+  if (several)
+    lines.push(
+      `Several browsers are connected: with the variable TABRIKA_BROWSER set to ${key}, an agent uses ${app}.`,
+    );
+  if (advice !== undefined) lines.push('', advice);
+  return lines.join('\n');
 }

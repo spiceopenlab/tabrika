@@ -197,7 +197,8 @@ const rename: Move = (from, to) => {
 /** Puts the release of `repository` at `app`, checked before any of its code can run: cloned beside it without a
  * checkout and without hooks, checked, checked out, then moved into place. A copy that fails stays nowhere. `git` is
  * how git runs here (Windows: windows.ts), and `move` how the copy goes into place (Windows: tried again while an
- * antivirus holds a file). */
+ * antivirus holds a file). `failed` says which step a problem is of: only one of its `signature` says that the copy is
+ * not a release. */
 export function fetchRelease(
   {
     app,
@@ -208,7 +209,7 @@ export function fetchRelease(
     move = rename,
   }: { app: string; repository: string; signers: string; min: string; git?: Git; move?: Move },
   run: Run,
-): { tag?: string; problem?: string } {
+): { tag?: string; problem?: string; failed?: 'download' | 'signature' | 'place' } {
   const partial = `${app}.partial`;
   rmSync(partial, { recursive: true, force: true }); // an earlier run's, never checked out
   const env = envOf(tools);
@@ -230,22 +231,40 @@ export function fetchRelease(
     dirname(app),
     env,
   );
-  if (!cloned) return { problem: `git could not clone ${repository}` };
+  if (!cloned) return { failed: 'download', problem: `git could not clone ${repository}` };
   const checked = checkRelease(partial, signers, min, tools);
-  if (
-    checked.problem !== undefined ||
-    !run(tools.file, [...tools.always, 'reset', '--quiet', '--hard', 'HEAD'], partial, env)
-  ) {
+  if (checked.problem !== undefined) {
     rmSync(partial, { recursive: true, force: true });
-    return { problem: checked.problem ?? 'git could not check it out' };
+    return { failed: 'signature', problem: checked.problem };
   }
-  const moved = move(partial, app);
+  const moved = run(tools.file, [...tools.always, 'reset', '--quiet', '--hard', 'HEAD'], partial, env)
+    ? move(partial, app)
+    : 'git could not check it out';
   if (moved !== undefined) {
     rmSync(partial, { recursive: true, force: true });
-    return { problem: moved };
+    return { failed: 'place', problem: moved };
   }
   return checked;
 }
+
+/** What the installer says when the release is not in place, by the step that failed: only a copy whose signature is not
+ * right is called that. `app` is where it goes, `again` the line that tries once more. */
+export function fetchFailure(
+  { failed, problem }: { failed?: string | undefined; problem: string },
+  app: string,
+  again: string,
+): string {
+  if (failed === 'download')
+    return `Could not download Tabrika from GitHub: check your connection, then run this again. Nothing was installed.\n  ${again}`;
+  if (failed === 'signature')
+    return `the copy is not a signed release (${problem}): nothing of it ran, and it is removed. Try again later:\n  ${again}\nIf it says so again, tell us: https://github.com/spiceopenlab/tabrika/issues`;
+  return `could not put Tabrika in ${app} (${problem}). Nothing was installed. Run this again:\n  ${again}`;
+}
+
+/** Whether a Tabrika folder has its packages, all of them: pnpm writes this file last, so an install that was stopped
+ * halfway has a node_modules without it. */
+export const packagesWhole = (app: string, exists: (path: string) => boolean = existsSync): boolean =>
+  exists(join(app, 'node_modules', '.modules.yaml'));
 
 /** A version as package.json declares one: `major.minor.patch`. */
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/;

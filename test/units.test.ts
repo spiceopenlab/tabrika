@@ -4,6 +4,10 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { INSTALLABLE } from '../installer/src/browsers.ts';
+import { BLOCKED_INSTALL } from '../src/cli/agent-browser.ts';
+import { INSTALL_WAIT_MS, installed, launchdHolds, notLoaded, portHeld, waitForExtension } from '../src/cli/install.ts';
+import { otherProgram } from '../src/cli/other-program.ts';
 import { agentBrowserProblem, atLeast, pathAdvice } from '../src/cli/prerequisites.ts';
 import { type AclFiles, ELEVATED, type IcaclsRunner, type WhoamiReader } from '../src/platform/acl.ts';
 import { CdpError, parseRequest, toCdpError } from '../src/relay/cdp.ts';
@@ -18,7 +22,7 @@ import {
 } from '../src/relay/config.ts';
 import { encodeFrame, FrameReader, MAX_TO_EXTENSION } from '../src/relay/frames.ts';
 import { guardedUrl } from '../src/relay/guard.ts';
-import { makeWay } from '../src/relay/main.ts';
+import { lookWhileAgentsWork, makeWay } from '../src/relay/main.ts';
 import { eventWithoutCookies, verdict } from '../src/relay/policy.ts';
 import { Relay } from '../src/relay/relay.ts';
 import { SessionState } from '../src/relay/session-state.ts';
@@ -325,6 +329,166 @@ describe('what a Mac needs first', () => {
   });
 });
 
+describe('the wait for the clicks of an install', () => {
+  const chrome = INSTALLABLE.chrome ?? assert.fail('Chrome is known');
+
+  /** Waits on a clock of its own, where the extension's version is `at` each second; what was said, and when. */
+  async function waiting(at: (seconds: number) => string | undefined) {
+    let clock = 5_000_000;
+    const start = clock;
+    const said: { line: string; at: number }[] = [];
+    const end = await waitForExtension({
+      app: chrome.app,
+      version: '1.2.3',
+      connected: async () => at((clock - start) / 1000),
+      say: (line) => said.push({ line: line.trim(), at: (clock - start) / 1000 }),
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    return { end, said, seconds: (clock - start) / 1000 };
+  }
+
+  it('says at once that it waits for the person, then each minute how long is left', async () => {
+    const { end, said, seconds } = await waiting(() => undefined);
+    assert.deepEqual(end, { ready: false, found: undefined });
+    assert.equal(seconds, INSTALL_WAIT_MS / 1000);
+    assert.equal(said.length, 10);
+    assert.deepEqual(
+      said.map(({ at }) => at),
+      Array.from({ length: 10 }, (_, minute) => minute * 60),
+    );
+    assert.match(said[0]?.line ?? '', /^Waiting for you in Google Chrome \(up to 10 minutes\)/);
+    assert.match(said[1]?.line ?? '', /9 minutes left/);
+    assert.match(said[9]?.line ?? '', /1 minute left/);
+  });
+
+  it('ends once the extension connects at this version, and asks nothing while an older one updates itself', async () => {
+    const quick = await waiting(() => '1.2.3');
+    assert.deepEqual([quick.end.ready, quick.said.length], [true, 0], 'connected already: nothing to wait for');
+    const clicked = await waiting((seconds) => (seconds < 70 ? undefined : '1.2.3'));
+    assert.deepEqual([clicked.end.ready, clicked.seconds, clicked.said.length], [true, 70, 2]);
+    const older = await waiting((seconds) => (seconds < 5 ? '1.2.2' : '1.2.3'));
+    assert.equal(older.end.ready, true);
+    assert.doesNotMatch(older.said[0]?.line ?? '', /for you/);
+    assert.deepEqual((await waiting(() => '1.2.2')).end, { ready: false, found: '1.2.2' });
+  });
+
+  it('says after 10 minutes that the extension was never loaded, with the clicks and the line that goes on', () => {
+    const again = 'npx.cmd --yes tabrika@1.2.3 install chrome';
+    const never = notLoaded(chrome, { windows: true, version: '1.2.3', found: undefined, again });
+    assert.match(never, /extension was not loaded in Google Chrome in 10 minutes/);
+    assert.match(never, /1\. .*chrome:\/\/extensions[\s\S]*Developer mode[\s\S]*Load unpacked[\s\S]*file URLs/);
+    assert.ok(never.endsWith(`\n  ${again}`), never);
+    const older = notLoaded(chrome, { windows: true, version: '1.2.3', found: '1.2.2', again });
+    assert.match(older, /still runs Tabrika 1\.2\.2, not 1\.2\.3/);
+    assert.doesNotMatch(older, /was not loaded|Load unpacked/);
+    assert.ok(older.endsWith(`\n  ${again}`), older);
+  });
+
+  it('ends with the click no program sees, a first page to open, and what to do when it does not load', () => {
+    const line = (args: readonly string[]) => `tabrika.cmd ${args.join(' ')}`;
+    const end = { key: 'chrome', version: '1.2.3', blocked: false, several: false, line, advice: undefined };
+    const text = installed(chrome, end);
+    assert.match(text, /^✓ Tabrika 1\.2\.3 is connected to Google Chrome\./);
+    assert.doesNotMatch(text, /works in/, 'a page that opened would show that, and none did yet');
+    assert.match(text, /Allow access to file URLs/);
+    assert.match(
+      text,
+      /click Allow[\s\S]*\n {2}tabrika\.cmd open https:\/\/example\.com\n {2}tabrika\.cmd get title\n/,
+    );
+    assert.match(text, /If no web page loads, restart Google Chrome once/);
+    assert.match(text, /next session/);
+    assert.doesNotMatch(text, /TABRIKA_BROWSER/);
+    assert.match(installed(chrome, { ...end, several: true }), /TABRIKA_BROWSER set to chrome/);
+    assert.ok(installed(chrome, { ...end, advice: 'It is not on your PATH.' }).endsWith('\nIt is not on your PATH.'));
+    // no agent of this computer can open that page: the restart is said, and what works
+    const blocked = installed(chrome, { ...end, blocked: true });
+    assert.match(blocked, /restart Google Chrome once/);
+    assert.ok(blocked.endsWith(BLOCKED_INSTALL));
+    assert.doesNotMatch(blocked, /tabrika\.cmd open/);
+  });
+});
+
+describe("another program on the relay's port", () => {
+  const config: Config = { home: '/h', socketPath: '', port: 9339, token: Buffer.from(TOKEN) };
+
+  it("stops an install, and this person's own relay does not", async () => {
+    const asked: number[] = [];
+    const taken = (is: boolean) => async (port: number) => {
+      asked.push(port);
+      return is;
+    };
+    const ours = (is: boolean) => async () => is;
+    const mac = { windows: false };
+    assert.equal(await portHeld(9339, config, { ...mac, taken: taken(false), ours: ours(false) }), undefined);
+    assert.equal(await portHeld(9339, config, { ...mac, taken: taken(true), ours: ours(true) }), undefined);
+    assert.match(
+      (await portHeld(9340, config, { ...mac, taken: taken(true), ours: ours(false) })) ?? '',
+      /Another program uses port 9340[\s\S]*lsof/,
+    );
+    assert.deepEqual(asked, [9339, 9339, 9340]);
+    // with no token there is no relay of this person's
+    const never = async (): Promise<boolean> => assert.fail('nothing to prove');
+    assert.match(
+      (await portHeld(9339, undefined, { windows: true, taken: taken(true), ours: never })) ?? '',
+      /Claude desktop app[\s\S]*restart this PC/,
+    );
+    // launchd's own job is one setup restarts, however old
+    const kept = () => true;
+    assert.equal(await portHeld(9339, undefined, { ...mac, kept, taken: taken(true), ours: never }), undefined);
+  });
+
+  it('stops an install on a Mac whose relay is only loaded, and has not the port', async () => {
+    const job = 'gui/501/dev.tabrika.relay';
+    const mac = (printed: string, listening: string) => (file: string, args: string[]) => {
+      if (file === 'launchctl') {
+        assert.deepEqual(args, ['print', job]);
+        return printed;
+      }
+      assert.equal(file, '/usr/sbin/lsof');
+      assert.ok(args.includes('-iTCP:9339') && args.includes('-sTCP:LISTEN'));
+      return listening;
+    };
+    const running = `${job} = {\n\tactive count = 1\n\tstate = running\n\n\tpid = 4711\n\tlast exit code = 0\n}\n`;
+    const waiting = `${job} = {\n\tstate = spawn scheduled\n\tlast exit code = 1\n}\n`;
+    assert.equal(launchdHolds(9339, job, mac(running, '4711\n')), true, 'its process is the one that listens');
+    const another = [mac(running, '815\n'), mac(running, ''), mac(waiting, '4711\n'), mac('', '4711\n')];
+    for (const ask of another) {
+      assert.equal(launchdHolds(9339, job, ask), false);
+      const kept = () => launchdHolds(9339, job, ask);
+      const options = { windows: false, kept, taken: async () => true, ours: async () => false };
+      assert.match((await portHeld(9339, config, options)) ?? '', /Another program uses port 9339/);
+    }
+  });
+
+  it('is said with what it may be, never sent the token, and the private copy that hides the real one is named', () => {
+    const home = 'C:\\Users\\someone\\AppData\\Local\\Tabrika';
+    const none = () => undefined;
+    const mac = otherProgram(9339, { windows: false, home: '/h' }, () => assert.fail('a Mac has no such copy'));
+    const windows = otherProgram(9339, { windows: true, home }, none);
+    for (const line of [mac, windows]) {
+      assert.match(line, /^tabrika: another program answers on port 9339; it is not sent the token\./);
+      assert.match(line, /second copy of Tabrika with another token/);
+    }
+    assert.match(mac, /lsof/);
+    assert.match(windows, /Claude desktop app keeps a private copy[\s\S]*Get-NetTCPConnection -LocalPort 9339/);
+    const folder = "C:\\Users\\o'neil\\AppData\\Local\\Packages\\Claude_x\\LocalCache\\Local\\Tabrika";
+    const copied = otherProgram(9339, { windows: true, home }, () => ({ app: 'Claude_x', folder }));
+    assert.match(copied, /this app \(Claude_x\) keeps a private copy of Tabrika's folder, with an old token/);
+    const rename = (from: string, to: string) => `\n  Rename-Item -LiteralPath '${from}' -NewName '${to}'`;
+    assert.ok(copied.endsWith(rename(folder.replace("'", "''"), 'Tabrika.private-old')), copied);
+    assert.match(copied, /with this line, then run your command again:/);
+    // a folder TABRIKA_HOME names may hold a quote in its own name too
+    const quoted = otherProgram(9339, { windows: true, home }, () => ({ app: 'x', folder: "D:\\Ann's [new]" }));
+    assert.ok(quoted.endsWith(rename("D:\\Ann''s [new]", "Ann''s [new].private-old")), quoted);
+    // a paired agent has no folder of this computer's
+    const paired = otherProgram(9339, { windows: true, home, paired: true }, () => assert.fail('not asked'));
+    assert.equal(paired, 'tabrika: another program answers on port 9339; it is not sent the token.');
+  });
+});
+
 describe('the extension link by system', () => {
   it("is the socket on macOS and loopback TCP on Windows, whose port the relay saves in Tabrika's folder", () => {
     const home = mkdtempSync(join(tmpdir(), 'tabrika-'));
@@ -603,6 +767,52 @@ describe("the relay's life", () => {
       child.kill();
       await first.stop();
     }
+  });
+
+  it('looks for a newer release while agents work on Windows, where a command in a packaged app cannot', () => {
+    assert.deepEqual(lookWhileAgentsWork('/h', 'darwin', { app: () => assert.fail('a command does it on a Mac') }), {});
+    let probes = 0;
+    const outside = () => {
+      probes++;
+      return undefined;
+    };
+    const looked: string[][] = [];
+    const { apart, onWork } = lookWhileAgentsWork('/h', 'win32', {
+      app: outside,
+      look: (home, system, { app } = {}) => {
+        assert.equal(app?.(), undefined, 'the look asks nothing again');
+        return looked.push([home, system]) > 2;
+      },
+    });
+    onWork?.();
+    onWork?.();
+    assert.equal(apart, undefined);
+    assert.deepEqual(looked, [
+      ['/h', 'win32'],
+      ['/h', 'win32'],
+    ]);
+    assert.equal(probes, 1, 'once for this relay, not at every look');
+    // a look that fails (a full disk) never stops the relay
+    const failing = lookWhileAgentsWork('/h', 'win32', {
+      app: outside,
+      look: () => {
+        throw new Error('ENOSPC');
+      },
+    });
+    assert.doesNotThrow(() => failing.onWork?.());
+  });
+
+  it('started inside a packaged app looks for no release, and says so once in its log and in its status', (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, 'log', (...parts: unknown[]) => void lines.push(parts.join(' ')));
+    const options = lookWhileAgentsWork('/h', 'win32', {
+      app: () => 'Claude_x',
+      look: () => assert.fail('it looks for none'),
+    });
+    t.mock.restoreAll();
+    assert.deepEqual(options, { apart: 'Claude_x' });
+    assert.equal(lines.length, 1, lines.join('\n'));
+    assert.match(lines[0] ?? '', /\(Claude_x\).*no update.*Sign out of Windows and in again.*`tabrika\.cmd update`/);
   });
 
   it('a relay that makes way for newer code starts its replacement, which answers once the old one is gone', async () => {

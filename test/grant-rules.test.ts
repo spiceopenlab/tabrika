@@ -673,10 +673,12 @@ describe("which tabs are the pairing's (AT16)", () => {
       { setRules: { id: ID, tabIds: [7, NEW_TAB] } },
       { navigate: { tabId: NEW_TAB, url: 'https://crm.example.com/a' } },
     ]);
-    assert.deepEqual(tabPlan({ kind: 'create', id: ID, url: 'about:blank' }, [start]), [
-      { create: 'about:blank' },
-      { setRules: { id: ID, tabIds: [7, NEW_TAB] } },
-    ]);
+    // at a blank page already, whatever its form: the extension sends no tab to one (blank.ts)
+    for (const url of ['about:blank', 'about:blank#top'])
+      assert.deepEqual(tabPlan({ kind: 'create', id: ID, url }, [start]), [
+        { create: 'about:blank' },
+        { setRules: { id: ID, tabIds: [7, NEW_TAB] } },
+      ]);
   });
 
   it('refuses a new tab off the sites, or for a pairing it does not hold', () => {
@@ -747,6 +749,8 @@ describe("which tabs are the pairing's (AT16)", () => {
     const sites = [{ host: 'crm.example.com', write: false }];
     for (const url of [
       'about:blank',
+      'about:blank#top',
+      'about:blank?x',
       'https://crm.example.com/',
       'http://app.crm.example.com/x',
       'https://CRM.example.com./',
@@ -757,6 +761,7 @@ describe("which tabs are the pairing's (AT16)", () => {
       'https://notcrm.example.com/',
       'https://crm.example.com@evil.example.org/',
       'data:text/html,x',
+      'about:srcdoc',
       'file:///etc/hosts',
       'javascript:1',
       'chrome-extension://abc/page/pair.html',

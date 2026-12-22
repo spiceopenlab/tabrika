@@ -41,8 +41,8 @@ import {
   spawnOptions,
   writeTools,
 } from '../platform/command.ts';
-import { type Env, envValue, homeFor, isDrivePath, type System, systemOf, windowsFolders } from '../platform/system.ts';
-import { clipboardRun, powershellExe, type Run, regExe } from '../platform/windows.ts';
+import { type Env, homeFor, isDrivePath, type System, systemOf, windowsFolders } from '../platform/system.ts';
+import { clipboardRun, powershellExe, type Run } from '../platform/windows.ts';
 import { outside } from '../setup/windows.ts';
 
 /** The PATH a tool is looked for in: its full-path folders, without a project's `node_modules\.bin`, which pnpm and npx
@@ -185,81 +185,7 @@ export function prepareFolders(env: Env, profile: string = homedir()): string | 
   return makePrivateFolders(root.toLowerCase() === home.toLowerCase() ? [root] : [root, home], profile, sid);
 }
 
-// The browsers on Windows.
-
-/** Each browser `tabrika install` knows: its program, and the folder it installs in under %ProgramFiles%,
- * %ProgramFiles(x86)% or, for one person alone, %LOCALAPPDATA%. */
-export const WINDOWS_BROWSERS: Readonly<Record<string, { exe: string; folder: string }>> = {
-  chrome: { exe: 'chrome.exe', folder: 'Google\\Chrome\\Application' },
-  brave: { exe: 'brave.exe', folder: 'BraveSoftware\\Brave-Browser\\Application' },
-  edge: { exe: 'msedge.exe', folder: 'Microsoft\\Edge\\Application' },
-};
-
-/** Where Windows keeps the full path of each program installed: per person under HKCU, for everyone under HKLM. */
-export const APP_PATHS = 'Software\\Microsoft\\Windows\\CurrentVersion\\App Paths';
-
-export type Hive = 'HKCU' | 'HKLM';
-
-/** reg's arguments that print a program's App Paths value. */
-export function appPathArgs(hive: Hive, exe: string): string[] {
-  return ['query', `${hive}\\${APP_PATHS}\\${exe}`, '/ve'];
-}
-
-/** The default value `reg query … /ve` printed, unquoted and with its variables expanded; undefined when it printed
- * none. The value's label is in the system's language, so the line is found by its type. */
-export function regDefault(output: string, env: Env): string | undefined {
-  for (const line of output.split(/\r?\n/)) {
-    const value = /\sREG_(?:EXPAND_)?SZ\s+(.*\S)\s*$/.exec(line)?.[1];
-    if (value === undefined) continue;
-    return value.replace(/^"(.*)"$/, '$1').replace(/%([^%]+)%/g, (whole, name: string) => envValue(env, name) ?? whole);
-  }
-  return undefined;
-}
-
-/** Reads a program's App Paths value with reg.exe. */
-export type AppPathReader = (hive: Hive, exe: string) => string | undefined;
-
-export function appPathReader(env: Env): AppPathReader {
-  return (hive, exe) => {
-    const result = spawnSync(regExe(env), appPathArgs(hive, exe), spawnOptions({ encoding: 'utf8', timeout: 10_000 }));
-    return result.status === 0 ? regDefault(result.stdout, env) : undefined;
-  };
-}
-
-/** Where a browser may be, in the order tried: App Paths under HKCU, then HKLM, then its usual folders. */
-export function browserCandidates(key: string, env: Env, readAppPath: AppPathReader): string[] {
-  const browser = Object.hasOwn(WINDOWS_BROWSERS, key) ? WINDOWS_BROWSERS[key] : undefined;
-  if (browser === undefined) return [];
-  const found: string[] = [];
-  for (const hive of ['HKCU', 'HKLM'] as const) {
-    const path = readAppPath(hive, browser.exe);
-    if (path !== undefined) found.push(path);
-  }
-  for (const variable of ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA']) {
-    const base = envValue(env, variable);
-    if (base !== undefined && isDrivePath(base)) found.push(win32.join(base, browser.folder, browser.exe));
-  }
-  return found;
-}
-
-const fileThere = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
-
-/** The browser's program on this PC: the first place tried that is a full path to its `.exe` and is a file. */
-export function findBrowser(
-  key: string,
-  env: Env,
-  {
-    readAppPath = appPathReader(env),
-    isFile = fileThere,
-  }: { readAppPath?: AppPathReader; isFile?: (path: string) => boolean } = {},
-): string | undefined {
-  const exe = Object.hasOwn(WINDOWS_BROWSERS, key) ? WINDOWS_BROWSERS[key]?.exe : undefined;
-  for (const candidate of browserCandidates(key, env, readAppPath)) {
-    const path = win32.normalize(candidate);
-    if (isDrivePath(path) && win32.basename(path).toLowerCase() === exe && isFile(path)) return path;
-  }
-  return undefined;
-}
+// The browsers on Windows (installer/src/browsers.ts finds them).
 
 /** A profile's folder name, as chrome://version shows it ("Default", "Profile 1"): none holds a quote or a slash. */
 const PROFILE = /^[^"\\/\r\n\0]+$/;
@@ -284,20 +210,10 @@ export function openBrowserRun(exe: string, profile: string | undefined, env: En
   };
 }
 
-/** What the person does in the browser on Windows, where the page's address is typed. */
-export function windowsSteps(app: string, page: string, folder: string): string {
-  return `In ${app} (it opens on your profile; if it did not, open it), click the address bar, type ${page} and press Enter. Then:
-  1. Turn on "Developer mode", top right.
-  2. Click "Load unpacked", paste the folder in the dialog's address bar with Ctrl+V (it is on your clipboard:
-     ${folder}), press Enter, then click "Select Folder".
-  3. On the Tabrika card, click "Details" and turn on "Allow access to file URLs".
-This is the only time: from now on Tabrika updates itself.`;
-}
-
-/** Puts the extension's folder on the clipboard, opens the browser on the profile, and says what to type and click. */
+/** Puts the extension's folder on the clipboard, opens the browser on the profile, and says what to type and click
+ * there (`steps`). */
 export function openExtensionsPageOnWindows(
-  { app, page, exe }: { app: string; page: string; exe: string },
-  folder: string,
+  { exe, folder, steps }: { exe: string; folder: string; steps: string },
   profile: string | undefined,
   env: Env = process.env,
 ): void {
@@ -306,7 +222,7 @@ export function openExtensionsPageOnWindows(
     if (typeof run === 'string') console.error(run);
     else spawnSync(run.file, run.args, spawnOptions({ env: run.env, stdio: 'ignore', timeout: 20_000 }));
   }
-  console.log(windowsSteps(app, page, folder));
+  console.log(steps);
 }
 
 // Files that hold a secret: a pairing's token file and its tunnel's. A mode hides nothing on Windows, so such a file is

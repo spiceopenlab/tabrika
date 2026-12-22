@@ -3,6 +3,7 @@
 // paired agent gets the same list on the sites the person kept on its card, less what grant.ts names (traces), and from
 // 0.18.0 its sites' permissions too (permissions.ts); the checks there and in cookies.ts (cookies and site data, from
 // 0.16.0), and the browser's own rules (the extension), hold it to those sites.
+import { isBlank } from '../../extension/src/blank-address.ts';
 import type { Site } from '../../extension/src/protocol.ts';
 import { SITE_DATA_METHODS } from './cookies.ts';
 import { PERMISSION_METHODS } from './permissions.ts';
@@ -139,7 +140,8 @@ export function verdict(method: string, scope: 'browser' | 'tab' = 'browser'): V
   return ALLOWED.has(method) ? 'run' : 'unknown';
 }
 
-const WEB = /^(https?:\/\/|about:blank$)/i;
+/** A web address, or a blank page's. */
+const isWeb = (url: unknown): boolean => typeof url === 'string' && (/^https?:\/\//i.test(url) || isBlank(url));
 
 /** For an agent limited to the web (the MCP server's): why the command is refused, or undefined. It opens and loads only
  * web addresses (never file:, so it reads no file of the Mac through the browser) and puts no file of the Mac in a form. */
@@ -148,9 +150,23 @@ export function webOnlyRefusal(method: string, params: Record<string, unknown>):
   if (method !== 'Target.createTarget' && method !== 'Page.navigate') return undefined;
   const url = params.url;
   if (method === 'Target.createTarget' && (url === undefined || url === '')) return undefined;
-  return typeof url === 'string' && WEB.test(url)
-    ? undefined
-    : 'tabrika: this agent opens web addresses only (http, https)';
+  return isWeb(url) ? undefined : 'tabrika: this agent opens web addresses only (http, https)';
+}
+
+/** While the extension in the browser is older than the relay, for every agent: why the command is refused, or undefined.
+ * Only from this version on is the blank page a tab goes to as powerless as a new tab's (extension/src/blank.ts), so an
+ * older one's tabs go to none. The extension takes the new code by itself once no agent is at work. */
+export function olderExtensionRefusal(method: string, params: Record<string, unknown>): string | undefined {
+  if (method !== 'Page.navigate' || typeof params.url !== 'string') return undefined;
+  try {
+    if (new URL(params.url).protocol !== 'about:') return undefined;
+  } catch {
+    return undefined; // not an address the browser opens
+  }
+  return (
+    'tabrika: a tab goes to a blank page once the Tabrika extension in this browser has updated, which it does by ' +
+    'itself when no agent is at work; open a new tab instead'
+  );
 }
 
 /** An extension's own page, or a relay's pairing link (`/pair/…` on 127.0.0.1 or localhost, any port). */

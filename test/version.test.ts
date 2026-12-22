@@ -117,6 +117,10 @@ describe('versions', () => {
       `Run \`npx --yes tabrika@${pin} guide\`.\nThen npx tabrika install chrome, or \`npx --yes tabrika@${other} install\`.\n`;
     assert.deepEqual(pinned(text('0.1.0', 'latest')), ['0.1.0', 'latest']);
     assert.equal(withPins(text('0.1.0', 'latest'), '0.3.0'), text('0.3.0', '0.3.0'));
+    // PowerShell's own spelling is an install line like any other
+    const windows = (pin: string) => `npx.cmd --yes tabrika@${pin} install chrome`;
+    assert.deepEqual(pinned(windows('0.1.0')), ['0.1.0']);
+    assert.equal(withPins(windows('0.1.0'), '0.3.0'), windows('0.3.0'));
   });
 
   it('wants a new version for a change that ships code, and never an older one', () => {

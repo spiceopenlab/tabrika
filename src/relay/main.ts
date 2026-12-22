@@ -3,14 +3,17 @@
 // replacement before it exits.
 import type { ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { privateApp } from '../../installer/src/checks.ts';
 import type { IcaclsRunner, WhoamiReader } from '../platform/acl.ts';
-import { requireSupported, systemOf } from '../platform/system.ts';
+import { requireSupported, type System, systemOf } from '../platform/system.ts';
+import { apartLine, checkInBackground } from '../update/check.ts';
 import { folderBuild, relayCode } from '../version/build.ts';
 import { declared } from '../version/version.ts';
 import { configOrExit, homeOf } from './config.ts';
 import { log, toggleDebug } from './log.ts';
-import { Relay } from './relay.ts';
+import { Relay, type RelayOptions } from './relay.ts';
 import {
   BIND_RETRY_MS,
   bindRetrying,
@@ -55,6 +58,36 @@ export function makeWay(relay: Relay, starter: StartOptions, leave: LeaveOptions
   const replacement = startRelay(starter);
   closeAndExit(relay, leave);
   return replacement;
+}
+
+/** What the relay does while agents work on Windows (its `onWork`): the look for a newer release an agent's command also
+ * takes, which it cannot from inside an app Windows keeps apart. This relay is outside when the sign-in started it; one
+ * a command inside such an app started looks for none, and says so in its log and its status (`apart`). Where it is
+ * (`app`) never changes, so it is asked once, as the relay starts. On a Mac the command's own look is enough. */
+export function lookWhileAgentsWork(
+  home: string,
+  system: System,
+  {
+    app = () => privateApp(process.env, homedir()),
+    look = checkInBackground,
+  }: { app?: () => string | undefined; look?: typeof checkInBackground } = {},
+): Pick<RelayOptions, 'apart' | 'onWork'> {
+  if (system !== 'win32') return {};
+  const apart = app();
+  if (apart !== undefined) {
+    log(apartLine(apart));
+    return { apart };
+  }
+  return {
+    onWork: () => {
+      try {
+        if (look(home, system, { app: () => undefined }))
+          log('looking for a newer release (its log: logs\\update.log)');
+      } catch (error) {
+        log('could not look for a newer release:', error);
+      }
+    },
+  };
 }
 
 export interface RunOptions {
@@ -107,6 +140,7 @@ export async function runRelay(options: RunOptions = {}): Promise<Relay> {
     // On a Mac launchd keeps the relay alive (KeepAlive): it starts again on the folder's code. Windows has none.
     onStale: system === 'win32' ? () => void makeWay(relay, { env, system }) : stop,
     onStop: () => closeAndExit(relay),
+    ...lookWhileAgentsWork(config.home, system, { app: () => privateApp(env, homedir()) }),
   });
   const bindMs = options.bindMs ?? (system === 'win32' ? BIND_RETRY_MS : 0);
   if (bindMs === 0) await relay.listen();

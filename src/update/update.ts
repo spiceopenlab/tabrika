@@ -1,12 +1,12 @@
-// Keeps an installed Tabrika on its newest signed release. When an agent uses the CLI, at most every 6 hours, a folder
-// that is a clean checkout of main tracking origin/main fetches the release tags and moves to the highest one above its
-// own version whose signature verifies against the release keys this copy already holds (~/.tabrika/release-signers.txt,
-// written by setup) and whose commit is on origin/main; setup then installs, builds and restarts the relay, and the
-// relay's restart makes each browser's extension reload itself from the folder (Relay.connectExtension). A merge to main
-// reaches no one until its release is signed. A folder on another branch, with changes of its own, or turned off is
-// never touched.
+// Keeps an installed Tabrika on its newest signed release. When an agent uses Tabrika, at most every 6 hours (check.ts),
+// a folder that is a clean checkout of main tracking origin/main fetches the release tags and moves to the highest one
+// above its own version whose signature verifies against the release keys this copy already holds
+// (~/.tabrika/release-signers.txt, written by setup) and whose commit is on origin/main; setup then installs, builds
+// and restarts the relay, and the relay's restart makes each browser's extension reload itself from the folder
+// (Relay.connectExtension). A merge to main reaches no one until its release is signed. A folder on another branch, with
+// changes of its own, or turned off is never touched.
 
-/** How often the CLI looks for a newer release. */
+/** How often Tabrika looks for a newer release by itself. */
 export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 /** The file whose presence in ~/.tabrika turns automatic updates off. */
 export const OPT_OUT = 'no-auto-update';
@@ -32,7 +32,7 @@ const TABRIKA_REPO = /^(git@github\.com:|https:\/\/github\.com\/)(spiceopenlab|S
 
 /** Why this folder is left as it is, or undefined when it may follow the releases. */
 export function skipReason(checkout: Checkout, optedOut: boolean): string | undefined {
-  if (optedOut) return `automatic updates are off (~/.tabrika/${OPT_OUT})`;
+  if (optedOut) return 'automatic updates are off';
   if (checkout.branch !== 'main') return `the folder is on ${checkout.branch}, not main: a developer's checkout`;
   if (checkout.upstream !== 'origin/main') return 'main does not track origin/main';
   if (checkout.dirty) return 'the folder has changes of its own';

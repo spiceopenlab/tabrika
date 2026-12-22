@@ -9,21 +9,43 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { homedir, release } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { browserProblem, installArgs, installUsage, lookFor } from './browsers.ts';
+import {
+  elevationProblem,
+  npxLine,
+  portProblem,
+  portTaken,
+  privateApp,
+  privateAppText,
+  RELAY_PORT,
+  stopText,
+} from './checks.ts';
 import { installGuide } from './guide.ts';
 import {
   asideOf,
+  fetchFailure,
   fetchRelease,
   type Git,
   installedAt,
   MAC_GIT,
   ownPnpmEnv,
+  packagesWhole,
   pnpmBeside,
   REPOSITORY,
   type Run,
   systemProblem,
   unfinishedCopy,
 } from './release.ts';
-import { ownPnpmLine, type Ran, type Start, smartAppControlOn, startOf, toolsProblem } from './starts.ts';
+import {
+  type Checked,
+  nodeProblem,
+  ownPnpmLine,
+  type Ran,
+  type Start,
+  smartAppControlOn,
+  startOf,
+  toolsProblems,
+} from './starts.ts';
 import {
   findTool,
   gitEnv,
@@ -59,15 +81,6 @@ function fail(code: number, message: string): never {
   process.exit(code);
 }
 
-/** A tool as this installer runs it: by its name on a Mac; on Windows by the absolute path it was found at, undefined
- * when PATH has none. */
-function tool(name: string): Tool | undefined {
-  if (!WINDOWS) return { file: name, prefix: [] };
-  const found = findTool(name, { path: process.env.PATH ?? '', node: process.execPath });
-  if (typeof found === 'string') fail(3, found);
-  return found;
-}
-
 /** What a tool printed for --version, run from the home folder (npx puts this folder's own tools first on PATH). */
 const versionOf = (found: Tool, env?: NodeJS.ProcessEnv): Ran =>
   spawnSync(found.file, [...found.prefix, '--version'], { cwd: homedir(), encoding: 'utf8', env, windowsHide: true });
@@ -101,8 +114,31 @@ if (args[0] !== 'install') {
 
 const unsupported = systemProblem(process.platform, release());
 if (unsupported !== undefined) fail(3, unsupported);
-if (Number(process.versions.node.split('.')[0]) < 24)
-  fail(3, `Tabrika needs Node 24 or later; this is ${process.version}.`);
+const wanted = installArgs(args.slice(1));
+const usage = installUsage(wanted);
+if (usage !== undefined) fail(2, usage);
+/** The line that runs this install again, in any terminal. */
+const AGAIN = npxLine(WINDOWS, OWN_VERSION, args);
+
+// Everything this computer must have is asked before the first change, and said at once. A program Windows keeps apart
+// is said alone, and first: the tools it sees may be its own private ones.
+const keptApart = WINDOWS ? privateApp(process.env, homedir()) : undefined;
+if (keptApart !== undefined) fail(3, privateAppText(keptApart, 'Tabrika cannot be installed', AGAIN));
+const problems: string[] = [];
+
+/** A tool of this computer as this installer runs it, and how it answers: by its name on a Mac; on Windows by the
+ * absolute path it was found at. One Tabrika does not run is among the problems, with why. */
+function look(name: string, env?: NodeJS.ProcessEnv): Checked | undefined {
+  const found = WINDOWS
+    ? findTool(name, { path: process.env.PATH ?? '', node: process.execPath })
+    : { file: name, prefix: [] };
+  if (typeof found !== 'string') return { name, tool: found, start: started(found, env) };
+  problems.push(`${found}: install ${name} again.`);
+  return undefined;
+}
+
+const oldNode = nodeProblem(process.versions.node);
+if (oldNode !== undefined) problems.push(oldNode);
 // This package's own pnpm, run by this Node: the person installs none, and Windows has no program of it to block. One
 // that npm left out or half put there gives way to the person's, which runs with the same settings: no pnpm fetches
 // another version of itself, whichever runs.
@@ -114,36 +150,46 @@ const ownStart = ownRan === undefined ? undefined : answerOf(ownRan);
 // one that is there and does not run is said, with why, before the person's is looked for
 if (own !== undefined && ownRan !== undefined && ownStart?.is !== 'running')
   console.error(`tabrika: ${ownPnpmLine(own, ownRan)}`);
-const pnpm = ownStart?.is === 'running' ? own : tool('pnpm');
-const [git, agentBrowser] = [tool('git'), tool('agent-browser')];
-const problem = toolsProblem(
-  WINDOWS,
-  [
-    { name: 'git', tool: git, start: started(git, WINDOWS ? gitEnv(process.env) : undefined) },
-    { name: 'pnpm', tool: pnpm, start: ownStart?.is === 'running' ? ownStart : started(pnpm, pnpmEnv) },
-    { name: 'agent-browser', tool: agentBrowser, start: started(agentBrowser) },
-  ],
-  OWN_PACKAGES.pnpm,
-);
-if (problem !== undefined) fail(3, problem);
+const pnpm = ownStart?.is === 'running' ? { name: 'pnpm', tool: own, start: ownStart } : look('pnpm', pnpmEnv);
+const git = look('git', WINDOWS ? gitEnv(process.env) : undefined);
+const tools = [git, pnpm, look('agent-browser')].filter((tool) => tool !== undefined);
+problems.push(...toolsProblems(WINDOWS, tools, OWN_PACKAGES.pnpm));
 
 /** How git checks the release: on Windows by its absolute path, with a signed ssh-keygen and an empty hooks
- * folder of Tabrika's own (windows.ts). */
-function gitHere(found: Tool | undefined): Git {
-  if (!WINDOWS || HOME === undefined || found === undefined) return MAC_GIT;
-  if (found.prefix.length > 0) fail(3, `git on PATH is a script (${found.prefix[0]}), not Git for Windows`);
-  const hooks = hooksFolder(HOME);
-  const notEmpty = makeHooksFolder(hooks);
-  if (notEmpty !== undefined) fail(3, notEmpty);
-  const setup = windowsGit({ git: found.file, hooks, env: process.env });
-  if (typeof setup === 'string') fail(3, setup);
-  return setup;
+ * folder of Tabrika's own (windows.ts); undefined when it cannot, with why among the problems. */
+function gitHere(): Git | undefined {
+  if (!WINDOWS || HOME === undefined) return MAC_GIT;
+  if (git?.tool === undefined || git.start.is !== 'running') return undefined; // said already
+  const setup =
+    git.tool.prefix.length > 0
+      ? `git on PATH is a script (${git.tool.prefix[0]}), not Git for Windows: install that, from https://git-scm.com/download/win`
+      : windowsGit({ git: git.tool.file, hooks: hooksFolder(HOME), env: process.env });
+  if (typeof setup !== 'string') return setup;
+  problems.push(setup);
+  return undefined;
 }
-const GIT = gitHere(git);
+const GIT = gitHere();
+const noBrowser = browserProblem(wanted.key, {
+  windows: WINDOWS,
+  look: lookFor(WINDOWS, process.env, homedir()),
+  line: (key) => npxLine(WINDOWS, OWN_VERSION, ['install', key]),
+});
+if (noBrowser !== undefined) problems.push(noBrowser);
+const administrator = WINDOWS ? elevationProblem(process.env) : undefined;
+if (administrator !== undefined) problems.push(administrator);
+// A Tabrika set up here has a token, and its own install tells its relay from another program on the port. With no
+// token no relay of this person's runs, so whatever is there is another's.
+const port = Number(process.env.TABRIKA_PORT) || RELAY_PORT;
+const state = process.env.TABRIKA_HOME || HOME || join(homedir(), '.tabrika');
+if (!existsSync(join(state, 'token')) && (await portTaken(port))) problems.push(portProblem(port, WINDOWS));
+if (problems.length > 0 || GIT === undefined) fail(3, stopText(problems, AGAIN));
 
 /** Puts the newest signed release in APP, checked before any of its code runs. */
-function fetchSigned(): void {
+function fetchSigned(tools: Git): void {
   mkdirSync(dirname(APP), { recursive: true, mode: 0o700 });
+  // git runs what is in this folder, so one with something in it stops the install
+  const notEmpty = HOME === undefined ? undefined : makeHooksFolder(hooksFolder(HOME));
+  if (notEmpty !== undefined) fail(3, `${notEmpty}, then run this again:\n  ${AGAIN}`);
   console.log(`Getting Tabrika from ${REPOSITORY}...`);
   const fetched = fetchRelease(
     {
@@ -151,13 +197,13 @@ function fetchSigned(): void {
       repository: REPOSITORY,
       signers: SIGNERS,
       min: OWN_VERSION,
-      git: GIT,
+      git: tools,
       ...(WINDOWS ? { move: moveHeld } : {}),
     },
     run,
   );
   if (fetched.problem !== undefined)
-    fail(5, `the copy is not a signed release (${fetched.problem}): nothing of it ran, and it is removed.`);
+    fail(5, fetchFailure({ failed: fetched.failed, problem: fetched.problem }, APP, AGAIN));
   if (WINDOWS) markInstall(APP);
   console.log(`✓ ${fetched.tag} is signed by a Tabrika release key, and is in ${APP}.`);
 }
@@ -175,7 +221,8 @@ function moveFolder(from: string, to: string): string | undefined {
 
 if (existsSync(APP)) {
   // a copy this installer checked before it moved it here, or one installed with git: it updates itself
-  if (!existsSync(CLI)) fail(3, `${APP} is there and is not Tabrika: move it, or set TABRIKA_APP to another folder.`);
+  if (!existsSync(CLI))
+    fail(3, `${APP} is there and is not Tabrika. Move or rename that folder, then run this again:\n  ${AGAIN}`);
   // An older copy with no `tabrika` command (an install that stopped early, or one `tabrika uninstall` removed, which
   // keeps the code) is set aside, never removed, and the signed release is fetched in its place: its own older install
   // may be the one that stopped. A folder TABRIKA_APP names is the person's choice, and stays where it is.
@@ -187,20 +234,21 @@ if (existsSync(APP)) {
     if (moved !== undefined)
       fail(
         5,
-        `Tabrika ${left} in ${APP} has no \`tabrika\` command, and it could not be moved aside (${moved}): move that folder away, then run this again.`,
+        `Tabrika ${left} in ${APP} has no \`tabrika\` command, and it could not be moved aside (${moved}). Move or rename that folder yourself, then run this again:\n  ${AGAIN}`,
       );
     console.log(
       `Tabrika ${left} in ${APP} has no \`tabrika\` command (an install that stopped early, or one removed): it is moved to ${aside}, and this installer fetches Tabrika ${OWN_VERSION} or later.`,
     );
-    fetchSigned();
+    fetchSigned(GIT);
   }
-} else fetchSigned();
-const install = pnpm ?? { file: 'pnpm', prefix: [] };
-if (
-  !existsSync(join(APP, 'node_modules')) &&
-  !run(install.file, [...install.prefix, 'install', '--frozen-lockfile'], APP, pnpmEnv)
-) {
-  fail(5, `pnpm install failed in ${APP}; its output is above. Run this again once it is fixed.`);
+} else fetchSigned(GIT);
+const install = pnpm?.tool ?? { file: 'pnpm', prefix: [] };
+// an install of its packages that was stopped halfway is done again
+if (!packagesWhole(APP) && !run(install.file, [...install.prefix, 'install', '--frozen-lockfile'], APP, pnpmEnv)) {
+  fail(
+    5,
+    `could not install Tabrika's packages in ${APP}: the lines above say why (often the connection). Run this again, and it goes on from here:\n  ${AGAIN}`,
+  );
 }
 process.exit(
   spawnSync(process.execPath, [CLI, ...args], { cwd: APP, stdio: 'inherit', windowsHide: true }).status ?? 1,

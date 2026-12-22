@@ -13,15 +13,44 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
+  BROWSER_MIN,
+  type BrowserLook,
+  browserProblem,
+  browserVersion,
+  INSTALLABLE,
+  installArgs,
+  installUsage,
+  macApp,
+} from '../installer/src/browsers.ts';
+import {
+  commandLine,
+  elevationProblem,
+  forTerminal,
+  npxLine,
+  type PlaceFiles,
+  portProblem,
+  portTaken,
+  powershellQuoted,
+  privateApp,
+  privateAppText,
+  privateCopyOf,
+  RELAY_PORT,
+  shellQuoted,
+  stopText,
+} from '../installer/src/checks.ts';
+import {
   checkRelease,
+  fetchFailure,
   fetchRelease,
   type Git,
   installedAt,
   MAC_GIT,
+  packagesWhole,
   type Run,
   systemProblem,
 } from '../installer/src/release.ts';
@@ -41,6 +70,7 @@ import {
   windowsHome,
   windowsOptions,
 } from '../installer/src/windows.ts';
+import { DEFAULT_PORT } from '../src/relay/config.ts';
 import { git, signTag } from '../src/update/release.ts';
 import {
   buildInstaller,
@@ -267,11 +297,34 @@ describe('the npm installer', () => {
           tries: 3,
         });
       assert.match(
-        fetchRelease({ app: stuck, repository: repo, signers, min: '1.0.0', git: tools, move: never }, quiet).problem ??
-          '',
-        /held one of its files .*\(EPERM\): run this again/,
+        JSON.stringify(
+          fetchRelease({ app: stuck, repository: repo, signers, min: '1.0.0', git: tools, move: never }, quiet),
+        ),
+        /"failed":"place","problem":"another program held one of its files .*\(EPERM\)"/,
       );
       assert.ok(!existsSync(stuck) && !existsSync(`${stuck}.partial`));
+    });
+
+    it('tells a download that failed from a copy that is not signed, and says for each what to do', () => {
+      commit('1.6.0'); // and no tag of it
+      const quiet: Run = (command, args, cwd) => spawnSync(command, args, { cwd, stdio: 'ignore' }).status === 0;
+      const again = 'npx --yes tabrika@1.0.0 install chrome';
+      const app = join(dir, 'failed-app');
+      const from = (repository: string) => {
+        const { failed, problem = '' } = fetchRelease({ app, repository, signers, min: '1.0.0' }, quiet);
+        assert.ok(!existsSync(app) && !existsSync(`${app}.partial`), 'nothing of it stays');
+        return { failed, text: fetchFailure({ failed, problem }, app, again) };
+      };
+      const offline = from(join(dir, 'no-such-repo'));
+      assert.equal(offline.failed, 'download');
+      assert.match(offline.text, /Could not download Tabrika from GitHub: check your connection, then run this again/);
+      assert.match(offline.text, /Nothing was installed/);
+      assert.doesNotMatch(offline.text, /signed/);
+      const unsigned = from(repo);
+      assert.equal(unsigned.failed, 'signature');
+      assert.match(unsigned.text, /not a signed release .*: nothing of it ran, and it is removed/);
+      assert.match(fetchFailure({ failed: 'place', problem: 'held' }, app, again), /could not put Tabrika in .*held/);
+      for (const { text } of [offline, unsigned]) assert.ok(text.includes(`\n  ${again}`), 'the line to paste');
     });
   });
 
@@ -654,12 +707,9 @@ describe('the npm installer on Windows', () => {
         String(windowsGit({ git: GIT, hooks: HOOKS, env: {} }, pcWith(windowsSsh).run, isFile));
       const none = from('', gitForWindows);
       assert.match(none, /ssh-keygen, which would check a signed release, does not start on this PC\./);
-      assert.match(
-        none,
-        /Windows has none of its own: add "OpenSSH Client" in Windows' Settings, .*, then run this again$/,
-      );
+      assert.match(none, /Windows has none of its own: add "OpenSSH Client" in Windows' Settings, Optional features$/);
       const old = from('OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2', every);
-      assert.match(old, /Windows' own ssh-keygen 8\.1 is too old .*: install Windows' updates, in Settings, then run/);
+      assert.match(old, /Windows' own ssh-keygen 8\.1 is too old .*: install Windows' updates, in Settings$/);
       assert.doesNotMatch(old, /none of its own|OpenSSH Client/);
       for (const line of [none, old]) assert.doesNotMatch(line, /turn|unblock|administrator/i);
     });
@@ -763,10 +813,7 @@ describe('the npm installer on Windows', () => {
     const held = () => {
       throw Object.assign(new Error('held'), { code: 'EACCES' });
     };
-    assert.match(
-      moveHeld('a', 'b', { rename: held, sleep: () => undefined, tries: 2 }) ?? '',
-      /\(EACCES\): run this again/,
-    );
+    assert.match(moveHeld('a', 'b', { rename: held, sleep: () => undefined, tries: 2 }) ?? '', /\(EACCES\)$/);
     const gone = () => {
       throw Object.assign(new Error('gone'), { code: 'ENOENT' });
     };
@@ -780,8 +827,10 @@ describe('the npm installer on Windows', () => {
       installedOnWindows(home, env, pc({ ...(text === undefined ? {} : { [command]: text }), [cli]: '' }));
     assert.equal(at(`@echo off\r\n"${NODE}" "${home}\\app\\src\\cli\\main.ts" %*\r\n`), `${home}\\app`);
     assert.equal(at(`@echo off\r\n"${NODE}" "%~dp0..\\app\\src\\cli\\main.ts" %*\r\n`), `${home}\\app`);
-    // the line setup writes now, which ends the batch on it
-    assert.equal(at(`@echo off\r\n"${NODE}" "${home}\\app\\src\\cli\\main.ts" %* & exit /b\r\n`), `${home}\\app`);
+    // the lines setup wrote up to 0.24.1, and writes now
+    const runs = `"${NODE}" "${home}\\app\\src\\cli\\main.ts" %*`;
+    assert.equal(at(`@echo off\r\n${runs} & exit /b\r\n`), `${home}\\app`);
+    assert.equal(at(`@echo off\r\ngoto #_undefined_# 2>nul || title %COMSPEC% & ${runs}\r\n`), `${home}\\app`);
     const zoe = 'C:\\Users\\Zo\u00eb\\AppData\\Local';
     assert.equal(
       at(
@@ -802,5 +851,225 @@ describe('the npm installer on Windows', () => {
     assert.equal(at(undefined), undefined);
     assert.equal(at(`"${NODE}" "${home}\\app\\other.js" %*`), undefined);
     assert.equal(at(`"${NODE}" "${home}\\elsewhere\\src\\cli\\main.ts" %*`), undefined);
+  });
+});
+
+describe('what an install checks before it changes anything', () => {
+  const HOME = 'C:\\Users\\someone';
+  const LOCAL = `${HOME}\\AppData\\Local`;
+  const PACKAGE = 'Claude_pzs8sxrjxfjjc';
+
+  /** The probe's file calls, where a new folder really is at `where` of its path; what it did, in `did`. */
+  function files(where: (folder: string) => string): { did: string[]; files: PlaceFiles } {
+    const did: string[] = [];
+    return {
+      did,
+      files: {
+        make: (folder) => void did.push(`make ${folder}`),
+        real: where,
+        remove: (folder) => void did.push(`remove ${folder}`),
+      },
+    };
+  }
+
+  it('finds an app Windows keeps apart by a new folder of its own, which it takes away', () => {
+    const apart = files((folder) => folder.replace(LOCAL, `${LOCAL}\\Packages\\${PACKAGE}\\LocalCache\\Local`));
+    assert.equal(privateApp({ LOCALAPPDATA: LOCAL }, HOME, apart.files), PACKAGE);
+    const [made = '', removed = '', ...more] = apart.did;
+    assert.ok(made.startsWith(`make ${LOCAL}\\tabrika-check-`), made);
+    assert.equal(removed, made.replace('make', 'remove'), 'the very folder it made');
+    assert.deepEqual(more, []);
+    // one more time is another folder: an old one could be the real one
+    privateApp({ LOCALAPPDATA: LOCAL }, HOME, apart.files);
+    assert.notEqual(apart.did[2], made);
+    // with no %LOCALAPPDATA% said, the profile's own
+    const unsaid = files((folder) => folder);
+    assert.equal(privateApp({}, HOME, unsaid.files), undefined);
+    assert.ok(unsaid.did[0]?.startsWith(`make ${LOCAL}\\tabrika-check-`));
+  });
+
+  it('takes a moved profile, a junction or a folder it cannot make for no such app', () => {
+    for (const where of ['D:\\Profiles\\someone\\Local', 'C:\\Packages\\someone\\Local', '\\\\server\\home\\Local'])
+      assert.equal(
+        privateApp({ LOCALAPPDATA: LOCAL }, HOME, files((folder) => folder.replace(LOCAL, where)).files),
+        undefined,
+        where,
+      );
+    const stops = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    const { did, files: plain } = files((folder) => folder);
+    assert.equal(privateApp({ LOCALAPPDATA: LOCAL }, HOME, { ...plain, make: stops('EPERM') }), undefined);
+    assert.deepEqual(did, [], 'nothing was made, so nothing is taken away');
+    assert.equal(privateApp({ LOCALAPPDATA: LOCAL }, HOME, { ...plain, real: stops('EIO') }), undefined);
+    assert.equal(did.length, 2, 'what it made is taken away even so');
+    assert.equal(privateApp({ LOCALAPPDATA: LOCAL }, HOME, { ...plain, remove: stops('EBUSY') }), undefined);
+  });
+
+  it('says of such an app what happened, where to go, and the line to run there', () => {
+    const again = npxLine(true, '1.2.3', ['install', 'chrome', '--profile', 'Profile 1']);
+    assert.equal(again, 'npx.cmd --yes tabrika@1.2.3 install chrome --profile "Profile 1"');
+    const text = privateAppText(PACKAGE, 'Tabrika cannot be installed', again);
+    assert.match(text, /cannot be installed from inside this app \(Claude_pzs8sxrjxfjjc\)/);
+    assert.match(text, /private copy, which your browser cannot see/);
+    assert.match(text, /Nothing was changed/);
+    assert.match(text, /Open Windows PowerShell from the Start menu/);
+    assert.match(text, /Claude desktop app, its own Terminal panel/);
+    assert.ok(text.includes(`\n  ${again}\n`), 'alone on its line, to paste');
+  });
+
+  it('names the private copy a file is in, by where it really is', () => {
+    const token = `${LOCAL}\\Tabrika\\token`;
+    const copy = `${LOCAL}\\Packages\\${PACKAGE}\\LocalCache\\Local\\Tabrika`;
+    assert.deepEqual(
+      privateCopyOf(token, () => `${copy}\\token`),
+      { app: PACKAGE, folder: copy },
+    );
+    assert.equal(
+      privateCopyOf(token, (path) => path),
+      undefined,
+    );
+    const gone = () => {
+      throw new Error('ENOENT');
+    };
+    assert.equal(privateCopyOf(token, gone), undefined);
+  });
+
+  it('says every problem at once, numbered, then the line to run again', () => {
+    const text = stopText(['Install git:\n  brew install git', 'Close it.'], 'npx --yes tabrika@1.2.3 install');
+    assert.match(text, /^2 things to do first\. Nothing was changed\./);
+    assert.match(text, /^ {2}1\. Install git:\n {7}brew install git$/m);
+    assert.match(text, /^ {2}2\. Close it\.$/m);
+    assert.match(text, /Then run this again:\n {2}npx --yes tabrika@1\.2\.3 install$/);
+    assert.match(stopText(['Close it.'], 'x'), /^one thing to do first/);
+  });
+
+  it("writes a command as each system's own terminal runs it", () => {
+    assert.equal(commandLine(true, ['open', 'https://example.com']), 'tabrika.cmd open https://example.com');
+    assert.equal(commandLine(false, ['get', 'title']), 'tabrika get title');
+    // in PowerShell each of these quotes ends a string in single quotes, and is doubled inside one; `$` is left alone
+    for (const quote of ["'", '\u2018', '\u2019', '\u201A', '\u201B'])
+      assert.equal(powershellQuoted(`C:\\O${quote}N $5`), `'C:\\O${quote}${quote}N $5'`);
+    assert.equal(shellQuoted("/Users/o'neil $5"), "'/Users/o'\\''neil $5'");
+    // PowerShell reads a bare @e3 as a variable of its own
+    assert.equal(commandLine(true, ['click', '@e3']), 'tabrika.cmd click "@e3"');
+    const line = 'run `tabrika update`, then `npm install x`; the `tabrika` command';
+    assert.equal(forTerminal(false, line), line);
+    assert.equal(forTerminal(true, line), 'run `tabrika.cmd update`, then `npm.cmd install x`; the `tabrika` command');
+  });
+
+  it('refuses an administrator window, and one whoami says nothing of', () => {
+    const whoami = (level: number | undefined): ToolRun => {
+      return (file, args) => {
+        assert.match(file, /\\System32\\whoami\.exe$/);
+        assert.deepEqual(args, ['/groups', '/fo', 'csv', '/nh']);
+        return level === undefined
+          ? { status: 1, stdout: '', stderr: '' }
+          : { status: 0, stdout: `"Mandatory Label","Label","S-1-16-${level}",""\r\n`, stderr: '' };
+      };
+    };
+    assert.equal(elevationProblem({}, whoami(8192)), undefined);
+    assert.match(elevationProblem({}, whoami(12288)) ?? '', /normal window, not as administrator.*Start menu/);
+    assert.match(elevationProblem({}, whoami(undefined)) ?? '', /did not say.*Start menu/);
+  });
+
+  it('sees a program on the port, and gives the line that names it', async () => {
+    assert.equal(RELAY_PORT, DEFAULT_PORT, 'the port of the relay');
+    const server = createServer();
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    const port = typeof address === 'object' && address !== null ? address.port : 0;
+    assert.equal(await portTaken(port), true);
+    await new Promise((done) => server.close(done));
+    assert.equal(await portTaken(port), false);
+    assert.match(portProblem(9339, false), /port 9339[\s\S]*lsof -nP -iTCP:9339/);
+    assert.match(portProblem(9339, true), /port 9339[\s\S]*PowerShell[\s\S]*Get-NetTCPConnection -LocalPort 9339/);
+  });
+
+  it('installs its packages again when an install of them was stopped halfway', () => {
+    const app = mkdtempSync(join(tmpdir(), 'tabrika-packages-'));
+    try {
+      assert.equal(packagesWhole(app), false);
+      mkdirSync(join(app, 'node_modules', '.pnpm'), { recursive: true });
+      assert.equal(packagesWhole(app), false, 'the folder is there, and the file pnpm writes last is not');
+      writeFileSync(join(app, 'node_modules', '.modules.yaml'), '');
+      assert.equal(packagesWhole(app), true);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+    assert.equal(packagesWhole(ROOT), true, 'as pnpm left this checkout');
+  });
+});
+
+describe('the browser an install is for', () => {
+  it('is the one named, Chrome when none is, in the profile named', () => {
+    assert.deepEqual(installArgs([]), { key: 'chrome' });
+    assert.deepEqual(installArgs(['Edge']), { key: 'edge' });
+    assert.deepEqual(installArgs(['--profile', 'Profile 1', 'brave']), { key: 'brave', profile: 'Profile 1' });
+    assert.deepEqual(installArgs(['--profile', 'Profile 1']), { key: 'chrome', profile: 'Profile 1' });
+    assert.equal(installUsage({ key: 'chrome' }), undefined);
+    for (const wrong of [{ key: 'firefox' }, { key: 'toString' }, installArgs(['chrome', '--profile'])])
+      assert.match(installUsage(wrong) ?? '', /^usage: tabrika install \[chrome\|brave\|edge\]/);
+  });
+
+  it('is new enough for the extension: the version its manifest asks for', () => {
+    const manifest = JSON.parse(readFileSync(join(ROOT, 'extension', 'manifest.json'), 'utf8'));
+    assert.equal(String(BROWSER_MIN), manifest.minimum_chrome_version);
+    const look =
+      (version: number | undefined): BrowserLook =>
+      () => ({ place: '/x', version });
+    const problem = (version: number | undefined) =>
+      browserProblem('edge', { windows: true, look: look(version), line: () => '' });
+    assert.equal(problem(BROWSER_MIN), undefined);
+    assert.equal(problem(undefined), undefined, 'one that does not say goes on');
+    assert.match(
+      problem(BROWSER_MIN - 1) ?? '',
+      /Microsoft Edge 127 is too old.*128 or later.*edge:\/\/settings\/help/,
+    );
+  });
+
+  it('is named with another that is here, and its command, when it is not', () => {
+    const only =
+      (...here: string[]): BrowserLook =>
+      (key) =>
+        here.includes(key) ? { place: '/x', version: undefined } : undefined;
+    const line = (key: string) => npxLine(true, '1.2.3', ['install', key]);
+    const other = browserProblem('chrome', { windows: true, look: only('edge'), line }) ?? '';
+    assert.match(other, /Google Chrome is not installed on this PC\. Microsoft Edge is/);
+    assert.ok(other.includes('\n  npx.cmd --yes tabrika@1.2.3 install edge\n'), other);
+    const none = browserProblem('chrome', { windows: false, look: only(), line }) ?? '';
+    assert.match(none, /not installed on this Mac\. Install it from https:\/\/www\.google\.com\/chrome/);
+    assert.equal(browserProblem('chrome', { windows: false, look: only('chrome'), line }), undefined);
+  });
+
+  it('says its version from its app on a Mac, and from the folder beside its program on a PC', () => {
+    const plist = '<key>CFBundleShortVersionString</key>\n\t<string>159.0.8154.113</string>';
+    const read = (path: string): string => {
+      assert.equal(path, join('/Applications/Google Chrome.app', 'Contents', 'Info.plist'));
+      return plist;
+    };
+    assert.equal(browserVersion('/Applications/Google Chrome.app', false, { read }), 159);
+    const exe = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+    const names = (found: string[]) => (folder: string) => {
+      assert.equal(folder, 'C:\\Program Files\\Google\\Chrome\\Application');
+      return found;
+    };
+    assert.equal(browserVersion(exe, true, { names: names(['99.0.1.2', '128.0.6613.84', 'SetupMetrics']) }), 128);
+    assert.equal(browserVersion(exe, true, { names: names(['chrome.exe']) }), undefined);
+    const gone = (): never => {
+      throw new Error('ENOENT');
+    };
+    assert.equal(browserVersion(exe, true, { names: gone }), undefined);
+    assert.equal(browserVersion('/x.app', false, { read: () => 'bplist00' }), undefined);
+    const app = INSTALLABLE.brave?.app ?? '';
+    const own = '/Users/someone/Applications/Brave Browser.app';
+    assert.equal(
+      macApp(app, '/Users/someone', (path) => path === own),
+      own,
+    );
+    assert.equal(
+      macApp(app, '/Users/someone', () => false),
+      undefined,
+    );
   });
 });

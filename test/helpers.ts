@@ -322,8 +322,11 @@ export class FakeExtension {
   readonly tabs = new Map<number, Target>();
   /** What it answers a request to reload: an early 0.2.0 build that does not know the request answers nothing. */
   reloadAnswer: unknown = true;
-  /** Answers to commands by method; anything else answers `{}`. A string is a chrome.debugger error. */
-  readonly answers = new Map<string, unknown>();
+  /** Answers to commands by method; anything else answers `{}`. A string is a chrome.debugger error. A page is a site's
+   * unless a test says otherwise. */
+  readonly answers = new Map<string, unknown>([
+    ['Page.getFrameTree', { frameTree: { frame: { id: 'F', securityOrigin: 'https://example.com' } } }],
+  ]);
   /** The files the browser saved, by the address downloaded. */
   readonly saved = new Map<string, SavedFile>();
   /** Operations that fail, with this error. */

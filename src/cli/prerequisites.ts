@@ -1,6 +1,7 @@
 // What a Mac or a PC needs before Tabrika works, said in words a person or an agent can act on: agent-browser, the CLI
 // every command runs, and the folder of the `tabrika` command on the PATH.
 import { delimiter, join, win32 } from 'node:path';
+import { npmLine, powershellQuoted } from '../../installer/src/checks.ts';
 import type { System } from '../platform/system.ts';
 import { onPath } from '../setup/windows.ts';
 
@@ -9,7 +10,7 @@ export const AGENT_BROWSER_MIN = '0.45.0';
 
 export const INSTALL_AGENT_BROWSER = 'brew install agent-browser (or: npm install -g agent-browser)';
 /** On Windows, where there is no Homebrew. */
-export const INSTALL_AGENT_BROWSER_WINDOWS = 'npm install -g agent-browser';
+export const INSTALL_AGENT_BROWSER_WINDOWS = npmLine(true, 'install --global agent-browser');
 
 const parts = (version: string) => version.split('.').map((part) => Number.parseInt(part, 10) || 0);
 
@@ -31,7 +32,7 @@ export function agentBrowserProblem(printed: string | undefined, system: System 
   if (version === undefined) return undefined;
   if (!atLeast(version, AGENT_BROWSER_MIN)) {
     const upgrade = windows
-      ? 'npm install -g agent-browser@latest'
+      ? npmLine(true, 'install --global agent-browser@latest')
       : 'brew upgrade agent-browser (or: npm install -g agent-browser@latest)';
     return `agent-browser ${version} is older than ${AGENT_BROWSER_MIN}, which Tabrika needs: ${upgrade}`;
   }
@@ -55,6 +56,6 @@ export function windowsPathAdvice(path: string, bin: string): string | undefined
   if (onPath(path, bin)) return undefined;
   return (
     `The tabrika command is in ${bin}, which setup put on your PATH: open a new terminal (or start new agent ` +
-    `sessions) to use it. Until then, run ${win32.join(bin, 'tabrika.cmd')}.`
+    `sessions) to use it. Until then, in PowerShell:\n  & ${powershellQuoted(win32.join(bin, 'tabrika.cmd'))}`
   );
 }

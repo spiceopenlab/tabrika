@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { type ToolRun, windowsGit } from '../installer/src/windows.ts';
+import { CHECKED, checkInBackground } from '../src/update/check.ts';
 import { backToRelease, checkTag, copyRelease, git, gitFor, signTag, windowsGitSetup } from '../src/update/release.ts';
 import { CHECK_EVERY_MS, chooseRelease, due, mayReset, skipReason, versionOf } from '../src/update/update.ts';
 
@@ -39,6 +40,32 @@ describe('automatic updates', () => {
     assert.equal(due(now - CHECK_EVERY_MS, now), true);
     assert.equal(due(now + 3_600_000, now), true);
     assert.equal(due(now - 60_000, now, 60_000), true, 'a shorter wait, for an update left unfinished');
+  });
+
+  it('start in the background once a look is due, and never from an app Windows keeps apart, which leaves it due', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabrika-check-'));
+    try {
+      const started: string[][] = [];
+      const start = (...args: string[]): void => void started.push(args);
+      const now = Date.now();
+      const stamp = join(home, CHECKED);
+      const look = (app: string | undefined, at = now) =>
+        checkInBackground(home, 'win32', { app: () => app, start, now: at });
+      assert.equal(look('Claude_x'), false);
+      assert.equal(existsSync(stamp), false, 'the next look from a normal terminal, or the relay, is not put off');
+      assert.deepEqual(started, []);
+      assert.equal(look(undefined), true);
+      assert.deepEqual(started, [[home, 'win32']]);
+      assert.equal(look(undefined, now + 60_000), false, 'the relay and the command share one stamp');
+      // the same once a stamp is old: an app kept apart leaves it as it was
+      const old = new Date(now - CHECK_EVERY_MS - 60_000);
+      utimesSync(stamp, old, old);
+      assert.equal(look('Claude_x'), false);
+      assert.equal(look(undefined), true);
+      assert.equal(started.length, 2);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('take the highest release above their own that passes, and say why each higher one was left aside', () => {

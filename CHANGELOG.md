@@ -5,6 +5,49 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.24.2 (2026-12-22)
+
+- **Security: an agent's blank page has no rights of Tabrika's own.** Up to 0.24.1, a tab an agent sent to `about:blank`
+  could use the key your browser profile proves itself with in a pairing; it could not copy it, and a paired agent
+  reached no site beyond its own. Such a page now has no origin. An agent's tab left on one is moved off it when Tabrika
+  connects, before any command runs there; a tab of your own is never moved, and the agent is refused there instead. An
+  agent runs nothing in a page that has Tabrika's origin, a script it set for later pages included, and a command fails
+  within 5 seconds when the browser does not say where the tab is. Other `about:` addresses are refused.
+- Agents limited to the web, and those of a pairing that names its sites, may open `about:blank#x` and `about:blank?x`
+  too, and an agent finds its tab again on such an address.
+- **Tabrika no longer installs where your browser cannot see it.** Windows gives some apps, the Claude desktop app among
+  them, a private copy of your AppData folder. Run inside such an app, the install and `tabrika update` now stop before
+  they change anything, say so, and give the line to run in Windows PowerShell from the Start menu.
+- **The install checks everything first and says it all at once**: Node, git, agent-browser, the browser and its version,
+  an administrator window and the port Tabrika uses. Nothing is downloaded before the list is empty, and each stop ends
+  with the line to run again.
+- **Chrome, Brave or Edge must be 128 or later**, and the install says so before it sets anything up. When the browser you
+  named is not there, it names one you have, with its line.
+- **A command that failed on Windows now says so to the program that ran it.** `tabrika.cmd` could report success after a
+  failure to PowerShell or an agent. The next install or update puts the new command in place.
+- **The lines for PowerShell are the ones that work there**: `npx.cmd`, `npm.cmd`, `agent-browser.cmd` and `tabrika.cmd`, as
+  Windows does not let PowerShell run the scripts npm puts under the short names; a ref in quotes (`'@e3'`), as a bare one
+  never arrives; and a variable through `$env:`. The skill and [In PowerShell](docs/use.md#in-powershell) say it once.
+- **On Windows, Tabrika also updates itself when every agent runs inside an app that Windows keeps apart**, such as the
+  Claude desktop app: the relay that starts when you sign in looks for the update, while agents work, at most every 6
+  hours. The same checks hold: the signature, one update at a time, and your switch that turns updates off. If the relay
+  was started inside such an app, it looks for none, and `tabrika.cmd status` says so, with what to do.
+- On a Mac, the install says at the start when another program holds Tabrika's port, also when Tabrika's own relay is set
+  up and waits for that port.
+- What agent-browser prints on Windows reaches the agent as it is: only Tabrika's own lines name `tabrika.cmd`.
+- **The end of the install opens a first page**: two lines to run, the one **Allow** your browser asks, and what to do if
+  no web page loads right after an install (restart the browser once).
+- While it waits for your clicks, the install says each minute how long is left. If the time runs out, it lists the
+  clicks still to do.
+- When another program answers on Tabrika's port, the message says it may be a second copy of Tabrika with another token,
+  and how to find it. Your token is still never sent to it.
+- A download that failed says to check the connection. Only a copy whose signature is wrong is called unsigned.
+- An install whose packages were cut short puts them in place again the next time you run its line.
+- `tabrika update` with automatic updates off says that it did not update, and how to allow it.
+- `tabrika uninstall` names all that it leaves to you: the extension, the code folder, older copies and the npm packages.
+- **The README starts with a short install for each system**, and the details are in pages of their own under `docs/`. The
+  documentation no longer says that the install names a company policy that blocks it: it does not.
+
 ## 0.24.1 (2026-12-22)
 
 - **Tabrika installs on a Windows PC with Smart App Control on, to the end.** Its setup no longer runs pnpm: the pnpm on

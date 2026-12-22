@@ -1,6 +1,7 @@
 // One agent's connection. The agent speaks Chrome DevTools Protocol as if it were connected to the browser itself; the
 // relay answers the browser-wide commands and runs tab commands through the extension.
 import { type RawData, WebSocket } from 'ws';
+import { isBlank } from '../../extension/src/blank-address.ts';
 import type { Browser, Client } from './browser.ts';
 import {
   BROWSER_TARGET,
@@ -33,6 +34,7 @@ import { extensionTooOld, PERMISSION_METHODS, permissionChange, permissionsClose
 import {
   commandWithoutCookies,
   localNetworkRefusal,
+  olderExtensionRefusal,
   pairingRefusal,
   shareRefusal,
   verdict,
@@ -277,7 +279,8 @@ export class Agent implements Client {
       (this.paired === undefined
         ? undefined
         : localNetworkRefusal(this.name, method, params, this.paired.sites, this.paired.ownPort)) ??
-      (this.webOnly ? webOnlyRefusal(method, params) : undefined);
+      (this.webOnly ? webOnlyRefusal(method, params) : undefined) ??
+      (this.browser.older ? olderExtensionRefusal(method, params) : undefined);
     if (limited !== undefined) throw new CdpError(limited);
     const judged = verdict(method, sessionId === undefined ? 'browser' : 'tab');
     if (judged === 'blocked') {
@@ -486,7 +489,7 @@ function tabHostOf(url: string): string {
   try {
     const parsed = new URL(url);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.hostname.replace(/\.$/, '');
-    return parsed.protocol === 'about:' && parsed.pathname === 'blank' ? '' : parsed.protocol;
+    return isBlank(url) ? '' : parsed.protocol;
   } catch {
     return url === '' ? '' : 'an address that cannot be read';
   }

@@ -139,6 +139,15 @@ export async function startWorker(
       'tabGroups.query': async () => [],
       'windows.getAll': async () => [],
       'debugger.getTargets': async () => [...debugged].map((tabId) => ({ tabId, attached: true })),
+      // a page of a site, as the extension asks of every page before a command runs there (blank.ts)
+      'debugger.sendCommand': async (_target, method) =>
+        method === 'Page.getFrameTree'
+          ? {
+              frameTree: {
+                frame: { id: 'F', loaderId: 'L', url: AGENT_TAB.url, securityOrigin: 'https://crm.example.com' },
+              },
+            }
+          : undefined,
       'declarativeNetRequest.getSessionRules': async () => [...rules.values()],
       'declarativeNetRequest.updateSessionRules': async (change) => {
         const { removeRuleIds = [], addRules = [] } = change as {

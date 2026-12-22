@@ -122,13 +122,52 @@ export function findTool(
   return undefined;
 }
 
-/** What to install first on Windows, for the tools not found (starts.ts, `toolsProblem`): there is no Homebrew there. */
-export function windowsAdvice(missing: string[]): string {
-  const lines: string[] = [];
-  if (missing.includes('git')) lines.push('Git for Windows: https://git-scm.com/download/win');
-  const fromNpm = missing.filter((name) => name !== 'git');
-  if (fromNpm.length > 0) lines.push(`npm install --global ${fromNpm.join(' ')}   (npm comes with Node)`);
-  return `install these first, then run this again:\n  ${lines.join('\n  ')}`;
+// Who runs this: whether the window is an administrator's, as whoami says it. src/platform/acl.ts asks the same.
+
+/** Runs whoami with these arguments: what it printed, or undefined when it failed. */
+export type WhoamiReader = (args: readonly string[]) => string | undefined;
+
+export const WHOAMI_GROUPS: readonly string[] = ['/groups', '/fo', 'csv', '/nh'];
+
+/** The fields of one CSV line as whoami writes it: each quoted, `""` for a quote inside. */
+export function csvFields(line: string): string[] {
+  const fields: string[] = [];
+  let field = '';
+  let quoted = false;
+  for (let at = 0; at < line.length; at += 1) {
+    const char = line[at];
+    if (quoted && char === '"' && line[at + 1] === '"') {
+      field += '"';
+      at += 1;
+    } else if (char === '"') quoted = !quoted;
+    else if (char === ',' && !quoted) {
+      fields.push(field);
+      field = '';
+    } else field += char;
+  }
+  fields.push(field);
+  return fields;
+}
+
+/** The mandatory label's level in what `whoami /groups /fo csv /nh` printed (its SID column holds `S-1-16-<level>`):
+ * 8192 for a normal window, 12288 for one run as administrator, 16384 for SYSTEM. The highest when several appear. */
+export function parseIntegrity(output: string): number | undefined {
+  let level: number | undefined;
+  for (const line of output.split(/\r?\n/).filter((text) => text.trim() !== '')) {
+    const label = /^S-1-16-(\d+)$/i.exec(csvFields(line)[2]?.trim() ?? '');
+    if (label?.[1] !== undefined) level = Math.max(level ?? 0, Number(label[1]));
+  }
+  return level;
+}
+
+/** The level from which a process runs as administrator: High, `S-1-16-12288`. */
+export const HIGH_INTEGRITY = 12_288;
+
+/** Whether this process runs as administrator; undefined when whoami gives no level. */
+export function isElevated(read: WhoamiReader): boolean | undefined {
+  const output = read(WHOAMI_GROUPS);
+  const level = output === undefined ? undefined : parseIntegrity(output);
+  return level === undefined ? undefined : level >= HIGH_INTEGRITY;
 }
 
 /** The `GIT_*` variables git keeps: who makes a commit or a tag. Any other could point git at another config, object
@@ -247,19 +286,20 @@ export function windowsGit(
 ): Git | string {
   const clean = gitEnv(env);
   const where = run(git, ['--exec-path'], clean);
-  if (where.status !== 0) return `git at ${git} did not say where its programs are`;
+  if (where.status !== 0)
+    return `git at ${git} did not say where its programs are: install Git for Windows again, from https://git-scm.com/download/win`;
   const usrBin = usrBinOf(where.stdout);
   if (usrBin === undefined)
-    return `git at ${git} is not Git for Windows (its programs are in ${where.stdout.trim()}): install Git for Windows`;
+    return `git at ${git} is not Git for Windows (its programs are in ${where.stdout.trim()}): install Git for Windows, from https://git-scm.com/download/win`;
   const own = ownSshKeygen(env, run, isFile);
   if ('keygen' in own) return { file: git, ...windowsOptions(usrBin, hooks, own.keygen), scrub: true };
   for (const tool of ['ssh-keygen.exe', 'false.exe', 'ssh.exe']) {
     if (!isFile(win32.join(usrBin, tool)))
-      return `Git for Windows has no ${tool} in ${usrBin} to check a signed release: install Git for Windows with its own OpenSSH`;
+      return `Git for Windows has no ${tool} in ${usrBin} to check a signed release: install Git for Windows again, with its own OpenSSH, from https://git-scm.com/download/win`;
   }
   const version = run(win32.join(usrBin, 'ssh.exe'), ['-V'], clean);
   if (version.status === null)
-    return `Git for Windows' own ssh-keygen, which would check a signed release, does not start on this PC. ${own.why}, then run this again`;
+    return `Git for Windows' own ssh-keygen, which would check a signed release, does not start on this PC. ${own.why}`;
   const old = sshTooOld(`${version.stderr}\n${version.stdout}`.trim());
   if (old !== undefined) return `${old}: update Git for Windows from https://git-scm.com/download/win`;
   return { file: git, ...windowsOptions(usrBin, hooks), scrub: true };
@@ -309,8 +349,7 @@ export function moveHeld(
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? '';
       if (!HELD.has(code)) throw error;
-      if (attempt >= tries)
-        return `another program held one of its files while it was moved into place (${code}): run this again`;
+      if (attempt >= tries) return `another program held one of its files while it was moved into place (${code})`;
       sleep(250);
     }
   }

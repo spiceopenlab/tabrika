@@ -49,6 +49,8 @@ describe('mcp tools', () => {
 
   const cases: [string, Record<string, unknown>, string[]][] = [
     ['browser_open', { url: 'https://example.com' }, ['open', 'https://example.com']],
+    ['browser_open', { url: 'about:blank#top' }, ['open', 'about:blank#top']],
+    ['browser_run', { args: ['tab', 'new', 'about:blank?x'] }, ['tab', 'new', 'about:blank?x']],
     ['browser_snapshot', {}, ['snapshot', '-i']],
     ['browser_snapshot', { interactive: false }, ['snapshot']],
     ['browser_snapshot', { interactive: false, selector: '#main' }, ['snapshot', '-s', '#main']],
@@ -132,6 +134,7 @@ describe('mcp tools', () => {
     ['browser_run', { args: ['pdf', '/tmp/x.pdf'] }],
     ['browser_open', { url: 'file:///etc/hosts' }],
     ['browser_open', { url: 'chrome://settings' }],
+    ['browser_open', { url: 'about:srcdoc' }],
     ['browser_tabs', { action: 'new', url: 'javascript:alert(1)' }],
     ['browser_click', { target: '--headed' }],
     // a link opened as it is, outside the address check, would show a file of the Mac

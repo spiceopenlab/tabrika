@@ -8,6 +8,7 @@
 // access list of the person and SYSTEM on Windows (./windows.ts).
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { powershellQuoted, shellQuoted } from '../../installer/src/checks.ts';
 import { type System, systemOf } from '../platform/system.ts';
 import { meetingPointHost } from '../relay/config.ts';
 import { GrantError, grantText, parseSites, SITES_REQUIRED, type Site, sitesText } from '../relay/grant.ts';
@@ -45,6 +46,14 @@ export interface RemoteTokenFile {
    * with; and that key's fingerprint, which every connection must show. Neither for a pairing made with no key proof. */
   keyRef?: KeyRef;
   agentKey?: string;
+}
+
+/** How a command uses a token file: by an option, as a variable set before a command is an error in PowerShell, with the
+ * path quoted as this computer's terminal reads it. */
+export function runWith(tokenFile: string, system: System = systemOf()): string {
+  const windows = system === 'win32';
+  const path = windows ? powershellQuoted(tokenFile) : shellQuoted(tokenFile);
+  return `${windows ? 'In PowerShell, run it' : 'Run it'} with \`tabrika --token-file ${path} <command>\`, or with the variable TABRIKA_TOKEN_FILE set to that path.`;
 }
 
 /** Either kind of token file, as `readTokenFile` gives it. */
@@ -474,7 +483,7 @@ async function keep(
             `tabrika: ${options.agent} can use ${state.browser ?? 'the browser'} until ${state.until ?? 'its end'}.`,
           );
         }
-        io.out(`Run it with TABRIKA_TOKEN_FILE=${options.tokenFile}`);
+        io.out(runWith(options.tokenFile));
         return 0;
       }
       break;

@@ -1,8 +1,9 @@
 // Whether a tool this computer has starts, and why it does not. Windows 11's Smart App Control stops a program that is
 // neither signed nor known to Microsoft: such a tool is on the PC, so "install it" would be wrong, and nothing the
 // person installs or Tabrika does makes it start. The CLI (src/cli/agent-browser.ts) asks the same questions.
+import { npmLine } from './checks.ts';
 import { AGENT_BROWSER_MIN, atLeast } from './release.ts';
-import { runTool, system32, type Tool, type ToolRun, windowsAdvice } from './windows.ts';
+import { runTool, system32, type Tool, type ToolRun } from './windows.ts';
 
 /** What running a tool gave, as spawnSync gives it. */
 export interface Ran {
@@ -74,10 +75,10 @@ const at = (name: string, { file, prefix }: Tool): string => {
 
 /** How a tool is put on this computer again. `pnpm` is the version of pnpm Tabrika uses, a script Node runs. */
 function again(name: string, windows: boolean, pnpm: string): string {
-  if (name === 'pnpm') return `npm install --global pnpm@${pnpm}`;
+  if (name === 'pnpm') return npmLine(windows, `install --global pnpm@${pnpm}`);
   if (name === 'git') return windows ? 'Git for Windows, from https://git-scm.com/download/win' : 'brew reinstall git';
   return windows
-    ? 'npm install --global agent-browser@latest'
+    ? npmLine(windows, 'install --global agent-browser@latest')
     : 'brew reinstall agent-browser (or: npm install -g agent-browser@latest)';
 }
 
@@ -99,32 +100,59 @@ const tooOld = (printed: string): boolean => {
   return version !== undefined && !atLeast(version, AGENT_BROWSER_MIN);
 };
 
+/** How the tools that are not here are put on this computer, one entry for each installer that brings them. */
+function missingText(missing: readonly string[], windows: boolean, pnpm: string): string[] {
+  if (!windows)
+    return [
+      `Install ${missing.join(' and ')}: this line does it.\n  brew install ${missing.join(' ')}\nNo Homebrew? Get it at https://brew.sh first.`,
+    ];
+  const lines: string[] = [];
+  if (missing.includes('git'))
+    lines.push('Install Git for Windows: download it from https://git-scm.com/download/win and run it.');
+  const fromNpm = missing.filter((name) => name !== 'git').map((name) => (name === 'pnpm' ? `pnpm@${pnpm}` : name));
+  if (fromNpm.length > 0)
+    lines.push(
+      `Install ${fromNpm.join(' and ')}: this line does it.\n  ${npmLine(windows, `install --global ${fromNpm.join(' ')}`)}`,
+    );
+  return lines;
+}
+
 /**
- * Why the install stops at this computer's tools, or undefined when it goes on. What is not here, or is an
- * agent-browser too old, is named with the line that installs it; a tool that is here and does not start is said as
- * that. An agent-browser Smart App Control blocks stops nothing: the browser still works for an agent on another
- * computer, and `tabrika install` says so at its end. On a Mac a git that does not answer is Apple's stand-in for one
- * that is not installed. `pnpm` is the version of pnpm this package uses.
+ * Why the install stops at this computer's tools: each reason with what to do, all of them at once, or none when it
+ * goes on. What is not here, or is an agent-browser too old, is named with the line that installs it; a tool that is
+ * here and does not start is said as that. An agent-browser Smart App Control blocks stops nothing: the browser still
+ * works for an agent on another computer, and `tabrika install` says so at its end. On a Mac a git that does not answer
+ * is Apple's stand-in for one that is not installed. `pnpm` is the version of pnpm this package uses.
  */
-export function toolsProblem(windows: boolean, tools: readonly Checked[], pnpm: string): string | undefined {
+export function toolsProblems(windows: boolean, tools: readonly Checked[], pnpm: string): string[] {
   const missing = tools
     .filter(({ name, start }) => {
       if (start.is === 'running') return name === 'agent-browser' && tooOld(start.printed);
       return start.is === 'absent' || (!windows && name === 'git');
     })
     .map(({ name }) => name);
-  if (missing.length > 0)
-    return windows
-      ? windowsAdvice(missing.map((name) => (name === 'pnpm' ? `pnpm@${pnpm}` : name)))
-      : `install these first, then run this again:\n  brew install ${missing.join(' ')}`;
+  const problems = missing.length > 0 ? missingText(missing, windows, pnpm) : [];
   for (const { name, tool = { file: name, prefix: [] }, start } of tools) {
-    if (start.is === 'stopped') return stoppedLine(name, tool, start.said, windows, pnpm);
+    if (missing.includes(name)) continue;
+    if (start.is === 'stopped') problems.push(stoppedLine(name, tool, start.said, windows, pnpm));
     if (start.is === 'blocked' && name !== 'agent-browser')
-      return `${name} is installed${at(name, tool)}, and Windows' Smart App Control blocks it: ${
-        name === 'git'
-          ? `Tabrika is fetched and checked with git.\n  Install ${again(name, windows, pnpm)}, in its place, then run this again. If Windows blocks that one too, Tabrika cannot be installed on this PC yet.`
-          : `Tabrika's packages are installed with it.\n  Install one that Node runs in its place, then run this again: ${again(name, windows, pnpm)}`
-      }`;
+      problems.push(
+        `${name} is installed${at(name, tool)}, and Windows' Smart App Control blocks it: ${
+          name === 'git'
+            ? `Tabrika is fetched and checked with git.\nInstall ${again(name, windows, pnpm)}, in its place. If Windows blocks that one too, Tabrika cannot be installed on this PC yet.`
+            : `Tabrika's packages are installed with it.\nInstall one that Node runs in its place: ${again(name, windows, pnpm)}`
+        }`,
+      );
   }
-  return undefined;
+  return problems;
 }
+
+/** The oldest Node Tabrika runs on. */
+const NODE_MIN = 24;
+
+/** The line for a Node too old to run Tabrika (`version` as `process.versions.node` says it); undefined for one that
+ * runs it. */
+export const nodeProblem = (version: string): string | undefined =>
+  Number(version.split('.')[0]) >= NODE_MIN
+    ? undefined
+    : `Tabrika needs Node ${NODE_MIN} or later, and this is ${version}. Install Node ${NODE_MIN} from https://nodejs.org, then open a new terminal.`;

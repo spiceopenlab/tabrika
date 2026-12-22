@@ -46,23 +46,22 @@ export function batchFile(lines: readonly string[]): string {
   return lines.map((line) => `${line}\r\n`).join('');
 }
 
-/** The line of a batch file that runs Node on a script, both quoted, then whatever follows (`%*` for the command),
- * then `& exit /b`. cmd.exe reads a batch file again after each command, from where it stopped: one that uninstall
- * removed or setup rewrote meanwhile would say "The batch file cannot be found." or run half a line. It parses a whole
- * line before it runs it, so the batch ends on this line without reading the file again, and `exit /b` with no number
- * leaves Node's exit code as the batch's. */
-function nodeLine(node: string, script: string, env: Env, after = ''): { text: string } | { problem: string } {
+/** The line of a batch file that runs Node on a script, both quoted. cmd.exe reads a batch file again after each
+ * command, from where it stopped: one that uninstall removed or setup rewrote meanwhile would say "The batch file cannot
+ * be found." or run half a line. It parses a whole line before it runs it, so each batch here ends on this line, in its
+ * own way, without reading the file again. */
+function nodeLine(node: string, script: string, env: Env): { text: string } | { problem: string } {
   const parts: string[] = [];
   for (const path of [node, script]) {
     const held = batchPath(path, env);
     if ('problem' in held) return held;
     parts.push(`"${held.text}"`);
   }
-  return { text: `${parts.join(' ')}${after} & exit /b` };
+  return { text: parts.join(' ') };
 }
 
 /** The native messaging host the browsers start: Node on the host's code, by full paths, since a browser starts it
- * without the person's PATH. */
+ * without the person's PATH, and reads no exit code of it. */
 export function hostBat(node: string, entry: string, env: Env): { text: string } | { problem: string } {
   const line = nodeLine(node, entry, env);
   if ('problem' in line) return line;
@@ -71,21 +70,26 @@ export function hostBat(node: string, entry: string, env: Env): { text: string }
       '@echo off',
       "rem The Tabrika native messaging host, written by Tabrika's setup.",
       'setlocal DisableDelayedExpansion',
-      line.text,
+      `${line.text} & exit /b`,
     ]),
   };
 }
 
-/** The `tabrika` command PowerShell and cmd run: Node on the CLI, with the arguments as they were typed. */
+/** The `tabrika` command PowerShell and cmd run: Node on the CLI, with the arguments as they were typed. Its exit code
+ * is Node's for whoever started it. `exit /b` with no number is not enough for that: a program that starts the batch
+ * itself, as PowerShell does, then gets 0 from cmd.exe whatever Node ended with. So the line ends the batch first, by
+ * going to a label that is not there, and Node runs as cmd.exe's own last command, whose code cmd.exe ends with: the
+ * line npm's own launchers have (npm.cmd, npx.cmd). It has their one fault too: where the caller turned cmd.exe's delayed
+ * expansion on, a `!` in an argument is lost, as ending the batch also ends any `setlocal` in it.
+ * test/windows/command-cmd.test.ts runs it. */
 export function commandCmd(node: string, cli: string, env: Env): { text: string } | { problem: string } {
-  const line = nodeLine(node, cli, env, ' %*');
+  const line = nodeLine(node, cli, env);
   if ('problem' in line) return line;
   return {
     text: batchFile([
       '@echo off',
       "rem The tabrika command, written by Tabrika's setup.",
-      'setlocal DisableDelayedExpansion',
-      line.text,
+      `goto #_undefined_# 2>nul || title %COMSPEC% & ${line.text} %*`,
     ]),
   };
 }

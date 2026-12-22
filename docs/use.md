@@ -1,0 +1,131 @@
+# Using Tabrika
+
+[Back to the README](../README.md)
+
+```sh
+tabrika open https://mail.google.com
+tabrika snapshot -i
+tabrika click '@e3'                     # a ref from the snapshot
+tabrika download '#export' ~/reports/   # clicks, waits for the browser to save the file, copies it there
+tabrika upload '#file' ./report.pdf     # puts the file in the form's file field
+tabrika done          # closes your tabs and ends your session
+```
+
+Any agent-browser command works after `tabrika`. `tabrika download` replaces agent-browser's own, which refuses a
+browser it did not launch: it follows the download the click starts in the agent's own tab (never one of yours),
+waits for the browser to save it where it saves every download, and copies the file to the path. The browser's copy
+stays in your downloads folder, like any download. `tabrika downloads` lists what the agent's tabs downloaded.
+
+A paired agent, on your computer or another one, does the same with its token file (0.15.0). `tabrika download` saves
+the file in your downloads folder as above, then takes its bytes from your relay (through the meeting point for a remote
+agent) into the path the agent named, on the agent's own computer, once: your relay gives each download in full one
+time, at most 4 at once; `tabrika downloads` lists the pairing's own downloads without where they were saved. `tabrika
+upload <selector> <file…>` names the agent's own files: it sends each to your relay, which keeps it in the pairing's own
+folder on your computer (`uploads/<pairing>/` in Tabrika's folder) until the pairing ends, then puts them in the form,
+and your relay gives the browser its saved copy of each in place of the agent's path. A paired agent uploads only files
+it sent. It refuses a folder, a shared folder's path (`\\host\share`, `//host/share`) and a file over 100 MB before
+sending anything; your relay takes at most 500 MB and 100 files from one pairing and always leaves 1 GB free on your
+disk. Against a relay older than 0.15.0 both say to update Tabrika on your computer. An agent with the relay token
+uploads and downloads as before.
+
+The browser shows its downloads bubble when a download starts, so while an agent works and you are in another app, and
+while an agent's download runs, the extension keeps the bubble quiet (its `downloads.ui` permission); it is back the
+moment you return to the browser, and every download stays listed on the downloads page. A download can still bring
+the browser to the front for a second or two (see [Limits](../README.md#limits)).
+
+## In PowerShell
+
+The examples here are for zsh, bash and Git Bash. In PowerShell four things change:
+
+```powershell
+tabrika.cmd status                                   # .cmd, also for npm.cmd, npx.cmd and agent-browser.cmd
+tabrika.cmd click '@e3'                              # a ref in quotes
+tabrika.cmd open '"https://example.com/?a=1&b=2"'    # two pairs of quotes around an & | < or >
+$env:TABRIKA_AGENT = 'research-1'                    # a variable first, on its own: it stays until the window closes
+tabrika.cmd download '#export' "$HOME/reports/"      # $HOME for ~, in quotes, as a user's name may hold a space
+```
+
+PowerShell takes the scripts npm puts under the short names (`npm.ps1`) first, which Windows does not let it run unless
+you changed that, and reads a bare `@e3` as a variable of its own, so the ref never arrives. In cmd, one pair of double
+quotes around such an address is enough.
+
+## Settings
+
+Set one before a command, for that command alone: `TABRIKA_AGENT=research-1 tabrika open https://example.com` (in
+PowerShell, as above).
+
+| Variable             | Effect                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `TABRIKA_AGENT`      | The agent's name. Give each parallel subagent its own. By default it comes from the Claude Code session, the terminal pane or the folder. |
+| `TABRIKA_TABS=all`   | The agent sees and can use your open tabs too, not only its own.                                                                          |
+| `TABRIKA_BROWSER`    | The browser or profile to use when several are connected, by any part of its name that only it has: `brave`, `edge`, a profile's account. |
+| `TABRIKA_PACE`       | `polite` spaces the agent's page loads of one site 3 s apart (shared by every polite agent). The default, `fast`, loads at once.          |
+| `TABRIKA_TOKEN_FILE` | A paired agent's token file ([pairing.md](pairing.md)): the agent works with it alone, never with `~/.tabrika/token`.                     |
+
+## Modes
+
+- **Commands** (`tabrika <command>`), the fastest: a snapshot lists the page's elements with refs, a command acts on
+  one, about 150 to 200 ms a click.
+- **Screenshot, then act:** `tabrika screenshot --annotate <file>.png` numbers the page's elements on the picture
+  (`[N]` is ref `@eN`), for what a snapshot does not list (a canvas, a chart); `mouse` acts at coordinates.
+- **MCP:** `tabrika mcp` serves the same commands as `browser_*` tools over stdio, on this computer only, with the
+  `@modelcontextprotocol/sdk` (and zod, the schema library it requires); `tabrika mcp add claude` or `tabrika mcp add
+  codex` adds it to that tool. Each server is an agent of its own, and closes its tabs when it stops. A client of it may
+  have no shell, so it gets the web and nothing of the computer: web addresses only, downloads into a new folder of the
+  server's own, and from `browser_run` only page actions and reads, with no launch flag.
+- **Profiles:** each browser profile with Tabrika is a browser of its own, named by the account it is signed in to
+  (`Google Chrome (you@example.com)`), and `tabrika status` shows that name to the agent. `TABRIKA_BROWSER` picks one by
+  any part of its name; a word several share (`chrome` with two Chrome profiles) picks none. `tabrika install chrome
+  --profile "Profile 1"` adds Tabrika to another profile.
+- **Pace:** fast or polite (above). Every agent leaves a site alone when it answers "too many requests" (429, or 503 with
+  Retry-After), for the time it gives or 30 s doubling; a load in that time fails with how long is left.
+
+## The Tabrika page: who is at work, and Stop
+
+Click the Tabrika icon: the browser's side panel opens with the agents of this profile, what each may do, and what waits for you (0.19.0). For
+the same page in a tab, right-click the icon and choose **Open Tabrika**; a browser with no side panel opens the tab by
+itself. All of it is on one page (0.20.1), with **Settings** behind the link at the top:
+
+- **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it read-only**, how long
+  it still waits, and the hub it came through when you have several. It stays at the top, over the settings too.
+- **Working now:** each paired agent, the sites it changes or reads, until when, the phone it was allowed from if it was,
+  and **Stop**, which ends it at once and closes its tabs. An agent on this computer shows while it drives a tab; its **Stop** forgets its name, so it must ask
+  you again. **Stop all**, from two agents on, stops every one of them.
+- **Who may ask to use this browser:** the agents on this computer, always, and each hub you saved, with its switch for
+  this browser profile alone ([a meeting point of your own](meeting-point.md)).
+- **Allowed before:** the agents whose key you saved and the names you allowed on this computer that are not at work,
+  each with **Forget**.
+- **Settings:** a name for this browser (40 characters at most; this page and the phones you added show it, and no phone
+  is told the account your browser is signed in to), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, **Phones and
+  other browsers** (0.21.0; [how to add one](meeting-point.md)), and Tabrika's version.
+
+The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
+and what to run, and shows no agent as if it were at work.
+
+The icon's badge says how many asks wait for you; with none, a dot while an agent works; else nothing.
+
+## A new agent on this computer: one click
+
+Agents on your own computer need no pairing, but the first time a name connects with the relay token, the browser asks
+you once: the extension opens its own page in a new tab, "A program on this computer wants to use your browser as
+claude-1", with **Allow** and **Refuse**, which answer a moment after the page shows. Until you click, the agent is
+answered `tabrika: allow claude-1 in the browser` and tries again; Refuse, or no answer in 2 minutes, refuses it, and
+that name is refused for 10 minutes with no new page. The browser asks about one name at a time: others wait their
+turn. A name that asks for every tab (`TABRIKA_TABS=all`) asks once more. Each browser profile keeps the names you
+allowed; the Tabrika icon's menu (right click) lists them with **Forget**, which also ends that name's connections at
+once, and a forgotten name asks again. Commands that do not drive the browser (`tabrika status`, `tabrika pairings`,
+`tabrika unpair`, `tabrika stop`, `tabrika meeting-point`) ask nothing. `tabrika done` and `tabrika downloads` ask
+nothing either, and work only for a name you allowed (or a live pairing's); for any other name they are refused, with
+the reason.
+
+## When the connection drops
+
+An agent's work lives in the relay, not in its connection, as a terminal multiplexer keeps a shell. When the browser
+ends the debugging of an agent's tab (another extension's frame, each new page with a grammar checker on), the
+extension attaches again, up to ten times with growing waits; a page that drops it more than 20 times in a minute is
+left to the other extension ([How it works](../README.md#how-it-works)), and a reload or another page starts the count over. When the relay or a browser restarts, the agent's next
+command reconnects, up to ten times (about 30 s), to the browser it works in; the relay gives its tabs back the look
+it set (phone or desktop format, colours, user agent), kept in `~/.tabrika/memory.json`, and runs again a command that
+only reads or never reached the page. A click or a key that may have reached the page is never repeated: the agent is
+told to check the page. An update restarts the relay only once no agent is at work (none connected, or all silent for
+10 minutes).

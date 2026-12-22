@@ -1,5 +1,6 @@
 // The files setup writes: the native messaging host the browsers start, its manifest, and the relay's LaunchAgent.
 import { createHash } from 'node:crypto';
+import { shellQuoted } from '../../installer/src/checks.ts';
 
 /** The native messaging host's name, as the extension calls it. */
 export const HOST_NAME = 'dev.tabrika';
@@ -32,7 +33,7 @@ export function extensionId(publicKey: string): string {
 
 /** The host the browser starts: Node on the host's code, with absolute paths, since browsers start it without PATH. */
 export function hostScript(node: string, entry: string): string {
-  return `#!/bin/sh\n# The Tabrika native messaging host, written by Tabrika's setup.\nexec ${shell(node)} ${shell(entry)}\n`;
+  return `#!/bin/sh\n# The Tabrika native messaging host, written by Tabrika's setup.\nexec ${shellQuoted(node)} ${shellQuoted(entry)}\n`;
 }
 
 /** Lets only the Tabrika extension start the host. */
@@ -76,10 +77,6 @@ export function launchAgent({ node, entry, folder, log }: RelayJob): string {
 </dict>
 </plist>
 `;
-}
-
-function shell(text: string): string {
-  return `'${text.replaceAll("'", `'\\''`)}'`;
 }
 
 function xml(text: string): string {

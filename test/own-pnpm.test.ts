@@ -142,6 +142,7 @@ describe("Tabrika's own pnpm", () => {
     );
     mkdirSync(join(root, 'scripts'));
     cpSync(join(ROOT, 'scripts', 'setup.ts'), join(root, 'scripts', 'setup.ts'));
+    cpSync(join(ROOT, 'installer', 'src'), join(root, 'installer', 'src'), { recursive: true });
     const standIn = (name: string): string =>
       [
         "import { appendFileSync } from 'node:fs';",
@@ -179,7 +180,7 @@ describe("Tabrika's own pnpm", () => {
           'tsc -p extension this node',
           'tsc -p extension/page this node',
           'build-id --built this node',
-          'install this node',
+          'install --installing this node',
         ]);
         rmSync(join(root, 'ran'));
         process.env.TABRIKA_TEST_FAILS = 'tsc';

@@ -362,7 +362,7 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     // the relay picked no tabrika-keys/1: the agent sent no proof, and says its pairing is bound to no key
     assert.ok(pairing.lines.includes(NOT_BOUND), said);
     assert.equal((readTokenFile(tokenFile) as { keyRef?: unknown }).keyRef, undefined);
-    assert.ok(said.includes(`TABRIKA_TOKEN_FILE='${tokenFile}'`));
+    assert.ok(said.includes(`tabrika --token-file '${tokenFile}' <command>`), 'the path in quotes');
     assert.ok(!said.includes(key) && !said.includes(file.agentSeat), 'neither K nor the seat is printed');
     const notLink = pairing.lines.filter((line) => !line.startsWith('https://')).join('\n');
     assert.ok(!notLink.includes(pairing.code), "the link's code is in the link alone");

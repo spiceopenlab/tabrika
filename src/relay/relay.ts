@@ -129,6 +129,9 @@ export interface RelayStatus {
   browsers: { name: string; version: string; since?: string; build?: string; needsReload?: boolean }[];
   /** Agents connected now (none from a relay older than 0.2.0). */
   agents?: number;
+  /** The app Windows keeps apart that the relay was started inside, so that it looks for no update (0.24.2). A paired
+   * agent is not told: it is this computer's own matter. */
+  apart?: string;
   /** Asked for one agent: the browser it would work in now, or null while that browser is not connected (it may be
    * reconnecting after a restart: the agent waits for it). `word` (0.22.0): why that browser holds this name back, for
    * its own tabs and for every tab, while it does. */
@@ -188,6 +191,11 @@ export interface RelayOptions {
   /** Called once no agent is at work (none connected, or all silent for `IDLE_MS`) and the folder holds other code than
    * the one running. */
   onStale?: () => void;
+  /** Called while agents work: when one sent anything since the last call, at most once a minute (src/relay/main.ts: on
+   * Windows, the look for a newer release). */
+  onWork?: () => void;
+  /** The app Windows keeps apart that this relay was started inside, for its status to name. */
+  apart?: string;
   /** Tells the person something only they can do (a notification). */
   notify?: (text: string) => void;
   /** Called once `POST /stop` is answered (src/relay/main.ts: close, then exit 0); without it the relay closes. */
@@ -304,6 +312,8 @@ export class Relay {
   private quiet: NodeJS.Timeout | undefined;
   /** When an agent last sent the relay anything, or connected (a monotonic clock: the Mac's sleep never counts). */
   private heard = performance.now();
+  /** What `heard` was when `onWork` was last called. */
+  private worked = this.heard;
   /** The agents connected now. */
   private readonly agents = new Set<Agent>();
   /** Silent agents were closed for an update: new connections wait for it (503, the CLI tries again). */
@@ -455,7 +465,13 @@ export class Relay {
     this.extensions = await listenForExtensions(this.config, (socket) => void this.connectExtension(socket));
     log(`Tabrika relay on 127.0.0.1:${this.config.port}, extensions on ${this.extensions.where}`);
     const idleMs = this.options.idleMs ?? IDLE_MS;
-    this.idle = setInterval(() => this.takeNewerCodeUnderIdleAgents(idleMs), Math.min(60_000, idleMs / 2));
+    const look = (): void => {
+      this.takeNewerCodeUnderIdleAgents(idleMs);
+      if (this.heard === this.worked) return;
+      this.worked = this.heard;
+      this.options.onWork?.();
+    };
+    this.idle = setInterval(look, Math.min(60_000, idleMs / 2));
     this.idle.unref();
     this.sweeper = setInterval(() => {
       this.pairings.sweep();
@@ -517,7 +533,11 @@ export class Relay {
       build,
       ...(needsReload ? { needsReload } : {}),
     }));
-    const status: RelayStatus = { relay: VERSION, started: this.started, browsers, agents: this.wss.clients.size };
+    const { apart } = this.options;
+    const status: RelayStatus = {
+      ...{ relay: VERSION, started: this.started, browsers, agents: this.wss.clients.size },
+      ...(apart === undefined ? {} : { apart }),
+    };
     if (agent === undefined) return status;
     const browser = this.pick(browserName, agent);
     if (browser !== undefined) {
@@ -712,6 +732,7 @@ export class Relay {
       return;
     }
     const browser = new Browser(link, this.memory, this.pacer, this.options.ownCommandMs);
+    browser.older = isOlder(browser.version, VERSION);
     browser.onPairing = (event) => pairingEvent(this.allow, browser, event);
     // The key proof's events (0.12.0) and the first-write asks' (0.13.0) come to the relay before the browser's own
     // handling, which knows none of them.

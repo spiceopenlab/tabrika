@@ -3,6 +3,7 @@
 // so the tests run it in Node; background.ts applies the rules as session rules of chrome.declarativeNetRequest, one
 // change at a time. Each rule carries the pairing's tab ids, so the person's own tabs, other profiles and the
 // extension's own connections get none of them.
+import { isBlank } from './blank-address.ts';
 import { isCredential } from './device-knock.ts';
 import { isHubId } from './hubs.ts';
 import type { DeviceRef, ExtensionMessage, OsCheck, PairEndWhy, PairingItem, PairPrompt, Site } from './protocol.ts';
@@ -581,7 +582,7 @@ function webHost(url: string): string | undefined {
 
 /** Whether a tab's address is `about:blank` or an `http:` or `https:` address whose host is a kept site. */
 export function inSites(sites: readonly Site[], url: string): boolean {
-  if (url.split('#')[0] === 'about:blank') return true;
+  if (isBlank(url)) return true;
   const host = webHost(url);
   return host !== undefined && sites.some((site) => covers(site.host, host));
 }
@@ -625,7 +626,8 @@ export function tabPlan(event: TabEvent, grants: readonly TabGrant[]): TabStep[]
         { create: 'about:blank' },
         { setRules: { id: grant.id, tabIds: withTab(grant.tabIds, NEW_TAB) } },
       ];
-      if (event.url !== '' && event.url !== 'about:blank') steps.push({ navigate: { tabId: NEW_TAB, url: event.url } });
+      // made at a blank page already: the extension itself never sends a tab to one (blank.ts)
+      if (webHost(event.url) !== undefined) steps.push({ navigate: { tabId: NEW_TAB, url: event.url } });
       return steps;
     }
     case 'opened': {

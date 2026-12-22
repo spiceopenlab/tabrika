@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { isBlank } from '../../extension/src/blank-address.ts';
 import { VERSION } from '../version/version.ts';
 
 export interface Result {
@@ -42,7 +43,10 @@ const target = z
 // commands that neither read nor write a file, with none of agent-browser's launch flags.
 const url = z
   .string()
-  .regex(/^(https?:\/\/|about:blank$)/i, 'a web address (http or https) or about:blank')
+  .refine(
+    (address) => /^https?:\/\//i.test(address) || isBlank(address),
+    'a web address (http or https) or about:blank',
+  )
   .describe('The address, e.g. https://example.com');
 
 /** The browser_run commands: page actions and reads; no file is read or written, no session state exported. */
@@ -147,7 +151,7 @@ const LAUNCH_FLAGS =
 /** A web address, for the words that are one: `tab new <url>`, `read <url>`; no space or control character in it,
  * which an address parser would drop to find another scheme. */
 const isWebAddress = (word: string): boolean =>
-  /^(https?:\/\/\S+|about:blank)$/i.test(word) && [...word].every((char) => char.charCodeAt(0) > 0x20);
+  (/^https?:\/\/\S+$/i.test(word) || isBlank(word)) && [...word].every((char) => char.charCodeAt(0) > 0x20);
 /** An address of a kind other than the web's (typed text such as "Note: hi" is none). */
 const NOT_WEB =
   /^\s*(file|chrome|chrome-extension|chrome-untrusted|brave|edge|about|javascript|data|blob|filesystem|view-source|devtools):/i;
@@ -193,7 +197,7 @@ export function runRefusal(args: readonly string[]): string | undefined {
   // every address the command takes is a web one: `tab new [url]`, `read [url]`
   const addresses = command === 'tab' && words[0] === 'new' ? words.slice(1) : command === 'read' ? words : [];
   if (addresses.some((address) => !isWebAddress(address))) return 'browser_run: only web addresses (http, https).';
-  if (args.some((arg) => NOT_WEB.test(arg) && !/^about:blank$/i.test(arg))) {
+  if (args.some((arg) => NOT_WEB.test(arg) && !isBlank(arg))) {
     return 'browser_run: only web addresses (http, https).';
   }
   return undefined;

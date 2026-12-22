@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
@@ -6,15 +7,16 @@ import type { AddressInfo } from 'node:net';
 import { createServer as createNetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { WebSocket } from 'ws';
+import { NAVIGATE_WAIT_MS } from '../src/relay/browser.ts';
 import { meetingPointPath, proofOf } from '../src/relay/config.ts';
 import { GUARD_BINDING } from '../src/relay/guard.ts';
 import { AGENT_ALPN, agentProof, spacedCode, writeFrame } from '../src/relay/key-proof.ts';
 import { ExtensionLink } from '../src/relay/link.ts';
 import { isLook } from '../src/relay/memory.ts';
 import { type Pairings, pairingProof } from '../src/relay/pairing.ts';
-import { localNetworkRefusal } from '../src/relay/policy.ts';
+import { localNetworkRefusal, webOnlyRefusal } from '../src/relay/policy.ts';
 import type { RelayStatus } from '../src/relay/relay.ts';
 import { Relay } from '../src/relay/relay.ts';
 import { linkBrowserSeat, randomId, randomSecret } from '../src/relay/remote.ts';
@@ -269,6 +271,59 @@ describe('tabs', () => {
       'Runtime.addBinding',
       'Runtime.evaluate',
     ]);
+  });
+
+  it('sends no tab to a blank page while the extension is older than the relay, and attaches to none at its origin', async () => {
+    const old = await FakeExtension.connect(relay.config.socketPath, 'Brave', '0.20.0');
+    old.reloadAnswer = false;
+    await until(() => old.sent('reload')[0], 'the reload asked');
+    const holds = (securityOrigin: unknown) =>
+      old.answers.set('Page.getFrameTree', { frameTree: { frame: { id: 'F', securityOrigin } } });
+    const client = await AgentClient.connect(relay.url('/devtools/browser/alice?browser=Brave'));
+    try {
+      const { targetId } = old.addTab('about:blank', 'alice');
+      for (const origin of ['chrome-extension://its-own', undefined]) {
+        holds(origin);
+        const reply = await client.call('Target.attachToTarget', { targetId, flatten: true });
+        assert.match(reply.error?.message ?? '', /holds a page no agent works in/, String(origin));
+      }
+      await until(() => old.sent('detach').length === 2 || undefined, 'the debugger off the tab');
+      assert.ok(!old.sent('command').some(({ method }) => method === 'Runtime.evaluate'), 'nothing ran there');
+      holds('://');
+      const sessionId = await client.attach(targetId);
+      for (const url of ['about:blank', 'about:blank#top', ' ABOUT:blank', 'about:other']) {
+        const reply = await client.call('Page.navigate', { url }, sessionId);
+        assert.match(reply.error?.message ?? '', /open a new tab instead/, url);
+      }
+      await client.run('Page.navigate', { url: 'https://a.example/' }, sessionId);
+      assert.equal(old.sent('command').filter(({ method }) => method === 'Page.navigate').length, 1);
+    } finally {
+      client.close();
+      old.close();
+    }
+  });
+
+  it('says once in its log that a page load has no answer from the browser, naming the site alone', async () => {
+    const client = await agent('alice');
+    const sessionId = await client.attach(extension.addTab('https://a.example', 'alice').targetId);
+    extension.unanswered.add('Page.navigate');
+    const logged = mock.method(console, 'log', () => {});
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      void client.call('Page.navigate', { url: 'https://b.example/path?key=1' }, sessionId);
+      const sent = () => extension.sent('command').some(({ method }) => method === 'Page.navigate');
+      for (let turn = 0; turn < 5_000 && !sent(); turn += 1) await new Promise((done) => setImmediate(done));
+      mock.timers.tick(NAVIGATE_WAIT_MS - 1);
+      const said = () =>
+        logged.mock.calls.map(({ arguments: [, text] }) => String(text)).filter((text) => /waited/.test(text));
+      assert.deepEqual(said(), []);
+      mock.timers.tick(NAVIGATE_WAIT_MS * 3);
+      assert.equal(said().length, 1);
+      assert.match(said()[0] ?? '', /Page\.navigate to b\.example has waited 15 s for the browser with no answer$/);
+    } finally {
+      mock.timers.reset();
+      logged.mock.restore();
+    }
   });
 
   it("closes only the agent's own tabs", async () => {
@@ -801,6 +856,64 @@ describe('newer code in the folder', () => {
     }
   });
 
+  it('says in `tabrika status` that it was started where it can look for no update, and what to do', async () => {
+    const cli = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts');
+    for (const apart of ['Claude_x', undefined]) {
+      const relay = await startRelay(apart === undefined ? {} : { apart });
+      const { home, port, socketPath } = relay.config;
+      writeFileSync(join(home, 'token'), `${TOKEN}\n`, { mode: 0o600 });
+      writeFileSync(join(home, 'update-checked'), ''); // just now: no update starts in the background
+      const status = () =>
+        new Promise<{ code: unknown; stdout: string; stderr: string }>((resolve) => {
+          const env = { ...process.env, TABRIKA_HOME: home, TABRIKA_PORT: String(port), TABRIKA_TOKEN_FILE: '' };
+          // async: the relay answers from this process
+          execFile(process.execPath, [cli, 'status'], { env, timeout: 20_000 }, (error, stdout, stderr) =>
+            resolve({ code: error === null ? 0 : error.code, stdout, stderr }),
+          );
+        });
+      const line = /^tabrika: the relay was started inside .*\(Claude_x\).*Sign out of Windows.*`tabrika\.cmd update`/m;
+      const says = (stderr: string) => assert.equal(line.test(stderr), apart !== undefined, stderr);
+      let browser: FakeExtension | undefined;
+      try {
+        const none = await status();
+        assert.equal(none.code, 3, 'no browser yet');
+        says(none.stderr);
+        browser = await FakeExtension.connect(socketPath);
+        await until(() => relay.relay.browserNames().length > 0, 'the extension to connect');
+        const { code, stdout, stderr } = await status();
+        assert.equal(code, 0, stderr);
+        assert.match(stdout, /^ok: /);
+        says(stderr);
+      } finally {
+        browser?.close();
+        await relay.stop();
+      }
+    }
+  });
+
+  it('says that agents work while one sends anything, and nothing before, or once it is silent', async () => {
+    let said = 0;
+    const relay = await startRelay({ idleMs: 100, onWork: () => said++ }); // it looks every 50 ms
+    const browser = await FakeExtension.connect(relay.config.socketPath);
+    try {
+      await until(() => relay.relay.browserNames().length > 0, 'the extension to connect');
+      await new Promise((done) => setTimeout(done, 200));
+      assert.equal(said, 0, 'no agent came yet');
+      const agent = await AgentClient.connect(`ws://127.0.0.1:${relay.config.port}/devtools/browser/a`);
+      await until(() => said > 0, 'the first word of it');
+      await new Promise((done) => setTimeout(done, 150));
+      const before = said;
+      await new Promise((done) => setTimeout(done, 200));
+      assert.equal(said, before, 'connected, and silent');
+      await agent.call('Browser.getVersion');
+      await until(() => said > before, 'the word of its next command');
+      agent.close();
+    } finally {
+      browser.close();
+      await relay.stop();
+    }
+  });
+
   it('leaves silent agents alone when the folder holds no newer code', async () => {
     let restarts = 0;
     const current = await startRelay({ folderVersion: () => VERSION, onStale: () => restarts++, idleMs: 100 });
@@ -892,10 +1005,20 @@ describe('sessions', () => {
 
   it('keeps an agent limited to the web to web addresses, and puts no file of the Mac in a form', async () => {
     const client = await agent('a', '?web=only');
-    for (const url of ['file:///etc/hosts', 'chrome://settings', 'javascript:alert(1)', ' file:///etc/hosts']) {
+    for (const url of [
+      'file:///etc/hosts',
+      'chrome://settings',
+      'javascript:alert(1)',
+      ' file:///etc/hosts',
+      'about:x',
+    ]) {
       const reply = await client.call('Target.createTarget', { url });
       assert.match(reply.error?.message ?? '', /web addresses only/, url);
     }
+    // a blank page's address is one, whatever follows it (extension/src/blank-address.ts)
+    for (const url of ['about:blank', 'about:blank#top', 'about:blank?x'])
+      for (const method of ['Target.createTarget', 'Page.navigate'])
+        assert.equal(webOnlyRefusal(method, { url }), undefined, `${method} ${url}`);
     const { targetId } = await client.run('Target.createTarget', { url: 'https://a.example' });
     const sessionId = await client.attach(targetId as string);
     const navigated = await client.call('Page.navigate', { url: 'file:///Users/someone/.ssh/id_ed25519' }, sessionId);

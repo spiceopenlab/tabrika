@@ -62,7 +62,7 @@ describe('an agent-browser that does not run', () => {
           problem,
           /^agent-browser is installed \(C:\\npm\\.+agent-browser\.js\) and did not start: .*UNKNOWN/,
         );
-        assert.match(problem, /UNKNOWN\. Install it again: npm install --global agent-browser@latest$/);
+        assert.match(problem, /UNKNOWN\. Install it again: npm\.cmd install --global agent-browser@latest$/);
         assert.doesNotMatch(problem, /not installed|Smart App Control/);
         assert.equal(notStarted(ran, COMMAND, pc(state)), `tabrika: ${problem}`);
       }
@@ -79,7 +79,7 @@ describe('an agent-browser that does not run', () => {
     );
     assert.equal(
       notStarted(absent, COMMAND, windows),
-      'tabrika: agent-browser is not installed: npm install -g agent-browser',
+      'tabrika: agent-browser is not installed: npm.cmd install --global agent-browser',
     );
     const old = { status: 0, stdout: 'agent-browser 0.40.0\n', stderr: '' };
     assert.match(atInstall(old, COMMAND, windows).problem ?? '', /0\.40\.0 is older than/);
@@ -97,11 +97,14 @@ describe('an agent-browser that does not run', () => {
   });
 });
 
-describe('a tabrika command whose agent-browser does not start', () => {
+describe('a tabrika command whose agent-browser fails', () => {
   const posix = { skip: process.platform === 'win32' ? 'a stand-in on PATH is a shell script' : false };
-  it('stops with that one line, and 5', posix, async () => {
+
+  /** Runs `tabrika open` as a paired agent, against a relay of the test's own, with this script as agent-browser. */
+  async function opening(script: string): Promise<{ code: unknown; stdout: string; stderr: string }> {
     const folder = mkdtempSync(join(tmpdir(), 'tabrika-browser-'));
     try {
+      let result = { code: undefined as unknown, stdout: '', stderr: '' };
       await withRelay({}, async (ctx) => {
         const { link, token } = await scoped(ctx);
         const tokenFile = join(folder, 'pairing.json');
@@ -109,11 +112,9 @@ describe('a tabrika command whose agent-browser does not start', () => {
         writeFileSync(tokenFile, JSON.stringify({ v: 1, relay, pairing: link.id, token, agent: 'my-agent' }), {
           mode: 0o600,
         });
-        writeFileSync(
-          join(folder, 'agent-browser'),
-          '#!/bin/sh\n[ "$1" = session ] && exit 0\necho \'Error executing binary: spawn UNKNOWN\' >&2\nexit 1\n',
-          { mode: 0o755 },
-        );
+        writeFileSync(join(folder, 'agent-browser'), `#!/bin/sh\n[ "$1" = session ] && exit 0\n${script}\n`, {
+          mode: 0o755,
+        });
         const env = {
           ...process.env,
           PATH: `${folder}:${process.env.PATH}`,
@@ -122,7 +123,7 @@ describe('a tabrika command whose agent-browser does not start', () => {
         };
         const cli = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts');
         // async: the relay answers from this process, so a blocking spawn would starve it
-        const result = await new Promise<{ code: unknown; stdout: string; stderr: string }>((resolve) => {
+        result = await new Promise((resolve) => {
           execFile(
             process.execPath,
             [cli, 'open', 'https://crm.example.com/'],
@@ -130,15 +131,31 @@ describe('a tabrika command whose agent-browser does not start', () => {
             (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr }),
           );
         });
-        assert.equal(result.code, 5, result.stderr);
-        assert.match(
-          result.stderr,
-          /^tabrika: agent-browser is installed and did not start: Error executing binary: spawn UNKNOWN\. Install .*\n$/,
-        );
-        assert.equal(result.stdout, '');
       });
+      return result;
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
+  }
+
+  it('stops with one line, and 5, when it does not start', posix, async () => {
+    const result = await opening("echo 'Error executing binary: spawn UNKNOWN' >&2\nexit 1");
+    assert.equal(result.code, 5, result.stderr);
+    assert.match(
+      result.stderr,
+      /^tabrika: agent-browser is installed and did not start: Error executing binary: spawn UNKNOWN\. Install .*\n$/,
+    );
+    assert.equal(result.stdout, '');
+  });
+
+  it("ends with agent-browser's own exit code when a page does not load, and says what it said", posix, async () => {
+    const timedOut = 'Timed out after 25000ms waiting for the page to start navigating';
+    for (const code of [1, 7]) {
+      const failing = `case "$*" in *" open "*) echo '${timedOut}' >&2; exit ${code};; esac`;
+      const result = await opening(failing);
+      assert.equal(result.code, code, 'a script sees that the page did not load');
+      assert.match(result.stderr, new RegExp(timedOut));
+    }
+    assert.equal((await opening('exit 0')).code, 0);
   });
 });

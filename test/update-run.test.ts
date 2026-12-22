@@ -389,7 +389,9 @@ describe('an update that stops half way', () => {
     const { status, ran, log } = await off.update();
     assert.equal(status, 0, log);
     assert.deepEqual(ran, ['install of 1.9.0, v1.9.0: works', 'setup of 1.9.0, v1.9.0: works']);
-    assert.match(log, /left as it is: automatic updates are off/);
+    // it says that nothing was updated, and the line that allows it
+    assert.match(log, /did not update: automatic updates are off/);
+    assert.ok(log.includes(`"${join(off.home, OPT_OUT)}"`) || log.includes(`'${join(off.home, OPT_OUT)}'`), log);
     off.clean();
   });
 
@@ -887,7 +889,10 @@ describe('a folder with no package at all', () => {
     writeFileSync(join(home, LOCK), JSON.stringify({ id: 'x', pid: process.pid, beat }));
     const { code, stderr } = await run('src/cli/main.ts', 'uninstall', '--yes');
     assert.equal(code, 3, stderr);
-    assert.equal(stderr, 'tabrika: an update runs now. Run this again once it is done, in a few minutes.\n');
+    assert.equal(
+      stderr,
+      'tabrika: an update runs now. Run `tabrika uninstall --yes` again once it is done, in a few minutes.\n',
+    );
     assert.ok(existsSync(join(home, UNFINISHED)) && existsSync(join(home, SIGNERS)), 'nothing was taken away');
   });
 

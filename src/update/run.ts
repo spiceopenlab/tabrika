@@ -4,7 +4,8 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
+import { commandLine, forTerminal, powershellQuoted } from '../../installer/src/checks.ts';
 import { gitEnv, INSTALLED_BY } from '../../installer/src/windows.ts';
 import type { System } from '../platform/system.ts';
 import { declared } from '../version/version.ts';
@@ -17,8 +18,17 @@ import { type Checkout, chooseRelease, mayReset, OPT_OUT, SIGNERS, skipReason } 
 /** The script that sets up a code folder, run by Node. */
 const SETUP_SCRIPT = join('scripts', 'setup.ts');
 
-/** A line of the update's log. */
-export const stamped = (line: string): string => `${new Date().toISOString()} tabrika update: ${line}`;
+/** A line of the update's log, its commands as this computer's terminal takes them. */
+export const stamped = (line: string): string =>
+  `${new Date().toISOString()} tabrika update: ${forTerminal(process.platform === 'win32', line)}`;
+
+/** What an update says when the person turned updates off: that nothing was updated, and the lines that allow it. */
+export function optedOutLine(home: string, system: System): string {
+  const windows = system === 'win32';
+  const file = windows ? win32.join(home, OPT_OUT) : join(home, OPT_OUT);
+  const allow = windows ? `Remove-Item -LiteralPath ${powershellQuoted(file)}` : `rm "${file}"`;
+  return `Tabrika did not update: automatic updates are off. To allow them, run this, then update again:\n  ${allow}\n  ${commandLine(windows, ['update'])}`;
+}
 
 type GitAnswer = { ok: boolean; out: string };
 
@@ -206,7 +216,7 @@ export async function update(options: UpdateOptions): Promise<number> {
   if (folder.lost()) return 1;
   const skip = skipReason(state, optedOut);
   if (skip !== undefined) {
-    folder.say(`left as it is: ${skip}.`);
+    folder.say(optedOut ? optedOutLine(home, system) : `left as it is: ${skip}.`);
     return finished || !optedOut ? 0 : 1;
   }
   // One that still does not finish is no reason to stay: a newer release may be what mends it.

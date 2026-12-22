@@ -16,6 +16,8 @@ TABRIKA_AGENT=qa-phone tabrika set device "iPhone 16"
 TABRIKA_AGENT=qa-phone tabrika reload              # touch and the phone's layout take effect on the next load
 ```
 
+In PowerShell, set the name first, in each new shell: `$env:TABRIKA_AGENT = 'qa-phone'`.
+
 The format stays with the agent's tab: after a lost connection or a restart, it comes back by itself.
 
 Devices: `iPhone 15`, `iPhone 16`, `iPhone 16 Pro`, `iPhone 17`, `iPad`, `iPad Pro`, `Pixel 9`, `Galaxy S25`. Any other
@@ -29,7 +31,7 @@ Colour scheme: `set media dark` or `set media light`; reduced motion: `set media
 
 ## A pass over one screen
 
-1. `open` the screen; `wait` for its main element (`wait @e3` or `wait --text "<heading>"`), not a fixed time and not
+1. `open` the screen; `wait` for its main element (`wait '@e3'` or `wait --text "<heading>"`), not a fixed time and not
    `wait --load networkidle` (an app with a live stream never goes idle).
 2. `errors --clear`, `console --clear`, `network har start`.
 3. Walk its states: the empty state, a list, a detail, a search with and without results, a dialog opened and
@@ -54,7 +56,7 @@ code, a console line), never a person's data. `tabrika done` for each agent at t
 
 ## Screenshots that show the layout
 
-- `screenshot --full <path>` for the whole page, `screenshot @e3 <path>` for one element.
+- `screenshot --full <path>` for the whole page, `screenshot '@e3' <path>` for one element.
 - A screenshot is taken at the format's size and pixel ratio (an iPhone 16 is 393 × 852 at 3×).
 - Background tabs render normally: there is no need to bring a tab forward, and tabrika will not.
 
@@ -104,8 +106,8 @@ Cookies and storage (0.16.0), on a pairing made on 0.16.0 or later:
 
 Files cross to the agent's own computer (0.15.0), the same way local or remote:
 
-- Upload: `tabrika upload @e4 ./report.pdf` sends the file to the person's Tabrika, then puts it in the field; check the
+- Upload: `tabrika upload '@e4' ./report.pdf` sends the file to the person's Tabrika, then puts it in the field; check the
   site shows the file's name. A folder and a file over 100 MB are refused before anything is sent, and a path on the
   person's computer that the agent did not send is refused by the relay ("uploads only files it sent").
-- Download: `tabrika download @e6 <your folder>/` leaves the file in the person's downloads folder and its bytes in
+- Download: `tabrika download '@e6' <your folder>/` leaves the file in the person's downloads folder and its bytes in
   yours; compare their sizes. `tabrika downloads` lists your pairing's downloads alone, with no path.

@@ -2,7 +2,9 @@
 // on when Smart App Control blocks agent-browser, stops when agent-browser is not here or did not start for another
 // reason, and never asks for pnpm. The Tabrika it finds is a stand-in in a temporary folder (TABRIKA_APP), so nothing is
 // fetched. The runner's own Smart App Control stays as it is: a module Node loads first (NODE_OPTIONS) answers for
-// reg.exe, and agent-browser is a script that answers as its launcher does when Windows blocks its program. The real
+// reg.exe, and for whoami.exe, as the runner's account is an administrator's and a person's window is not; the browser
+// is an empty file in a stand-in %ProgramFiles%; and agent-browser is a script that answers as its launcher does when
+// Windows blocks its program. The real
 // reg.exe is asked too, for how it prints a number; and an update's copy of pnpm runs and goes. Skipped on any other
 // system.
 import assert from 'node:assert/strict';
@@ -23,14 +25,16 @@ import { VERSION } from '../../src/version/version.ts';
 const onWindows = { skip: process.platform !== 'win32' };
 const ROOT = join(import.meta.dirname, '..', '..');
 
-/** A module Node loads before a program: reg.exe says Smart App Control is in the state `SAC_STATE` names, and every
- * other program runs as it is. */
+/** A module Node loads before a program: reg.exe says Smart App Control is in the state `SAC_STATE` names, whoami.exe
+ * says the window has the level `LEVEL` names, and every other program runs as it is. */
 const REGISTRY = [
   "import cp from 'node:child_process';",
   "import { syncBuiltinESMExports } from 'node:module';",
   'const real = cp.spawnSync;',
   "const answer = () => '    VerifiedAndReputablePolicyState    REG_DWORD    0x' + process.env.SAC_STATE + '\\r\\n';",
-  "cp.spawnSync = (file, args, options) => /\\\\reg\\.exe$/i.test(String(file)) ? { pid: 0, output: [], stdout: answer(), stderr: '', status: 0, signal: null } : real(file, args, options);",
+  'const level = () => \'"Mandatory Label","Label","S-1-16-\' + process.env.LEVEL + \'",""\\r\\n\';',
+  "const said = (stdout) => ({ pid: 0, output: [], stdout, stderr: '', status: 0, signal: null });",
+  'cp.spawnSync = (file, args, options) => /\\\\reg\\.exe$/i.test(String(file)) ? said(answer()) : /\\\\whoami\\.exe$/i.test(String(file)) ? said(level()) : real(file, args, options);',
   'syncBuiltinESMExports();',
 ].join('\n');
 
@@ -54,14 +58,18 @@ describe('the npm installer on Windows', onWindows, () => {
   let gitFolder = '';
 
   /** Runs `install chrome` with git and, when `browser`, agent-browser on PATH. */
-  const install = (state: number, browser: boolean): { status: number | null; out: string } => {
+  const install = (state: number, browser: boolean, level = 8192): { status: number | null; out: string } => {
     const env: NodeJS.ProcessEnv = {};
     // Windows' names have no case: one PATH, this test's
     for (const [name, value] of Object.entries(process.env)) if (name.toUpperCase() !== 'PATH') env[name] = value;
     env.Path = [gitFolder, ...(browser ? [join(dir, 'bin')] : [])].join(';');
     env.LOCALAPPDATA = join(dir, 'local');
     env.TABRIKA_APP = join(dir, 'app');
+    env.ProgramFiles = join(dir, 'programs');
+    env.TABRIKA_HOME = join(dir, 'state');
+    env.TABRIKA_PORT = '9'; // no program listens there, whatever the runner has on Tabrika's own
     env.SAC_STATE = String(state);
+    env.LEVEL = String(level);
     env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(REGISTRY)}`;
     delete env.NODE_TEST_CONTEXT;
     const ran = spawnSync(process.execPath, [main, 'install', 'chrome'], {
@@ -89,6 +97,9 @@ describe('the npm installer on Windows', onWindows, () => {
     mkdirSync(join(dir, 'bin'));
     writeFileSync(join(dir, 'bin', 'agent-browser.cmd'), '@node "%~dp0\\launcher.cjs" %*\r\n');
     writeFileSync(join(dir, 'bin', 'launcher.cjs'), LAUNCHER);
+    const chrome = join(dir, 'programs', 'Google', 'Chrome', 'Application');
+    mkdirSync(join(chrome, '159.0.8154.110'), { recursive: true });
+    writeFileSync(join(chrome, 'chrome.exe'), '');
     mkdirSync(join(dir, 'app', 'src', 'cli'), { recursive: true });
     writeFileSync(join(dir, 'app', 'package.json'), '{ "name": "app", "packageManager": "pnpm@12.0.0" }\n');
     writeFileSync(join(dir, 'app', 'pnpm-lock.yaml'), LOCKFILE);
@@ -110,14 +121,23 @@ describe('the npm installer on Windows', onWindows, () => {
     const { status, out } = install(0, true);
     assert.equal(status, 3, out);
     assert.match(out, /agent-browser is installed \(.+launcher\.cjs\) and did not start: Error executing binary/);
-    assert.match(out, /Install it again: npm install --global agent-browser@latest/);
-    assert.doesNotMatch(out, /not installed|install these|the app runs/);
+    assert.match(out, /Install it again: npm\.cmd install --global agent-browser@latest/);
+    assert.match(out, /npx\.cmd --yes tabrika@\S+ install chrome\s*$/, 'the line to run again');
+    assert.doesNotMatch(out, /not installed|the app runs/);
+  });
+
+  it('says an administrator window and a missing tool together, before anything runs', () => {
+    const { status, out } = install(0, false, 12288);
+    assert.equal(status, 3, out);
+    assert.match(out, /npm\.cmd install --global agent-browser/);
+    assert.match(out, /normal window, not as administrator/);
+    assert.doesNotMatch(out, /the app runs/);
   });
 
   it('asks for agent-browser alone when it is not here', () => {
     const { status, out } = install(1, false);
     assert.equal(status, 3, out);
-    assert.match(out, /npm install --global agent-browser /);
+    assert.match(out, /npm\.cmd install --global agent-browser\s/);
     assert.doesNotMatch(out, /pnpm/);
   });
 });

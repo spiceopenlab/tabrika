@@ -155,8 +155,10 @@ public issue for it.
 - **Signed updates only.** An installed copy updates itself only to a release tag that is that version's own tag
   object, signed with an SSH key in the `release-signers.txt` the installed copy already holds (checked by
   `git verify-tag`, with no other kind of signature accepted), naming a commit on `main` that comes after its own and
-  declares that version. A merge to `main` reaches no installed copy until its release is signed. An update
-  that did not finish is finished with the code already there, which was checked before it moved.
+  declares that version. A merge to `main` reaches no installed copy until its release is signed. The
+  `tabrika` command looks for one while an agent uses it, and on Windows the relay too, at most every 6 hours for both
+  together; either starts the same update, with the same checks and the same switch.
+  An update that did not finish is finished with the code already there, which was checked before it moved.
 
 ## What it does not promise
 
@@ -168,6 +170,10 @@ can use any name you allowed for another agent; Forget a name you no longer use 
 agents apart and away from your tabs is what the `tabrika` command and the MCP server do for agents that use them, not a
 wall against a program that holds the token. Give it only to agents you trust with the sites open in your browser. The
 command filter guards against a confused or misled agent; it is not a sandbox.
+
+**An agent's command and the look at its tab's page are not one step.** Before each command the browser says whether the
+page has Tabrika's own origin, and the command is refused there. A page of Tabrika's that you open in an agent's tab, or
+a blank page a version before 0.24.2 left in its history, could come between the two, about a millisecond apart.
 
 **The sites hold an agent's mistakes, not an agent set on escaping.** The browser's rules stop a request of the
 agent's tabs; they are not a sandbox, and these are what they leave:
@@ -746,12 +752,12 @@ lets any account on the PC read that traffic, and so the token an agent sends. A
 encryption.
 
 **A company policy can turn Tabrika off.** A policy may block Developer mode or user-level native hosts, or turn the
-extension off. The install names the policy it meets; Tabrika does not work around one.
+extension off. Tabrika does not work around one: ask whoever manages the computer.
 
 **The extension's id is public.** Its key is in `extension/manifest.json`, so an unpacked extension you load yourself
 could take its id and reach the relay's host; load only the Tabrika folder you cloned.
 
-**A first install trusts npm or GitHub.** `npx tabrika install` takes `release-signers.txt` from the npm package
+**A first install trusts npm or GitHub.** `npx --yes tabrika@<version> install` takes `release-signers.txt` from the npm package
 `tabrika` (published from this repository's release job, with npm's trusted publishing), and runs nothing it cloned
 until the clone's `main` is a release signed with one of those keys and not older than the package. That package has one
 dependency, pnpm at an exact version, which npm brings with it and which installs Tabrika's packages by the checksums of

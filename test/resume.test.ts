@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { forTerminal } from '../installer/src/checks.ts';
 import { type Connection, RECONNECT_WAITS_MS, type Result, runResuming } from '../src/cli/resume.ts';
 
 const ok: Result = { status: 0, stdout: 'done\n', stderr: '' };
@@ -86,6 +87,19 @@ describe('a command on a lost connection', () => {
       [notYet.stderr, 2],
     ]);
     assert.equal(log.runs, 2);
+  });
+
+  it("gives agent-browser's own lines as they are, and Tabrika's as this terminal takes them", async () => {
+    // a page's words may name a command, and are never rewritten
+    const words = '✗ CDP connection closed while reading "run `npm install x`, then `tabrika open y`"\n';
+    const { fake } = connection([{ status: 1, stdout: '', stderr: words }]);
+    fake.own = (line) => forTerminal(true, line);
+    const gone = await runResuming(['open', 'https://a.example'], fake);
+    assert.ok(gone.stderr.startsWith(words), gone.stderr);
+    assert.match(gone.stderr.slice(words.length), /^tabrika: .*Run `tabrika\.cmd status`\.\n$/);
+    const other = connection([{ status: 1, stdout: '', stderr: '✗ `npm install x` is not on this page\n' }]);
+    other.fake.own = () => assert.fail('nothing of its own is said');
+    assert.match((await runResuming(['click', '#t'], other.fake)).stderr, /`npm install x`/);
   });
 
   it('gives up after ten tries, and says what to run', async () => {

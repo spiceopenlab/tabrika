@@ -99,6 +99,10 @@ await step('take a screenshot', async () => {
   await tabrika('screenshot', file);
   return statSync(file).size > 1000 ? undefined : 'the screenshot is empty';
 });
+await step('work on a blank page its tab goes to, as powerless as a new tab', async () => {
+  await tabrika('navigate', 'about:blank');
+  return expect(JSON.parse(await tabrika('eval', 'location.href + "," + self.origin')) as string, 'about:blank,null');
+});
 await step('close its tabs', async () => {
   await tabrika('done');
   return undefined;

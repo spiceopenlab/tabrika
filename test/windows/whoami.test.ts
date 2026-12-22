@@ -33,7 +33,7 @@ describe("whoami on Windows: the person's SID and whether this runs as administr
     assert.ok(printed !== undefined, 'whoami /groups ran');
     const level = parseIntegrity(printed);
     assert.ok(level !== undefined && level >= HIGH_INTEGRITY, `the mandatory label's level: ${level}`);
-    assert.equal(isElevated(), true);
+    assert.equal(isElevated(whoamiReader()), true);
     assert.equal(elevationRefusal('win32'), ELEVATED);
   });
 });
