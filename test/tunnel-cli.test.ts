@@ -32,12 +32,20 @@ import {
   REMOTE_NEEDS_HOST,
   type RemoteTokenFile,
   readTokenFile,
+  runWith,
   updateTokenFile,
   writeNewTokenFile,
 } from '../src/cli/pair.ts';
-import { download, OLD_RELAY, savedName, type TransferIo, upload } from '../src/cli/transfer.ts';
 import {
   checkFileOf,
+  pairStepCommand,
+  readSteps,
+  STEPS_BEAT_MS,
+  stepsFileOf,
+  typedLine,
+} from '../src/cli/pair-steps.ts';
+import { download, OLD_RELAY, savedName, type TransferIo, upload } from '../src/cli/transfer.ts';
+import {
   NOT_BOUND,
   PAIRING_ENDED,
   pairRemote,
@@ -140,6 +148,7 @@ async function startPairing(
   expect?: string,
   allow = true,
   more: Partial<PairOptions> = {},
+  every?: (ms: number, work: () => void) => () => void,
 ) {
   const lines: string[] = [];
   const errors: string[] = [];
@@ -161,6 +170,7 @@ async function startPairing(
       now: Date.now,
       out: (line) => lines.push(line),
       err: (line) => errors.push(line),
+      ...(every === undefined ? {} : { every }),
       signals: (handler) => {
         stop = handler;
         listening = true;
@@ -239,6 +249,23 @@ async function pairedFile(meetingPoint: MemoryMeetingPoint, relay: Relay) {
   pairing.end.confirm(Date.now() + HOUR);
   assert.equal(await pairing.run, 0);
   return { tokenFile, pairing };
+}
+
+/** `tabrika pair next` or `tabrika pair typed` on a token file, `now` by its clock, which its waits move on. */
+async function stepOf(tokenFile: string, command: 'next' | 'typed', more: string[] = [], now = Date.now()) {
+  const out: string[] = [];
+  const err: string[] = [];
+  let clock = now;
+  const status = await pairStepCommand([command, '--token-file', tokenFile, ...more], {
+    home: agentHome(),
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+  });
+  return { status, out: out.join('\n'), err: err.join('\n') };
 }
 
 /** One request to the tunnel with exactly these headers. */
@@ -339,6 +366,9 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     const check = checkFileOf(tokenFile);
     assert.ok(readFileSync(check, 'utf8') === `${pairing.seen.number}\n`, 'the check file holds the same number');
     assert.match(readFileSync(check, 'utf8'), /^\d{3} \d{3}\n$/);
+    const told = await stepOf(tokenFile, 'next');
+    assert.match(told.out, /^End your turn with this number in your message/);
+    assert.ok(told.out.split('\n').includes(pairing.seen.number ?? ''), 'and `pair next` says it');
     if (process.platform !== 'win32') assert.equal(statSync(check).mode & 0o777, 0o600);
 
     // It waits: the relay answers unconfirmed until the person confirms.
@@ -362,7 +392,18 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     // the relay picked no tabrika-keys/1: the agent sent no proof, and says its pairing is bound to no key
     assert.ok(pairing.lines.includes(NOT_BOUND), said);
     assert.equal((readTokenFile(tokenFile) as { keyRef?: unknown }).keyRef, undefined);
-    assert.ok(said.includes(`tabrika --token-file '${tokenFile}' <command>`), 'the path in quotes');
+    // a number was shown: how to run commands comes with the person's word, which trusts no browser here
+    assert.ok(pairing.lines.at(-1)?.includes(`same number, then run ${typedLine(tokenFile)}: `), said);
+    assert.ok(!said.includes(runWith(tokenFile)));
+    const word = await stepOf(tokenFile, 'typed');
+    assert.equal(word.status, 0, word.err);
+    assert.match(word.out, /no browser is trusted/);
+    assert.ok(
+      word.out.endsWith(
+        `tabrika --token-file '${tokenFile}' <command>\`, or with the variable TABRIKA_TOKEN_FILE set to that path.`,
+      ),
+      word.out,
+    );
     assert.ok(!said.includes(key) && !said.includes(file.agentSeat), 'neither K nor the seat is printed');
     const notLink = pairing.lines.filter((line) => !line.startsWith('https://')).join('\n');
     assert.ok(!notLink.includes(pairing.code), "the link's code is in the link alone");
@@ -467,6 +508,10 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
       assert.ok(Date.now() - started < 2000, 'within 2 s');
       assert.equal(existsSync(tokenFile), false, 'the token file is removed');
       assert.ok(pairing.errors.some((line) => line.includes(`stopped by ${signal}`)));
+      const stopped = await stepOf(tokenFile, 'next', ['--after', 'link']);
+      assert.equal(stopped.status, 3);
+      assert.ok(stopped.out.includes(`it was stopped by ${signal}; the link no longer works`), stopped.out);
+      assert.ok(!readFileSync(stepsFileOf(tokenFile), 'utf8').includes(pairing.code), 'nor is the link kept');
       assert.equal(pairing.listening(), false);
       relay.stop();
     });
@@ -532,6 +577,87 @@ describe('tabrika pair --remote and tabrika tunnel', () => {
     pairing.signal('SIGTERM');
     assert.equal(await pairing.run, 143);
     assert.equal(existsSync(checkFileOf(tokenFile)), false, 'its own check file is gone');
+    pairing.end.stop();
+    relay.stop();
+  });
+
+  it('counts as stopped 30 seconds after its process was killed, and not while it runs (AT9)', async () => {
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const tokenFile = newPath();
+    // the timer in the test's hand: a killed process writes nothing more, and its files stay
+    const beats: { ms: number; work: () => void; on: boolean }[] = [];
+    const pairing = await startPairing(meetingPoint, relay, tokenFile, undefined, false, {}, (ms, work) => {
+      const beat = { ms, work, on: true };
+      beats.push(beat);
+      return () => {
+        beat.on = false;
+      };
+    });
+    const [beat] = beats;
+    assert.ok(beat !== undefined && beat.ms === STEPS_BEAT_MS && beat.ms < 10_000);
+    const before = statSync(stepsFileOf(tokenFile)).ino;
+    beat.work();
+    assert.notEqual(statSync(stepsFileOf(tokenFile)).ino, before, 'each beat writes the step again');
+    const written = Date.parse(readSteps(tokenFile)?.at ?? '');
+    assert.equal((await stepOf(tokenFile, 'next', [], written + 29_000)).status, 0);
+    const killed = await stepOf(tokenFile, 'next', ['--after', 'link'], written + 31_000);
+    assert.equal(killed.status, 3);
+    assert.match(killed.out, /its command stopped/);
+    assert.ok(!readFileSync(stepsFileOf(tokenFile), 'utf8').includes(pairing.code), 'nor does its file keep the link');
+    assert.match(killed.out, /new --token-file path/);
+    assert.ok(!killed.out.includes(pairing.code));
+    const word = await stepOf(tokenFile, 'typed', [], written + 31_000);
+    assert.equal(word.status, 3);
+    pairing.signal('SIGTERM');
+    assert.equal(await pairing.run, 143);
+    assert.equal(beat.on, false, 'no timer is left');
+    relay.stop();
+  });
+
+  it('takes the place of the steps an earlier pairing left, and says why a link could not be made', async () => {
+    const tokenFile = newPath();
+    const left = { v: 1, pairing: randomId(), step: 'ended', at: new Date().toISOString(), why: 'the person refused' };
+    writeFileSync(stepsFileOf(tokenFile), JSON.stringify(left), { mode: 0o600 });
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const pairing = await startPairing(meetingPoint, relay, tokenFile, undefined, false);
+    assert.equal(readSteps(tokenFile)?.pairing, pairing.id);
+    pairing.signal('SIGTERM');
+    await pairing.run;
+    relay.stop();
+
+    class NoRoom extends MemoryMeetingPoint {
+      override create(): Promise<void> {
+        return Promise.reject(new Error('the meeting point did not answer'));
+      }
+    }
+    const other = newPath();
+    const io = { home: agentHome(), now: Date.now, sleep: async () => {}, out: () => {}, err: () => {} };
+    const status = await pairRemote(
+      { agent: 'my-agent', tokenFile: other, forMs: HOUR, remote: 'meeting.test' },
+      { ...io, meetingPoint: new NoRoom(), signals: () => () => {} },
+    );
+    assert.equal(status, 4);
+    assert.equal(existsSync(other), false);
+    const why = await stepOf(other, 'next');
+    assert.equal(why.status, 3);
+    assert.match(why.out, /The pairing ended: the meeting point did not answer; no pairing was made/);
+  });
+
+  it('pairs as before when its steps cannot be written, and says so', async () => {
+    const meetingPoint = new MemoryMeetingPoint();
+    const relay = fakeRelay();
+    const tokenFile = newPath();
+    mkdirSync(stepsFileOf(tokenFile));
+    const pairing = await startPairing(meetingPoint, relay, tokenFile);
+    await until(() => pairing.lines.some((line) => line.startsWith('The number is')), 'the number');
+    relay.confirm();
+    pairing.end.confirm(Date.now() + HOUR);
+    assert.equal(await pairing.run, 0);
+    assert.equal(pairing.errors.length, 1);
+    assert.match(pairing.errors[0] ?? '', /cannot write .*\.steps/);
+    assert.match(pairing.lines.at(-1) ?? '', /^Use it only once the person says their page showed the same number: /);
     pairing.end.stop();
     relay.stop();
   });

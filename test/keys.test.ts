@@ -3,7 +3,7 @@
 // folder of its own, standing for $TABRIKA_HOME: never the real one, and no key or code is printed.
 import assert from 'node:assert/strict';
 import { createPublicKey, ECDH, generateKeyPairSync } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import {
@@ -20,7 +20,8 @@ import {
   signerKey,
   trust,
 } from '../src/cli/keys.ts';
-import { parsePairArgs } from '../src/cli/pair.ts';
+import { parsePairArgs, type RemoteTokenFile, runWith, writeNewTokenFile } from '../src/cli/pair.ts';
+import { pairStepCommand, readSteps, type StepNow, stepsFileOf, stepsOf } from '../src/cli/pair-steps.ts';
 import {
   agentProof,
   type BrowserAnswer,
@@ -33,6 +34,7 @@ import {
   signedText,
   verifyProof,
 } from '../src/relay/key-proof.ts';
+import { randomId, randomSecret } from '../src/relay/remote.ts';
 import { agentHome, FakeSigner, removeAgentHomes, signAs, testKey, tlsPair } from './helpers.ts';
 
 after(removeAgentHomes);
@@ -281,5 +283,140 @@ describe('the browsers an agent met', () => {
     assert.equal(keysCommand(['trust', browser.fingerprint], io), 0);
     assert.equal(knownBrowsers(home)[0]?.trusted, true);
     assert.equal(keysCommand(['trust'], io), 2, 'a fingerprint is needed');
+  });
+});
+
+describe("tabrika pair typed: the person's word", () => {
+  /** A remote pairing's token file and steps, the key file that paired it in a folder of its own (as --key names one),
+   * and the browser it met there, untrusted, beside another one the agent met before. */
+  function pairing(more: { noKey?: boolean; signer?: boolean } = {}) {
+    const home = agentHome();
+    // a key signer's browsers are in Tabrika's folder, a key file's beside the file
+    const keys = more.signer === true ? home : agentHome();
+    const keyRef = more.signer === true ? { signer: join(agentHome(), 'sock') } : { file: join(keys, 'mine.key') };
+    const tokenFile = join(agentHome(), 'token.json');
+    const token: RemoteTokenFile = {
+      v: 1,
+      remote: 'meeting.test',
+      pairing: randomId(),
+      agentSeat: randomSecret(),
+      agent: 'my-agent',
+      key: randomSecret(),
+      ...(more.noKey === true ? {} : { keyRef, agentKey: randomSecret() }),
+    };
+    writeNewTokenFile(tokenFile, token);
+    const other = testKey();
+    const browser = testKey();
+    rememberBrowser(keys, other.key);
+    rememberBrowser(keys, browser.key);
+    const clock = { now: Date.parse('2026-12-24T08:00:00Z') };
+    const sleep = async () => assert.fail('it never waits');
+    const steps = stepsOf(tokenFile, token.pairing, { now: () => clock.now, sleep, err: assert.fail });
+    const typed = async () => {
+      const lines: string[] = [];
+      const errors: string[] = [];
+      const io = { home, now: () => clock.now, sleep };
+      const status = await pairStepCommand(['typed', '--token-file', tokenFile], {
+        ...io,
+        out: (line) => lines.push(line),
+        err: (line) => errors.push(line),
+      });
+      return { status, out: lines.join('\n'), err: errors.join('\n') };
+    };
+    const trusted = () => knownBrowsers(keys).filter((entry) => entry.trusted);
+    const refuses = async (status: number, why: RegExp) => {
+      const said = await typed();
+      assert.equal(said.status, status, said.err);
+      assert.match(said.err, why);
+      assert.equal(said.out, '');
+      assert.deepEqual(trusted(), [], 'no browser is trusted');
+    };
+    return { home, keys, tokenFile, token, browser, clock, steps, typed, trusted, refuses };
+  }
+
+  it('trusts the browser of that pairing alone, once, and gives the line that runs commands', async () => {
+    const { home, tokenFile, browser, steps, typed, trusted } = pairing();
+    await steps.to({ step: 'paired', browser: browser.fingerprint });
+    const first = await typed();
+    assert.equal(first.status, 0, first.err);
+    assert.match(first.out, /trusts that browser now/);
+    assert.ok(first.out.endsWith(`\n${runWith(tokenFile)}`), first.out);
+    assert.deepEqual(
+      trusted().map(({ fingerprint: id }) => id),
+      [browser.fingerprint],
+    );
+    const now = readSteps(tokenFile);
+    assert.ok(now?.step === 'ready' && now.typed === true);
+    assert.ok(!readFileSync(stepsFileOf(tokenFile), 'utf8').includes(browser.fingerprint));
+    // twice: said, and nothing more is done
+    const before = readFileSync(stepsFileOf(tokenFile), 'utf8');
+    const again = await typed();
+    assert.equal(again.status, 0);
+    assert.match(again.out, /already/);
+    assert.equal(readFileSync(stepsFileOf(tokenFile), 'utf8'), before);
+    assert.equal(trusted().length, 1);
+    assert.deepEqual(readdirSync(home), [], 'nothing is made in Tabrika’s folder');
+
+    const signed = pairing({ signer: true });
+    await signed.steps.to({ step: 'paired', browser: signed.browser.fingerprint });
+    assert.equal((await signed.typed()).status, 0);
+    assert.deepEqual(
+      signed.trusted().map(({ fingerprint: id }) => id),
+      [signed.browser.fingerprint],
+    );
+  });
+
+  it('refuses before the Allow, after an end, once the pairing stopped, and where no code was asked (AT7)', async () => {
+    const { clock, steps, refuses } = pairing();
+    await refuses(2, /is not there/); // no step yet
+    const waits: StepNow[] = [
+      { step: 'link', link: 'https://meeting.test/pair/x#y' },
+      { step: 'link' },
+      { step: 'code', code: '123 456' },
+    ];
+    for (const step of waits) {
+      await steps.to(step);
+      await refuses(1, /has not allowed it yet/);
+      clock.now += 31_000;
+      await refuses(3, /its command stopped/);
+    }
+    await steps.to({ step: 'ended', why: 'the person refused' });
+    await refuses(3, /The pairing ended: the person refused/);
+    const known = pairing();
+    await known.steps.to({ step: 'ready' });
+    await known.refuses(1, /no code was asked/);
+  });
+
+  it('refuses the steps of another pairing, ones others can write, and ones that do not fit the token file (AT7)', async () => {
+    const { tokenFile, token, browser, steps, refuses } = pairing();
+    await steps.to({ step: 'paired', browser: browser.fingerprint });
+    rmSync(tokenFile);
+    await refuses(2, /there is no token file/);
+    writeNewTokenFile(tokenFile, { ...token, pairing: randomId() });
+    await refuses(2, /is another pairing's/);
+    rmSync(tokenFile);
+    writeNewTokenFile(tokenFile, token);
+    if (process.platform !== 'win32') {
+      chmodSync(stepsFileOf(tokenFile), 0o666);
+      await refuses(2, /others can read or change it/);
+      chmodSync(stepsFileOf(tokenFile), 0o600);
+    }
+    await steps.to({ step: 'paired' }); // a pairing made with a key proof, its browser left out
+    await refuses(2, /does not fit/);
+    const met = pairing();
+    await met.steps.to({ step: 'paired', browser: testKey().fingerprint });
+    await met.refuses(1, /has not paired with a browser of that fingerprint/);
+    assert.equal(readSteps(met.tokenFile)?.step, 'paired', 'and it is not ready');
+  });
+
+  it('records the word for a browser with no key, and trusts none (AT7)', async () => {
+    const { tokenFile, steps, typed, trusted } = pairing({ noKey: true });
+    await steps.to({ step: 'paired' });
+    const said = await typed();
+    assert.equal(said.status, 0, said.err);
+    assert.match(said.out, /no browser is trusted/);
+    assert.ok(said.out.endsWith(`\n${runWith(tokenFile)}`), said.out);
+    assert.deepEqual(trusted(), []);
+    assert.equal(readSteps(tokenFile)?.step, 'ready');
   });
 });

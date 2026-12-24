@@ -24,7 +24,6 @@ import {
   privateAppText,
   stopText,
 } from '../../installer/src/checks.ts';
-import { OwnDriver } from '../driver/client.ts';
 import { argsOf, pathOf, spawnOptions } from '../platform/command.ts';
 import { requireSupported, systemOf, windowsFolders } from '../platform/system.ts';
 import type { Download } from '../relay/browser.ts';
@@ -53,6 +52,7 @@ import { VERSION } from '../version/version.ts';
 import { atInstall } from './agent-browser.ts';
 import { agentName } from './agent-name.ts';
 import { type Driver, driverOf, useOwnDriver } from './drivers.ts';
+import { helpFor } from './help.ts';
 import {
   EXTENSION_FOLDER,
   installed,
@@ -70,7 +70,8 @@ import { meetingPointCommand } from './meeting-point.ts';
 import { notAllowed } from './not-allowed.ts';
 import { otherProgram } from './other-program.ts';
 import { outOfStep } from './out-of-step.ts';
-import { type AnyTokenFile, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
+import { type AnyTokenFile, isPairStep, isRemote, type Paired, pair, parsePairArgs, readTokenFile } from './pair.ts';
+import { pairStepCommand } from './pair-steps.ts';
 import { agentBrowserProblem, pathAdvice, windowsPathAdvice } from './prerequisites.ts';
 import { RECONNECT_WAITS_MS, runResuming } from './resume.ts';
 import { downloadTarget, type TransferIo, type TransferRelay, download as takeDownload, upload } from './transfer.ts';
@@ -100,59 +101,6 @@ const SYSTEM = systemOf() === 'win32' ? requireSupported() : systemOf();
 const WINDOWS = SYSTEM === 'win32';
 /** This computer, as a message names it. */
 const COMPUTER = WINDOWS ? 'PC' : 'Mac';
-
-const USAGE = `tabrika: drive your own browser (your sign-ins) in background tabs, with agent-browser.${
-  WINDOWS
-    ? `\nIn PowerShell: type tabrika.cmd, put a ref in quotes (tabrika.cmd click '@e3'), and set a variable first, for the
-window ($env:TABRIKA_AGENT = 'research-1').`
-    : ''
-}
-
-  tabrika <agent-browser command> [args]   e.g. tabrika open https://mail.google.com; tabrika snapshot -i
-  tabrika download <selector> <path>       click what starts a download and copy the file to the path
-  tabrika upload <selector> <file…>        put files in a file field (a paired agent sends them to Tabrika first)
-  tabrika downloads                        the downloads your tabs started, and where each file is
-  tabrika status                           the relay, the browsers connected, and your agent name
-  tabrika version                          the versions of this code, the relay and each browser's extension
-  tabrika install [chrome|brave|edge] [--profile <folder>]
-                                           set Tabrika up on this ${COMPUTER} and in a browser (chrome by default), or in
-                                           another profile of it (its folder, e.g. "Profile 1", from chrome://version)
-  tabrika update                           bring Tabrika to the newest version now (it also does so by itself)
-  tabrika mcp [add claude|codex]           serve the same tools over MCP, or add that server to Claude Code or Codex
-  tabrika done                             close your tabs and end your browser session
-  tabrika pair <agent> --read <site,…> --write <site,…> --token-file <path> [--for 1h] [--expect <browser>]
-                                           ask for a link that lets an agent without access to this Mac's Tabrika
-                                           use those sites (Read or Write each) in the browser profile where the
-                                           person opens it and clicks Allow; they may keep fewer, or less access
-  tabrika pair <agent> --remote <meeting point> --read <site,…> --write <site,…> --token-file <path> [--for 1h]
-                [--key <file> | --key-signer <socket>] [--skip-known-code] [--require-keys]
-                                           the same for an agent on another computer: run it there; the link goes
-                                           through the person's meeting point, and the first time they type the code
-                                           you see. Your key: agent.key in Tabrika's folder, made on first use, or the
-                                           file or signer named; --skip-known-code: no code for a browser known both ways;
-                                           --require-keys: refuse a browser whose Tabrika cannot prove its key
-  tabrika key [--key <file> | --key-signer <socket>]
-                                           your agent key's fingerprint (never the key)
-  tabrika keys trust <fingerprint> [--key <file>]
-                                           trust a browser key, only once the person said they typed its code
-  tabrika meeting-point [<host> [--name <name>] | --off [<host>]]
-                                           the meeting points this Mac's browsers take remote links from (Tabrika's
-                                           page calls each a hub): the ones you deployed (README, "A meeting point of
-                                           your own"). <host>: add one, checked before it is saved, or name a saved one
-                                           again; --off: remove one, and end what was paired through it
-  tabrika pairings                         the agents paired by a link, and until when
-  tabrika unpair <agent>                   end that agent's pairing now and close its tabs
-  tabrika uninstall [--yes [--now]]        list what Tabrika put on this ${COMPUTER}; with --yes, remove it (--now: even
-                                           while agents work)
-  tabrika name                             your agent name
-
-An agent sees only the tabs it opened. TABRIKA_TABS=all lets it see and use the person's open tabs too.
-TABRIKA_AGENT names the agent (give each parallel subagent its own). TABRIKA_BROWSER picks the browser when several
-are connected, by any part of its name: chrome, brave, edge, or a profile's account (e.g. gmail). An agent stays in the
-browser it started in until \`tabrika done\`. TABRIKA_PACE=polite spaces its page loads of one site (3 s apart, shared
-by every agent); every agent leaves a site alone for a while when it answers "too many requests".
-TABRIKA_TOKEN_FILE=<path> (or --token-file <path> before the command) makes a paired agent use its pairing's token
-file instead of this Mac's Tabrika token; a remote pairing's runs through \`tabrika tunnel <path>\`, started by itself.`;
 
 const RELAY_JOB = 'dev.tabrika.relay';
 /** How long a click has to start a download, and the download to finish. */
@@ -641,9 +589,6 @@ function pairedConfig(paired: Paired, tokenFile: string): Config {
 /** The commands a paired agent may not run: they need this Mac's own Tabrika. */
 const NOT_PAIRED = new Set(['install', 'update', 'uninstall', 'pairings', 'unpair', 'meeting-point']);
 
-/** The commands that need no relay: a remote pairing starts no tunnel for them. */
-const NO_RELAY = new Set(['', '-h', '--help', 'help', 'name']);
-
 /** Starts `tabrika tunnel <token file>` on its own, detached, with nothing of this command's terminal. */
 function startTunnelProcess(tokenFile: string): StartedTunnel {
   const child = spawn(
@@ -663,7 +608,8 @@ function startTunnelProcess(tokenFile: string): StartedTunnel {
 /** A remote pairing's settings: its tunnel on this computer, found or started, as if it were a relay here. */
 async function remotePaired(file: AnyTokenFile, tokenFile: string, command: string): Promise<Paired> {
   if (!isRemote(file)) return file;
-  if (NO_RELAY.has(command)) return { v: 1, relay: '', pairing: file.pairing, token: '', agent: file.agent, port: 0 };
+  // it needs no relay, so no tunnel is started for it
+  if (command === 'name') return { v: 1, relay: '', pairing: file.pairing, token: '', agent: file.agent, port: 0 };
   if (file.key === undefined) return fail(2, NOT_PAIRED_YET);
   try {
     const tunnel = await tunnelFor(tokenFile, file.pairing, () => startTunnelProcess(tokenFile));
@@ -681,6 +627,22 @@ async function main(args: string[]): Promise<number> {
     if (argv[1] === undefined || argv[1] === '') return fail(2, 'usage: tabrika --token-file <path> <command>');
     tokenFile = argv[1];
     argv = argv.slice(2);
+  }
+  // before anything is made, read or asked, and before any command runs: asking for help is always safe
+  const help = await helpFor(argv, WINDOWS);
+  if (help !== undefined) {
+    (help.status === 0 ? process.stdout : process.stderr).write(help.text);
+    return help.status;
+  }
+  if (argv[0] === 'pair' && isPairStep(argv[1])) {
+    const io = {
+      home: homeOf(),
+      sleep,
+      now: Date.now,
+      out: (line: string) => console.log(said(line)),
+      err: (line: string) => console.error(said(line)),
+    };
+    return pairStepCommand(argv.slice(1), io, tokenFile);
   }
   if (argv[0] === 'pair') {
     const options = parsePairArgs(argv.slice(1));
@@ -765,15 +727,6 @@ async function main(args: string[]): Promise<number> {
   };
 
   switch (argv[0]) {
-    case undefined:
-    case '-h':
-    case '--help':
-    case 'help':
-      console.log(USAGE);
-      // where agent-browser cannot run, its own help cannot either: the commands of Tabrika's driver instead
-      if (browser instanceof OwnDriver)
-        console.log(`\n${(await import('../driver/commands.ts')).driverHelp().join('\n')}`);
-      return 0;
     case 'name':
       console.log(agent);
       return 0;

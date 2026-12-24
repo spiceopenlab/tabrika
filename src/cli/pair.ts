@@ -4,7 +4,8 @@
 // With --remote the agent is on another computer and pairs through the meeting point (src/cli/tunnel.ts); its token
 // file holds its seat there, the pairing's key and, from 0.12.0, which agent key paired it (`keyRef`, src/cli/keys.ts),
 // and is replaced only by a rename under a lock; `<path>.check` holds the code while the person types it (with a relay
-// older than 0.12.0, the number they compare). A token file is the person's alone: mode 600 on macOS and Linux, an
+// older than 0.12.0, the number they compare), and `<path>.steps` where the pairing is, for `tabrika pair next` and
+// `tabrika pair typed` (src/cli/pair-steps.ts). A token file is the person's alone: mode 600 on macOS and Linux, an
 // access list of the person and SYSTEM on Windows (./windows.ts).
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -82,7 +83,9 @@ export function readTokenFile(path: string, system: System = systemOf()): AnyTok
   try {
     file = JSON.parse(readFileSync(path, 'utf8')) as typeof file;
   } catch (error) {
-    throw new Error(`tabrika: cannot read the token file ${path}: ${(error as Error).message}`);
+    // what is wrong with its text is said without the text, which holds the pairing's secrets
+    const why = error instanceof SyntaxError ? 'it is not JSON' : (error as Error).message;
+    throw new Error(`tabrika: cannot read the token file ${path}: ${why}`);
   }
   if (typeof file !== 'object' || file === null) throw new Error(`tabrika: ${path} is not a Tabrika token file`);
   if ('remote' in file) return remoteFile(path, file);
@@ -137,6 +140,16 @@ const remoteFields = ({
   ...(keyRef === undefined ? {} : { keyRef: 'file' in keyRef ? { file: keyRef.file } : { signer: keyRef.signer } }),
   ...(agentKey === undefined ? {} : { agentKey }),
 });
+
+/** Whether the token file at `path` names this pairing: a run's file, not one a new run with the same path wrote. */
+export function holdsPairing(path: string, pairing: string): boolean {
+  try {
+    const file = JSON.parse(readFileSync(path, 'utf8')) as { pairing?: unknown } | null;
+    return file?.pairing === pairing;
+  } catch {
+    return false;
+  }
+}
 
 const fileText = (file: RemoteTokenFile): string => `${JSON.stringify(remoteFields(file))}\n`;
 
@@ -220,7 +233,13 @@ export interface PairOptions {
 }
 
 export const PAIR_USAGE =
-  'usage: tabrika pair <agent> --read <site,…> --write <site,…> [--for <1h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote <meeting point> --read <site,…> --write <site,…> [--for <1h|90m|2d>] [--key <file> | --key-signer <socket>] [--skip-known-code] [--require-keys] --token-file <path>';
+  'usage: tabrika pair <agent> [--read <site,…>] [--write <site,…>] [--for <1h|90m|2d>] [--expect <browser name>] --token-file <path>, or tabrika pair <agent> --remote <meeting point> [--read <site,…>] [--write <site,…>] [--for <1h|90m|2d>] [--key <file> | --key-signer <socket>] [--skip-known-code] [--require-keys] --token-file <path>';
+
+/** The words after `pair` that are commands of their own (src/cli/pair-steps.ts), so no agent has one as its name. */
+const PAIR_STEPS: readonly string[] = ['next', 'typed'];
+
+/** Whether the word after `pair` is one of its own commands, not an agent's name. */
+export const isPairStep = (word: string | undefined): boolean => word !== undefined && PAIR_STEPS.includes(word);
 
 /** How `tabrika pair` reads its options. */
 export interface PairArgsOptions {
@@ -289,6 +308,7 @@ export function parsePairArgs(
   }
   if (agent === undefined || !AGENT_NAME.test(agent))
     return `tabrika: name the agent (letters, digits, - and _). ${PAIR_USAGE}`;
+  if (isPairStep(agent)) return `tabrika: ${agent} is a command of pair: give the agent another name. ${PAIR_USAGE}`;
   if (options.tokenFile === undefined) return `tabrika: say where the token goes with --token-file. ${PAIR_USAGE}`;
   if (options.forMs !== undefined && options.forMs > MAX_FOR_MS) return 'tabrika: at most 7 days';
   if (read.length > 0 || write.length > 0) {

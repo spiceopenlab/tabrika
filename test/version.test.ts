@@ -6,6 +6,8 @@ import {
   next,
   pinned,
   problems,
+  SKILL_MAX,
+  SKILL_UNTIL,
   section,
   VERSION,
   withoutPage,
@@ -110,6 +112,23 @@ describe('versions', () => {
     assert.match(other ?? '', /README\.md says npx --yes tabrika@0\.1\.0/);
     const [none] = problems({ ...tree, pins: { 'README.md': 'No install line.' } });
     assert.match(none ?? '', /README\.md has no .*install line/);
+  });
+
+  it('refuses a skill longer than an agent should read, until the day that check ends', () => {
+    const skill = (bytes: number) => 'npx --yes tabrika@0.2.0 guide\n'.padEnd(bytes, 'x');
+    const at = (bytes: number, today: string) =>
+      problems({
+        packageJson: pkg('0.2.0'),
+        manifest: manifest('0.2.0'),
+        changelog,
+        pins: { 'skills/tabrika/SKILL.md': skill(bytes), 'README.md': skill(40_000) },
+        today,
+      });
+    assert.deepEqual(at(SKILL_MAX, '2027-01-01'), []);
+    const [long, ...rest] = at(SKILL_MAX + 1, SKILL_UNTIL);
+    assert.match(long ?? '', /^skills\/tabrika\/SKILL\.md is 16001 bytes, more than 16000/);
+    assert.deepEqual(rest, []);
+    assert.deepEqual(at(SKILL_MAX + 1, '2027-07-01'), []);
   });
 
   it('reads and sets the pins of a text, and leaves the rest as written', () => {

@@ -162,11 +162,27 @@ describe('tabrika on its own driver', withChrome, () => {
     assert.equal(help.code, 0, help.stderr);
     assert.match(help.stdout, /^tabrika: drive your own browser/);
     const own = help.stdout.slice(help.stdout.indexOf("Tabrika's own driver:"));
+    assert.match(own, /\n\nAre you an AI agent\? Run tabrika(?:\.cmd)? --skill\n$/);
     assert.match(own, /^Tabrika's own driver: agent-browser 0\.45's commands/);
     assert.match(own, /^ {2}snapshot \[-i\] \[-c\] \[-d <n>\] \[-s <css>\]/m);
     assert.match(own, /\bpdf <path>/);
-    // a command's own --help, as agent-browser takes it, gives the same list from the agent's driver
-    assert.deepEqual(await rig.cli(['snapshot', '--help'], 'drv-help'), { code: 0, stdout: own, stderr: '' });
+    // a command's own --help gives its place in that list, with no driver started for it
+    const snapshot = await rig.cli(['snapshot', '--help'], 'drv-help');
+    assert.deepEqual({ code: snapshot.code, stderr: snapshot.stderr }, { code: 0, stderr: '' });
+    assert.match(snapshot.stdout, /^ {2}snapshot \[-i\]/);
+    assert.ok(own.includes(`\n${snapshot.stdout}`), snapshot.stdout);
+    assert.equal(hostPid('tabrika-drv-help'), undefined);
+  });
+
+  it('fills in a text that is -h or --help, as any other', async () => {
+    const agent = 'drv-dash';
+    assert.equal((await rig.cli(['open', `${origin}/form`], agent)).code, 0);
+    for (const text of ['-h', '--help']) {
+      const filled = await rig.cli(['fill', '[name=email]', text], agent);
+      assert.deepEqual(filled, { code: 0, stdout: '✓ Done\n', stderr: '' });
+      const value = await rig.cli(['get', 'value', '[name=email]'], agent);
+      assert.deepEqual(value, { code: 0, stdout: `${text}\n`, stderr: '' });
+    }
   });
 
   it('leaves a page held by a dialog alone until the dialog is answered (AT13)', async () => {

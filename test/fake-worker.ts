@@ -188,8 +188,10 @@ export async function startWorker(
       asked += 1;
       const id = asked;
       port.onMessage.fire({ id, ...request });
-      // a key is made and used on other threads: this waits for the answer, not for a number of turns
-      for (let turn = 0; turn < 5_000; turn += 1) {
+      // a key is made and used on other threads: this waits for the answer by the real clock, which a test's mocked
+      // timers leave alone, not for a number of turns, which a busy computer runs through before the key is there
+      const until = performance.now() + 10_000;
+      while (performance.now() < until) {
         const answer = sent.find((message) => message.id === id);
         if (answer !== undefined) return 'error' in answer ? { error: answer.error } : answer.result;
         await new Promise((done) => setImmediate(done));

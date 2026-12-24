@@ -56,6 +56,7 @@ import {
 import { type AgentKey, chosenKey, KeyError, keyOf, loadKey, rememberBrowser, trusts } from './keys.ts';
 import {
   type AnyTokenFile,
+  holdsPairing,
   isRemote,
   type PairOptions,
   type RemoteTokenFile,
@@ -66,6 +67,7 @@ import {
   validLength,
   writeNewTokenFile,
 } from './pair.ts';
+import { checkFileOf, dropSteps, type RunSteps, STEPS_BEAT_MS, stepsOf, typedLine } from './pair-steps.ts';
 import { othersWhoCanRead, writeSecretFile } from './windows.ts';
 
 /** What a paired agent is told once its pairing has ended, by the person, by its time, or at the meeting point. */
@@ -112,6 +114,9 @@ export interface RemotePairIo {
   /** Calls `stop` when the command is asked to stop, and gives back what stops listening (default: SIGTERM, SIGINT and
    * SIGHUP; tests pass their own). */
   signals?: (stop: (signal: NodeJS.Signals) => void) => () => void;
+  /** Runs `work` every `ms` until what it gives back is called (default: a timer that keeps nothing alive; tests pass
+   * their own). */
+  every?: (ms: number, work: () => void) => () => void;
   /** Tabrika's folder, where the default agent key and its browsers' list are: $TABRIKA_HOME (homeOf) by default; tests
    * pass a folder of their own. */
   home?: string;
@@ -198,9 +203,11 @@ function processSignals(stop: (signal: NodeJS.Signals) => void): () => void {
   };
 }
 
-/** Where `tabrika pair --remote --token-file <p>` writes the code (or the number) while the person types it:
- * `<p>.check`. */
-export const checkFileOf = (tokenFile: string): string => `${tokenFile}.check`;
+function timerEvery(ms: number, work: () => void): () => void {
+  const timer = setInterval(work, ms);
+  timer.unref();
+  return () => clearInterval(timer);
+}
 
 /** A remote pairing in the making: its room, the agent seat's secret now, and whether the command was asked to stop. */
 interface Making {
@@ -211,6 +218,8 @@ interface Making {
   stopped: boolean;
   /** The `.check` file this run wrote, if any (`fileOf`): the only one it removes. */
   check?: WrittenFile;
+  /** Where the pairing is, in `<token file>.steps` (pair-steps.ts): what `tabrika pair next` reads. */
+  readonly steps: RunSteps;
 }
 
 /** A file as a run wrote it, told from one another run wrote at the same path since. */
@@ -232,7 +241,8 @@ function fileOf(path: string): WrittenFile | undefined {
  * person types the code (or, with an older relay, compares the number), `<token file>.check` holds it; it is removed at
  * every exit. The token file goes only while it still names this run's pairing, and the `.check` only while it is the
  * file this run wrote: never a file a new run with the same --token-file wrote since, even once this run's token file
- * is gone. With --require-keys, a relay that picks no key proof ends the link at its first connection: exit 3. */
+ * is gone. `<token file>.steps` says where the pairing is and stays after an end, with its reason. With --require-keys,
+ * a relay that picks no key proof ends the link at its first connection: exit 3. */
 export async function pairRemote(options: PairOptions, io: RemotePairIo): Promise<number> {
   const { tokenFile: path } = options;
   const forMs = options.forMs ?? (options.sites === undefined ? DEFAULT_FOR_MS : ASK_FOR_MS);
@@ -242,7 +252,10 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   // A number a run before left (one killed outright, with no time to remove it) is never read as this run's. Only one
   // with no token file beside it: a live run writes its `.check` after its token file and removes it first, so one
   // beside a token file may be a live run's, and that run's token file refuses this one anyway.
-  if (fileOf(path) === undefined) rmSync(checkFileOf(path), { force: true });
+  if (fileOf(path) === undefined) {
+    rmSync(checkFileOf(path), { force: true });
+    dropSteps(path);
+  }
   // A key file or signer the agent named is checked before anything is asked: one that cannot be used fails here, not
   // after the person opened the link. The default key is made, or read, on first use: when the relay asks the proof.
   const home = io.home ?? homeOf();
@@ -263,7 +276,9 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
     return made;
   };
   for (const note of options.notes ?? []) io.out(note);
-  const making: Making = { id: randomId(), seat: randomSecret(), made: false, stopped: false };
+  const id = randomId();
+  const steps = stepsOf(path, id, io);
+  const making: Making = { id, seat: randomSecret(), made: false, stopped: false, steps };
   let interrupt: (status: number) => void = () => {};
   const interrupted = new Promise<number>((resolve) => {
     interrupt = resolve;
@@ -274,8 +289,14 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
   const stop = (signal: NodeJS.Signals): void => {
     if (making.stopped) return;
     making.stopped = true;
+    // at once, while the token file is still this run's: what still runs removes it
+    const written = steps.to({
+      step: 'ended',
+      why: `it was stopped by ${signal}; the link no longer works and no pairing was made`,
+    });
     void (async () => {
       if (making.made) await within(io.meetingPoint.end(making.id, making.seat), STOP_END_MS).catch(() => {});
+      await written;
       removeFiles();
       io.err(`tabrika: stopped by ${signal}; the link no longer works and no pairing was made`);
       interrupt(128 + (osConstants.signals[signal] ?? 0));
@@ -298,6 +319,7 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
     },
   };
   const unlisten = (io.signals ?? processSignals)(stop);
+  const quietBeat = (io.every ?? timerEvery)(STEPS_BEAT_MS, () => steps.beat());
   // Once stopped, the stop's status is the answer, whatever the steps still give; a file a step still wrote goes too.
   const flow = makeRemotePairing(options, forMs, quiet, making, key).then(
     (status) => {
@@ -315,17 +337,8 @@ export async function pairRemote(options: PairOptions, io: RemotePairIo): Promis
     return await Promise.race([flow, interrupted]);
   } finally {
     unlisten();
+    quietBeat();
     removeOwnCheck(path, making);
-  }
-}
-
-/** Whether the token file at `path` names this pairing: a run's file, not one a new run with the same path wrote. */
-function holdsPairing(path: string, pairing: string): boolean {
-  try {
-    const file = JSON.parse(readFileSync(path, 'utf8')) as { pairing?: unknown } | null;
-    return file?.pairing === pairing;
-  } catch {
-    return false;
   }
 }
 
@@ -379,7 +392,7 @@ async function makeRemotePairing(
 ): Promise<number> {
   const { agent, tokenFile: path } = options;
   const meetingPoint = io.meetingPoint;
-  const id = making.id;
+  const { id, steps } = making;
   const code = randomSecret();
   // The sites ride in the link's fragment, sorted by host, and are bound into the first connection's key.
   const sites = options.sites === undefined ? undefined : sitesText(options.sites);
@@ -389,8 +402,10 @@ async function makeRemotePairing(
   } catch (error) {
     return failed(io, 2, `tabrika: cannot write ${path}: ${(error as Error).message}; no pairing was made`);
   }
-  /** Fails with its files removed, while they are this run's: they hold nothing that works. */
-  const drop = (status: number, message: string): number => {
+  /** Fails with its files removed, while they are this run's: they hold nothing that works. Its steps say why, written
+   * first, while the token file still names this pairing. */
+  const drop = async (status: number, message: string): Promise<number> => {
+    await steps.to({ step: 'ended', why: message });
     removeOwnFiles(path, making);
     return failed(io, status, message);
   };
@@ -410,10 +425,12 @@ async function makeRemotePairing(
     await meetingPoint.end(id, seat).catch(() => {});
     throw new Stopped();
   }
+  const link = `${remoteLinkText({ id, code, agent, forMs }, meetingPoint.host)}${sites === undefined ? '' : `.${sites}`}`;
+  await steps.to({ step: 'link', link });
   io.out(
     `Send this link to the person. They open it in the browser ${agent} may use and click Allow; the first time, they also type a code you get here. It works once, for 10 minutes:`,
   );
-  io.out(`${remoteLinkText({ id, code, agent, forMs }, meetingPoint.host)}${sites === undefined ? '' : `.${sites}`}`);
+  io.out(link);
 
   // The first connection, with the link's key: it goes through once the person opened the link (with a relay older
   // than 0.12.0, once they clicked Allow), and runs the key proof when the relay picks it.
@@ -478,6 +495,10 @@ async function makeRemotePairing(
       return abandon(2, `tabrika: cannot write ${checkFileOf(path)}: ${(error as Error).message}; no pairing was made`);
     }
   }
+  // The link was opened: its step holds it no more.
+  if (shown === undefined) await steps.to({ step: 'link' });
+  else if (proof === undefined) await steps.to({ step: 'code', code: shown, number: true });
+  else await steps.to({ step: 'code', code: shown });
 
   // K first, then the seat's new secret at the meeting point, then in the file: a run that stops between two steps
   // leaves a file the tunnel finishes (it registers the seat again from K). The file records the key that paired it.
@@ -578,37 +599,55 @@ async function makeRemotePairing(
       `tabrika: ${agent} is paired with ${browser ?? 'the browser'} for ${lengthText(forMs)} from the person's Allow.`,
     );
   }
-  if (proof === undefined) {
-    io.out(
-      'Use it only once the person says their page showed the same number: a link someone else took first pairs with them, not with the person.',
-    );
-  } else afterProof(proof, shown, keyFor(), io);
-  io.out(runWith(path));
+  if (shown === undefined) {
+    // each side knows the other: no word is missing
+    await steps.to({ step: 'ready' });
+    io.out(runWith(path));
+    return 0;
+  }
+  await afterCode(path, proof, shown, keyFor, steps, io);
   return 0;
 }
 
 /** What `tabrika pair --remote` says of a pairing made with no key proof (a relay older than 0.12.0). */
 export const NOT_BOUND = 'tabrika: this pairing is not bound to a key';
 
-/** Once the Allow is recorded: a browser key this agent has not met is kept untrusted, and the agent is told to trust it
- * only on the person's word; a code it showed is used only once the person says they typed it. */
-function afterProof(proof: AgentProof, shown: string | undefined, agentKey: AgentKey, io: RemotePairIo): void {
+/** Once the Allow is recorded and a code (or a number) was shown: a browser key this agent has not met is kept
+ * untrusted, and the agent is told to ask for the person's word and then run `tabrika pair typed`, which trusts it.
+ * Nothing here says how to run commands with the pairing: that comes with the word. */
+async function afterCode(
+  path: string,
+  proof: AgentProof | undefined,
+  shown: string,
+  keyFor: () => AgentKey,
+  steps: RunSteps,
+  io: RemotePairIo,
+): Promise<void> {
+  if (proof === undefined) {
+    const kept = await steps.to({ step: 'paired' });
+    io.out(
+      `Use it only once the person says their page showed the same number${kept ? `, then run ${typedLine(path)}` : ''}: a link someone else took first pairs with them, not with the person.`,
+    );
+    return;
+  }
+  const { folder, ref } = keyFor();
   const browser = proof.browserFingerprint;
-  const known = trusts(agentKey.folder, browser);
+  const known = trusts(folder, browser);
   if (!known) {
     try {
-      rememberBrowser(agentKey.folder, proof.browserKey, new Date(io.now()));
+      rememberBrowser(folder, proof.browserKey, new Date(io.now()));
     } catch (error) {
-      io.err(`tabrika: could not keep the browser's key in ${agentKey.folder}: ${(error as Error).message}`);
+      io.err(`tabrika: could not keep the browser's key in ${folder}: ${(error as Error).message}`);
     }
-    const where =
-      'file' in agentKey.ref && agentKey.folder !== (io.home ?? homeOf()) ? ` --key '${agentKey.ref.file}'` : '';
-    io.out(
-      `tabrika: a browser this agent has not paired with: use it only once the person says they typed ${shown ?? ''}, then run tabrika keys trust ${browser}${where}`,
-    );
-  } else if (shown !== undefined) {
-    io.out(`Use it only once the person says they typed ${shown}.`);
   }
+  const where = 'file' in ref && folder !== (io.home ?? homeOf()) ? ` --key '${ref.file}'` : '';
+  // with no steps file, `pair typed` has nothing to go by: the older command trusts the browser
+  const word = (await steps.to({ step: 'paired', browser }))
+    ? typedLine(path)
+    : `tabrika keys trust ${browser}${where}`;
+  io.out(
+    `${known ? 'Use' : 'tabrika: a browser this agent has not paired with: use'} it only once the person says they typed ${shown}, then run ${word}`,
+  );
 }
 
 /** A pairing's length in words: "8 h", "90 min", "2 d". */

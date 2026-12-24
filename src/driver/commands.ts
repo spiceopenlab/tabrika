@@ -2,7 +2,8 @@
 // words read with its flags (args.ts), refused while a dialog holds the page unless it answers dialogs, and every error
 // it throws said in agent-browser's words. A command of agent-browser's that the driver does not have yet says so,
 // with the release that brings it and what the driver has; one it does not do says so, and why. `help`, `--help` and
-// `-h` list what it has (help.ts). Each module of commands is registered here by one line.
+// `-h` list what it has (help.ts), and a command's own `--help`, right after its name, says its place in that list. Each
+// module of commands is registered here by one line.
 import { commandName, has, parse, strange } from './args.ts';
 import { BASIC_COMMANDS, type BasicSession } from './basics.ts';
 import { batchCommand, dataOf } from './batch-json.ts';
@@ -26,7 +27,7 @@ import {
   thrown,
 } from './output.ts';
 import { READ_COMMANDS } from './read.ts';
-import type { Command, Output } from './types.ts';
+import type { Call, Command, Output } from './types.ts';
 
 /** `help`: the driver's commands and flags, and what comes later. */
 const HELP: Command = {
@@ -68,6 +69,66 @@ export function driverHelp(): string[] {
   return [...HELP_LINES, ...wrapped("agent-browser's other commands come in 0.26.0:", later)];
 }
 
+/** A command where the list names it: at the start of a line, or after `;`, `,` or `(also`. */
+const LISTED = /(?:^ {2}|[;,] |\(also )([a-z][a-z0-9]*)/gm;
+
+/** A command's place in what `help` prints: the lines that name it; none for a command the driver does not have. */
+export function commandHelp(name: string): string[] {
+  if (!commandNames().includes(name)) return [];
+  return HELP_LINES.join('\n')
+    .split(/\n(?= {2}\S|\n)/)
+    .filter((entry) => [...entry.matchAll(LISTED)].some(([, listed]) => listed === name))
+    .flatMap((entry) => entry.split('\n'));
+}
+
+/** Whether a command is agent-browser's and not the driver's. */
+export const agentBrowserOnly = (name: string): boolean => Object.hasOwn(NOT_HERE, name) || Object.hasOwn(LATER, name);
+
+/** The commands whose first word says what they do (`keyboard type`, `get text`). */
+const TWO_WORDS = new Set(
+  'clipboard cookies dialog diff find get is keyboard mouse network profiler record session set state storage tab trace webmcp'.split(
+    ' ',
+  ),
+);
+
+const isHelp = (word: string | undefined): boolean => word === '--help' || word === '-h';
+
+/** Whether a command's words, its name first, ask for its help: right after the name, or after both words of one that
+ * has two. Later, `-h` is a text (`fill @e1 -h`) or a flag that the command does not take. */
+export const helpAsked = ([name = '', first, second]: readonly string[]): boolean =>
+  isHelp(first) || (isHelp(second) && TWO_WORDS.has(name) && first !== undefined && !first.startsWith('-'));
+
+/** Whether a later `-h` or `--help` can be the text a command puts in the page. A key, a button or a file is no text:
+ * `press Enter --help` presses nothing. */
+function takesText(name: string, { dashWords }: Command, [first, second]: readonly string[]): boolean {
+  if (dashWords !== true) return false;
+  if (name === 'clipboard') return first === 'write';
+  if (name === 'storage') return second === 'set';
+  return ['fill', 'type', 'select', 'keyboard'].includes(name);
+}
+
+/** Whether `argv`, read as `parsed`, asks for help: with no command, before its name, or where `helpAsked` says. */
+function asksHelp(argv: readonly string[], parsed: Call): boolean {
+  if (!has(parsed, '--help', '-h')) return false; // none, or one after `--` or as a flag's value
+  const at = argv.findIndex((_, last) => commandName(argv.slice(0, last + 1)) !== undefined);
+  return at === -1 || argv.slice(0, at).some(isHelp) || helpAsked(argv.slice(at));
+}
+
+/** A command's words and flags. In one that takes any text (`dashWords`), a `-h` or `--help` is one of its words: it is
+ * marked while they are read, with a character that no argument can hold. */
+function read(argv: readonly string[], { flags, dashWords }: Command, cwd: string): Call {
+  if (dashWords !== true) return parse(argv, flags, cwd);
+  const plain = (word: string): string => word.replace(/^\0/, '');
+  const call = parse(
+    argv.map((word) => (isHelp(word) ? `\0${word}` : word)),
+    flags,
+    cwd,
+    true,
+  );
+  const given = [...call.flags].map(([flag, value]) => [flag, value === true ? value : plain(value)] as const);
+  return { ...call, words: call.words.map(plain), flags: new Map(given) };
+}
+
 /** What a command the driver does not have yet prints. */
 export function notYet(command: string, release: string): Output {
   return failed(`${command} is not in Tabrika's own driver yet (${release}); it has: ${commandNames().join(', ')}`);
@@ -96,10 +157,11 @@ function lookup(argv: readonly string[]): { name: string; key?: string; command?
 /** Runs one command, as agent-browser would: what to print, and the exit status; with `--json`, as one line of JSON. */
 export async function dispatch(argv: readonly string[], given: Dispatch): Promise<Output> {
   const { name, command } = lookup(argv);
-  const json = wantsJson(parse(argv, command?.flags).flags);
+  const parsed = parse(argv, command?.flags);
+  const json = wantsJson(parsed.flags);
   const { data, ...said } = await ran(argv, given, json);
   // a batch writes its own list, and help is text whatever is asked
-  if (!json || name === 'batch' || name === 'help') return said;
+  if (!json || name === 'batch' || name === 'help' || asksHelp(argv, parsed)) return said;
   return asAnswer({ ...said, ...(data === undefined ? {} : { data }) }, name === 'session');
 }
 
@@ -117,13 +179,20 @@ async function ran(
     const release = Object.hasOwn(LATER, name) ? LATER[name] : undefined;
     return release === undefined ? refused(`Unknown command: ${name}`) : notYet(name, release);
   }
+  const parsed = parse(argv, command.flags);
+  // flags only before `--`: `fill @e5 -- --json` fills in that text
+  if (asksHelp(argv, parsed)) return printed(...(name === 'help' ? driverHelp() : commandHelp(name)));
+  if (has(parsed, '--help', '-h') && !takesText(name, command, parsed.words)) {
+    return refused(
+      `unknown flag '${has(parsed, '--help') ? '--help' : '-h'}' for ${name}`,
+      `For help: tabrika ${name} --help. A text that starts with a dash goes after --`,
+    );
+  }
   const call = {
-    ...parse(argv, command.flags, cwd, command.dashWords),
+    ...read(argv, command, cwd),
     ...(stdin === undefined ? {} : { stdin }),
     ...(env === undefined ? {} : { env }),
   };
-  // flags only before `--`: `fill @e5 -- --json` fills in that text
-  if (has(call, '--help', '-h')) return printed(...driverHelp());
   const unknown = command.usage === undefined ? undefined : strange(call, command.flags);
   if (unknown !== undefined) {
     return refused(`unknown flag '${unknown}' for ${call.name}`, `Usage: agent-browser ${command.usage}`);

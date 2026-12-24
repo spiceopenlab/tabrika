@@ -238,9 +238,14 @@ private message, never a shared channel: someone who reads it first could answer
 first contact is what catches that, and the agent trusts a browser only when you say you typed it (below). The link carries the sites, and an edited list never pairs. On the agent's computer, `tabrika tunnel` runs by itself while the agent works and needs nothing
 but the token file.
 
-`tabrika pair --remote` waits up to 22 minutes in all. An agent that cannot read a command's output while it runs
-starts it in the background, sends the link, then reads the code from `<token file>.check` (mode 600, removed when
-the command ends; written only when a code is asked, so never for a known agent) and tells it to you. A Refuse reaches it at once (`tabrika: the person refused`, exit 3); stopped by
+`tabrika pair --remote` waits up to 22 minutes in all. An agent starts it in the background and follows it with
+`tabrika pair next --token-file <path>`, which waits up to 90 seconds, says the next step in plain words (the link to
+send, the code to tell you, what to ask you, ready, or why it ended) and gives the command that comes after it;
+`--after <step>` waits for the step after that one, and `--json` gives one object. It exits 0 for a step, 3 for an end
+and 7 for "nothing yet: run the same command again". The steps are in `<token file>.steps` (mode 600), which holds the
+link and the code only while each is needed. When the pairing command was killed, `pair next` says so after 30 seconds
+without news and takes the link or the code out of the file. The agent ends its turn with the link, then with the code, in its
+message to you: what it writes between two commands may not reach you. `<token file>.check` holds the code as before. A Refuse reaches it at once (`tabrika: the person refused`, exit 3); stopped by
 SIGTERM, SIGINT or SIGHUP, it ends the link at the meeting point before it exits.
 
 ## Known agents
@@ -258,7 +263,8 @@ and from 0.20.0 there is one for each hub, so an agent that comes through anothe
 - **Later pairings.** The card says the saved name and since when. The browser asks for no code only when the agent
   trusts this browser too, and the agent says so only when it runs with `--skip-known-code`; without it, the code is
   typed every time. The agent trusts a browser only on your word: once you tell it you typed the code, it runs
-  `tabrika keys trust <fingerprint>` (the command that pairs prints the line). Pass `--skip-known-code` only for an
+  `tabrika pair typed --token-file <path>`, which trusts the browser of that pairing alone (`tabrika keys trust
+  <fingerprint>` does the same by hand). Pass `--skip-known-code` only for an
   agent you set up to skip the code.
 - **A pairing is bound to the key that made it.** The token file records which key (`keyRef`), and every connection must
   prove it, so a copy of the token file on another computer connects nothing; you are notified once ("Someone tried to
@@ -268,15 +274,15 @@ and from 0.20.0 there is one for each hub, so an agent that comes through anothe
 
 What the agent prints, new with 0.12.0:
 
-| It says                                                                                                    | It means                                                                                               |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `tabrika: a browser this agent has not paired with: use it only once the person says …`                    | A browser key it has not met: after you say you typed the code, run `tabrika keys trust <fingerprint>` |
-| `tabrika: the browser knows my-agent's key and my-agent trusts it: the person clicks Allow, with no code.` | A known pair with `--skip-known-code`: two clicks                                                      |
-| `tabrika: this pairing is not bound to a key`                                                              | The browser's Tabrika is older than 0.12.0: the older, weaker number check, no key                     |
-| `tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; …`                          | Only with `--require-keys`: nothing is paired; update the browser, or pair without the option          |
-| `tabrika: <file> can be read by others: chmod 600 it`                                                      | The key file is open to others: fix its mode (on Windows, its access list)                             |
-| `tabrika: <socket> can be reached by others`                                                               | The signer's socket must be mode 600 in a folder of mode 700 that you own                              |
-| `tabrika: the key signer's signature does not verify`                                                      | The signer signed something else than asked: nothing is paired                                         |
-| `tabrika: the key signer gave another key than this pairing's`                                             | A later connection met another key than the pairing's: refused                                         |
-| `tabrika: this pairing is bound to the key it was made with, and this connection did not prove it`         | The token file is used without its key: refused                                                        |
-| `tabrika: this agent trusts that browser now`                                                              | `tabrika keys trust` took                                                                              |
+| It says                                                                                                    | It means                                                                                      |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `tabrika: a browser this agent has not paired with: use it only once the person says …`                    | A browser key it has not met: after you say you typed the code, run `tabrika pair typed`      |
+| `tabrika: the browser knows my-agent's key and my-agent trusts it: the person clicks Allow, with no code.` | A known pair with `--skip-known-code`: two clicks                                             |
+| `tabrika: this pairing is not bound to a key`                                                              | The browser's Tabrika is older than 0.12.0: the older, weaker number check, no key            |
+| `tabrika: the browser's Tabrika is older than 0.12.0 and cannot prove its key; …`                          | Only with `--require-keys`: nothing is paired; update the browser, or pair without the option |
+| `tabrika: <file> can be read by others: chmod 600 it`                                                      | The key file is open to others: fix its mode (on Windows, its access list)                    |
+| `tabrika: <socket> can be reached by others`                                                               | The signer's socket must be mode 600 in a folder of mode 700 that you own                     |
+| `tabrika: the key signer's signature does not verify`                                                      | The signer signed something else than asked: nothing is paired                                |
+| `tabrika: the key signer gave another key than this pairing's`                                             | A later connection met another key than the pairing's: refused                                |
+| `tabrika: this pairing is bound to the key it was made with, and this connection did not prove it`         | The token file is used without its key: refused                                               |
+| `tabrika: this agent trusts that browser now`                                                              | `tabrika keys trust` took                                                                     |

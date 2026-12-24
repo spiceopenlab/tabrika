@@ -5,6 +5,20 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.27.0 (2026-12-24)
+
+- **Asking for help never runs anything.** `tabrika <command> --help` and `tabrika help <command>` explain each command
+  and change nothing. Before, `install --help`, `update --help` and `done --help` ran the command, and `unpair <agent>
+  --help` ended its pairing.
+- **Pairing from another computer says each next step.** `tabrika pair next` waits for the link to be opened, the code to
+  be asked and your Allow, and gives the agent the words to tell you and the next command, so it no longer waits in
+  silence while a link expires. Once you say you typed the code, `tabrika pair typed` trusts that pairing's browser and
+  no other.
+- **The agents' skill is short, and Tabrika prints it.** It is less than a quarter as long, with pairing on a page of its
+  own, and `tabrika --skill` prints the one of your version, on any computer.
+- **A page another extension keeps taking fails at once.** The agent is told which extension holds the page and what to
+  do, in about 5 seconds, where some commands said nothing for 25.
+
 ## 0.26.0 (2026-12-22)
 
 - **Agents on a Windows PC that blocks agent-browser have its page commands in full.** Tabrika's own driver now also has

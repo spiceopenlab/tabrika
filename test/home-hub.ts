@@ -299,11 +299,11 @@ export class TestDevice {
 
   /** Its channel with the computer, once the computer's end is there. */
   async shake(prologue = homePrologue(this.invite.host, this.invite.room)): Promise<this> {
-    await until(() => this.joined || undefined, 'the computer joining');
+    await until(() => this.open(this.joined || undefined), 'the computer joining');
     const key = fromBase64url(this.invite.key) ?? new Uint8Array(32);
     const { message, finish } = await startChannel(prologue, key);
     this.raw(message);
-    this.channel = await finish(await until(() => this.answer, 'the handshake'));
+    this.channel = await finish(await until(() => this.open(this.answer), 'the handshake'));
     this.h = toBase64url(this.channel.h);
     return this;
   }
@@ -328,11 +328,18 @@ export class TestDevice {
   }
 
   told<T extends ToDevice['t']>(t: T): Promise<Extract<ToDevice, { t: T }>> {
-    return until(() => this.heard.find((each): each is Extract<ToDevice, { t: T }> => each.t === t), `the ${t}`);
+    const said = () => this.heard.find((each): each is Extract<ToDevice, { t: T }> => each.t === t);
+    return until(() => this.open(said()), `the ${t}`);
   }
 
   ends(what = 'its socket closing'): Promise<number> {
     return until(() => this.closed, what);
+  }
+
+  /** What came, or nothing yet; a closed page hears nothing more, so waiting for it fails at once. */
+  private open<V>(came: V | undefined): V | undefined {
+    if (came === undefined && this.closed !== undefined) throw new Error(`closed (${this.closed}) before it came`);
+    return came;
   }
 
   leave(): void {

@@ -9,12 +9,12 @@
     element.src.startsWith('chrome-extension://') &&
     !element.src.startsWith(own);
 
-  /** `removed`: the ids of the extensions whose frames it took out; `stop()`: leaves their frames alone (the extension
-   * gave the page up to them, background.ts `giveUp`) until it is injected again, which the extension does only to work
-   * in the page again. */
+  /** `removed`: the ids of the extensions whose frames it took out, each with when it last did (`Date.now()`);
+   * `stop()`: leaves their frames alone (the extension gave the page up to them, background.ts `takenOut`) until it is
+   * injected again, which the extension does only to work in the page again. */
   type Watcher = {
     sweep(root: Element | Document | ShadowRoot): void;
-    removed?: Set<string>;
+    removed?: Map<string, number>;
     stop?(): void;
     resume?(): void;
   };
@@ -25,14 +25,14 @@
     return;
   }
 
-  const removed = new Set<string>();
+  const removed = new Map<string, number>();
   let stopped = false;
   const takeOut = (element: Element): void => {
     if (stopped) return;
     const src = (element as HTMLIFrameElement).src;
     // an extension's id only (32 letters a to p): the page chose the frame's address, and the agent reads this name
     const id = src.slice('chrome-extension://'.length).split('/')[0] ?? '';
-    removed.add(/^[a-p]{32}$/.test(id) ? id : 'an extension');
+    removed.set(/^[a-p]{32}$/.test(id) ? id : 'an extension', Date.now());
     element.remove();
   };
   const watched = new WeakSet<Node>();

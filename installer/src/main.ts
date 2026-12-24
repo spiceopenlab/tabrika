@@ -3,7 +3,8 @@
 // in ~/.tabrika/app (on Windows %LOCALAPPDATA%\Tabrika\app) from its public
 // repository, checks that it is a release signed by a key this package carries before running any of its code, then
 // runs its own install. `npx tabrika guide`, and `npx tabrika` with no command on a computer without Tabrika, print
-// the install steps for an AI agent (guide.ts). Any other command goes to an installed Tabrika's `tabrika` command.
+// the install steps for an AI agent (guide.ts). `--help` after `install` or `guide` says what it takes, and does nothing
+// else (usage.ts). Any other command goes to an installed Tabrika's `tabrika` command.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { homedir, release } from 'node:os';
@@ -46,6 +47,7 @@ import {
   startOf,
   toolsProblems,
 } from './starts.ts';
+import { isHelp, ownHelp } from './usage.ts';
 import {
   findTool,
   gitEnv,
@@ -93,6 +95,11 @@ const run: Run = (command, args, cwd, env) =>
   spawnSync(command, args, { cwd, stdio: 'inherit', env, windowsHide: true }).status === 0;
 
 const args = process.argv.slice(2);
+const help = ownHelp(args, WINDOWS);
+if (help !== undefined) {
+  console.log(help);
+  process.exit(0);
+}
 /** The install steps, with this computer's own folders. */
 const guide = (): string =>
   installGuide({
@@ -108,8 +115,13 @@ if (args[0] === 'guide') {
 if (args[0] !== 'install') {
   if (existsSync(CLI))
     process.exit(spawnSync(process.execPath, [CLI, ...args], { stdio: 'inherit', windowsHide: true }).status ?? 1);
+  if (args[0] === '--skill')
+    fail(
+      3,
+      `the skill comes with an installed Tabrika, and there is none on this computer. How to install it:\n  ${npxLine(WINDOWS, OWN_VERSION, ['guide'])}`,
+    );
   console.log(guide());
-  process.exit(args.length === 0 || args[0] === 'help' || args[0] === '--help' ? 0 : 2);
+  process.exit(args.length === 0 || args[0] === 'help' || isHelp(args[0]) ? 0 : 2);
 }
 
 const unsupported = systemProblem(process.platform, release());

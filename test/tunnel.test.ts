@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -19,9 +19,9 @@ import {
   rememberBrowser,
   trust,
 } from '../src/cli/keys.ts';
-import { parsePairArgs } from '../src/cli/pair.ts';
+import { parsePairArgs, runWith } from '../src/cli/pair.ts';
+import { checkFileOf, pairStepCommand, readSteps, stepsFileOf, typedLine } from '../src/cli/pair-steps.ts';
 import {
-  checkFileOf,
   LINK_CHANGED,
   liveTunnel,
   pairRemote,
@@ -1024,6 +1024,161 @@ describe("the relay's end of a remote pairing", () => {
     };
   }
 
+  /** `tabrika pair next` or `tabrika pair typed` beside a pairing's own run, `now` by its clock: its status, what it
+   * said, and the error if any. */
+  async function stepOf(
+    { tokenFile, home }: { tokenFile: string; home: string },
+    command: 'next' | 'typed',
+    more: string[] = [],
+    now: () => number = Date.now,
+  ) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const status = await pairStepCommand([command, '--token-file', tokenFile, ...more], {
+      home,
+      now,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10))),
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+    });
+    return { status, out: out.join('\n'), err: err.join('\n') };
+  }
+
+  it('says each step of a pairing as it comes, and trusts its browser on the word alone (AT5, AT6, AT10)', () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay, KEYED);
+      let letGo: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      const agentEnd = await keyedPairs(meetingPoint, extension, {
+        pace: async (ms) => {
+          await held;
+          await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10)));
+        },
+      });
+      const kept = () => readFileSync(stepsFileOf(agentEnd.tokenFile), 'utf8');
+      try {
+        const printed = agentEnd.lines.find((line) => line.startsWith('https://')) ?? '';
+        const link = await stepOf(agentEnd, 'next');
+        assert.equal(link.status, 0);
+        assert.ok(link.out.split('\n').includes(printed), 'the link the command printed');
+        const early = await stepOf(agentEnd, 'typed');
+        assert.equal(early.status, 1);
+        assert.match(early.err, /has not allowed it yet/);
+
+        // it waits for the code while the person opens the link
+        const waiting = stepOf(agentEnd, 'next', ['--after', 'link']);
+        letGo();
+        const code = await waiting;
+        const typed = await eventually(agentEnd.typed, 'the code', 3000);
+        assert.equal(code.status, 0);
+        assert.ok(code.out.split('\n').includes(typed), 'the code the command prints');
+        assert.ok(!kept().includes(agentEnd.code), 'the link is no longer in the file');
+        assert.equal((await stepOf(agentEnd, 'typed')).status, 1, 'a word before the Allow trusts nothing');
+
+        const allowed = stepOf(agentEnd, 'next', ['--after', 'code']);
+        await agentEnd.prompt('new'); // an Allow sent before its page offers one is not recorded
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: true, grant: KEPT, typed });
+        const paired = await allowed;
+        assert.equal(paired.status, 0);
+        assert.ok(paired.out.endsWith(`Next: ${typedLine(agentEnd.tokenFile)}`), paired.out);
+        assert.equal(await agentEnd.run, 0, agentEnd.errors.join('\n'));
+        assert.ok(!kept().includes(typed), 'nor the code');
+        const browser = extension.browserKey.fingerprint;
+        assert.ok(kept().includes(browser));
+        assert.equal(knownBrowsers(agentEnd.home)[0]?.trusted, false, 'the Allow alone trusts nothing');
+
+        const word = await stepOf(agentEnd, 'typed');
+        assert.equal(word.status, 0, word.err);
+        assert.deepEqual(
+          knownBrowsers(agentEnd.home).map(({ fingerprint, trusted }) => ({ fingerprint, trusted })),
+          [{ fingerprint: browser, trusted: true }],
+        );
+        assert.ok(!kept().includes(browser), 'nor the fingerprint');
+        const ready = await stepOf(agentEnd, 'next', ['--after', 'paired']);
+        assert.equal(ready.status, 0);
+        assert.ok(ready.out.endsWith(`\n${runWith(agentEnd.tokenFile)}`), ready.out);
+      } finally {
+        letGo();
+        agentEnd.cleanUp();
+      }
+    }));
+
+  it('names tabrika keys trust when the Allow cannot be written in its steps', () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay, KEYED);
+      const agentEnd = await keyedPairs(meetingPoint, extension);
+      try {
+        const typed = await eventually(agentEnd.typed, 'the code', 3000);
+        rmSync(stepsFileOf(agentEnd.tokenFile));
+        mkdirSync(stepsFileOf(agentEnd.tokenFile)); // nothing can take its place
+        await agentEnd.prompt('new'); // an Allow sent before its page offers one is not recorded
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: true, grant: KEPT, typed });
+        assert.equal(await agentEnd.run, 0, agentEnd.errors.join('\n'));
+        assert.equal(agentEnd.errors.length, 1);
+        assert.match(agentEnd.errors[0] ?? '', /cannot write .*\.steps/);
+        const browser = extension.browserKey.fingerprint;
+        assert.ok(agentEnd.lines.at(-1)?.endsWith(`they typed ${typed}, then run tabrika keys trust ${browser}`));
+      } finally {
+        agentEnd.cleanUp();
+      }
+    }));
+
+  it('says that the person refused, or that nobody opened the link, and how to ask again (AT8)', () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay, KEYED);
+      const agentEnd = await keyedPairs(meetingPoint, extension);
+      try {
+        await agentEnd.prompt('new');
+        const waiting = stepOf(agentEnd, 'next', ['--after', 'code']);
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: false });
+        assert.equal(await agentEnd.run, 3);
+        const refused = await waiting;
+        assert.equal(refused.status, 3);
+        assert.match(refused.out, /The pairing ended: the person refused/);
+        assert.match(refused.out, /To ask again, run `tabrika pair` with a new --token-file path/);
+        assert.equal(existsSync(agentEnd.tokenFile), false, 'the token file is gone');
+        const word = await stepOf(agentEnd, 'typed');
+        assert.equal(word.status, 3);
+        assert.deepEqual(
+          knownBrowsers(agentEnd.home).filter(({ trusted }) => trusted),
+          [],
+        );
+      } finally {
+        agentEnd.cleanUp();
+      }
+
+      // a link nobody opens: its 10 minutes pass
+      const folder = mkdtempSync(join(tmpdir(), 'tabrika-pair-'));
+      const alone = { tokenFile: join(folder, 'token.json'), home: agentHome() };
+      let now = Date.now();
+      try {
+        const run = pairRemote(
+          { agent: 'my-agent', tokenFile: alone.tokenFile, forMs: HOUR, remote: meetingPoint.host, sites: [CRM] },
+          {
+            meetingPoint,
+            home: alone.home,
+            sleep: async () => {
+              now += 60_000;
+            },
+            now: () => now,
+            out: () => {},
+            err: () => {},
+            signals: () => () => {},
+          },
+        );
+        assert.equal(await run, 3);
+        const late = await stepOf(alone, 'next', ['--after', 'link'], () => now);
+        assert.equal(late.status, 3);
+        assert.match(late.out, /The pairing ended: nobody opened the link and clicked Allow in 10 minutes/);
+        assert.match(late.out, /To ask again/);
+        assert.equal(existsSync(alone.tokenFile), false);
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    }));
+
   /** The pairings the relay lists as allowed. */
   async function allowedIds(relay: Awaited<ReturnType<typeof startRelay>>): Promise<string[]> {
     const listed = (await (
@@ -1087,10 +1242,11 @@ describe("the relay's end of a remote pairing", () => {
         const browser = extension.browserKey.fingerprint;
         assert.ok(
           agentEnd.lines.includes(
-            `tabrika: a browser this agent has not paired with: use it only once the person says they typed ${typed}, then run tabrika keys trust ${browser}`,
+            `tabrika: a browser this agent has not paired with: use it only once the person says they typed ${typed}, then run ${typedLine(agentEnd.tokenFile)}`,
           ),
           agentEnd.lines.join('\n'),
         );
+        assert.ok(!agentEnd.lines.includes(runWith(agentEnd.tokenFile)), 'no line to run commands before the word');
         assert.deepEqual(
           knownBrowsers(agentEnd.home).map(({ fingerprint, trusted }) => ({ fingerprint, trusted })),
           [{ fingerprint: browser, trusted: false }],
@@ -1186,6 +1342,11 @@ describe("the relay's end of a remote pairing", () => {
         await both.prompt('allowed');
         assert.equal(await both.run, 0, both.errors.join('\n'));
         assert.ok(!both.lines.some((line) => line.includes('has not paired with')), both.lines.join('\n'));
+        assert.equal(both.lines.at(-1), runWith(both.tokenFile), 'no word is missing: it may be used at once');
+        const steps = readSteps(both.tokenFile);
+        assert.ok(steps?.step === 'ready' && steps.typed === undefined);
+        const typed = await stepOf(both, 'typed');
+        assert.equal(typed.status, 1, 'no code was asked: there is no word to record');
       } finally {
         both.cleanUp();
       }
@@ -1215,7 +1376,7 @@ describe("the relay's end of a remote pairing", () => {
           assert.equal(await agentEnd.run, 0, agentEnd.errors.join('\n'));
           extension.send({ event: 'pairEnd', id: agentEnd.id });
           await eventually(async () => (await allowedIds(relay)).length === 0, 'the pairing ended', 3000);
-          return { lines: agentEnd.lines, typed };
+          return { lines: agentEnd.lines, typed, tokenFile: agentEnd.tokenFile };
         } finally {
           agentEnd.cleanUp();
         }
@@ -1225,7 +1386,7 @@ describe("the relay's end of a remote pairing", () => {
       const asked = await asksTheCode(untrusted.home, true, 'known-code');
       assert.ok(
         asked.lines.includes(
-          `tabrika: a browser this agent has not paired with: use it only once the person says they typed ${asked.typed}, then run tabrika keys trust ${extension.browserKey.fingerprint}`,
+          `tabrika: a browser this agent has not paired with: use it only once the person says they typed ${asked.typed}, then run ${typedLine(asked.tokenFile)}`,
         ),
         asked.lines.join('\n'),
       );
@@ -1234,7 +1395,9 @@ describe("the relay's end of a remote pairing", () => {
       extension.savedAgents.delete(forgot.agentKey);
       const fresh = await asksTheCode(forgot.home, true, 'new');
       assert.ok(
-        fresh.lines.includes(`Use it only once the person says they typed ${fresh.typed}.`),
+        fresh.lines.includes(
+          `Use it only once the person says they typed ${fresh.typed}, then run ${typedLine(fresh.tokenFile)}`,
+        ),
         fresh.lines.join('\n'),
       );
       // known both ways, without --skip-known-code: the code once more
@@ -1693,6 +1856,8 @@ describe("a stopped link's files", () => {
       );
       assert.equal(pairingIn(), secondPairing, "the second run's token file is still there");
       assert.equal(readFileSync(checkFileOf(tokenFile), 'utf8'), '123 456\n', 'and its .check');
+      const steps = readSteps(tokenFile);
+      assert.ok(steps?.step === 'link' && steps.pairing === secondPairing, 'and its steps');
       // the second run, stopped in turn, removes its own token file, and no .check it did not write
       second.stop();
       assert.equal(await second.run, 143);

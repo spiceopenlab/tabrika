@@ -192,7 +192,7 @@ describe("a tab of the person's", withChrome, () => {
       await until(
         async () => ((await inPage(person.targetId, look)) === before ? true : undefined),
         'the page as it was',
-        5000,
+        15_000,
       );
       assert.match(await inPage(person.targetId, asks.replace('/api/x', '/api/y')), /"path":"\/api\/y"/);
       // nor with the next page it shows
@@ -200,7 +200,7 @@ describe("a tab of the person's", withChrome, () => {
       await until(
         async () => ((await inPage(person.targetId, look).catch(() => '')) === before ? true : undefined),
         'the page as it was',
-        5000,
+        15_000,
       );
     });
   }

@@ -556,6 +556,9 @@ function endLateAttach(tabId: number): () => void {
 }
 
 async function attach(tabId: number): Promise<Target> {
+  // only then: else its turn begins at once, and the commands sent after it wait for it
+  const holding = awaySince.has(tabId) ? await untilBack(tabId) : [];
+  if (holding.length > 0) throw new Error(`tabrika: ${heldMessage(holding)}`);
   await inTabTurn(tabId, async () => {
     if (attached.has(tabId)) return;
     const left = givenUp.get(tabId);
@@ -566,8 +569,13 @@ async function attach(tabId: number): Promise<Target> {
     // Before the debugger is on it: no consent page shows there from then on. A mark that cannot be kept stops the attach.
     await markAgentTab(tabId);
     await firstPage(tabId);
-    if (await isAgentTab(tabId)) await clearForeignFrames(tabId);
-    await attachWithin(chrome.debugger, tabId, endLateAttach(tabId));
+    const agents = await isAgentTab(tabId);
+    if (agents) await clearForeignFrames(tabId);
+    try {
+      await attachWithin(chrome.debugger, tabId, endLateAttach(tabId));
+    } catch (error) {
+      throw agents ? await refusal(tabId, error) : error;
+    }
     await offOwnPage(tabId);
     attached.add(tabId);
     home.moved();
@@ -609,6 +617,16 @@ async function isAgentTab(tabId: number): Promise<boolean> {
 const REATTACH_WAITS_MS = [0, 250, 500, 1000, 2000, 3000, 4000, 5000, 5000, 5000];
 /** Each tab's drops lately, on its page (drops.ts). */
 const drops = new Map<number, PageDrops>();
+/** This many drops before one, in HELD_MS, and another extension holds the page: a command that fails of a drop there
+ * names it, before the page is given up, and the CLI does not run it again (src/cli/resume.ts). After fewer it does,
+ * since the other extension may be done. */
+const HELD_DROPS = 3;
+/** How lately those drops came, and how lately a frame of the extension's was taken out for it to be named. */
+const HELD_MS = 10_000;
+/** When the browser took the debugger off each tab that is being attached to again. */
+const awaySince = new Map<number, number>();
+/** How long after that a command waits before it names who holds the page. The tries to attach go on. */
+const HELD_WAIT_MS = 4_000;
 /** The tabs left to other extensions, with their page and those extensions' ids, until the tab holds another page. */
 const givenUp = new Map<number, { page: string; extensions: string[] }>();
 
@@ -625,39 +643,98 @@ async function pageOf(tabId: number): Promise<string | undefined> {
   return main?.documentId ?? addressOf(tab.url);
 }
 
-/** What an agent hears about a tab left to other extensions. */
-function givenUpMessage(extensions: readonly string[]): string {
+/** The words the CLI knows such a page by (src/cli/resume.ts, `HELD`), whether it is given up or not. */
+function keepsPutting(extensions: readonly string[]): string {
   const named = extensions.length > 0 ? extensions.join(', ') : 'unknown';
   return (
     `another extension (${named}) keeps putting its frame into this page, often a password manager on a sign-in or ` +
-    'confirm page: Tabrika leaves the page to it and to the person. Ask the person to do this step in a tab of their ' +
-    'own, then close this tab and open the page again in a new one.'
+    'confirm page'
   );
 }
 
-/** Stops taking other extensions' frames out of the tab's page, and says whose they were. */
-async function giveUp(tabId: number): Promise<string[]> {
+/** What an agent hears about a tab left to other extensions. */
+function givenUpMessage(extensions: readonly string[]): string {
+  return (
+    `${keepsPutting(extensions)}: Tabrika leaves the page to it and to the person. Ask the person to do this step in a ` +
+    'tab of their own, then close this tab and open the page again in a new one.'
+  );
+}
+
+/** What it hears while Tabrika still works to take the page back: the other extension may be done in a moment. */
+function heldMessage(extensions: readonly string[]): string {
+  return (
+    `${keepsPutting(extensions)}. Check the page, then try once more in a few seconds: if it fails again, tell the person which extension ` +
+    'it is.'
+  );
+}
+
+/** The extensions that keep putting their frames into the tab's page, though it is not given up yet. None when it dropped
+ * less, when the drops were of the page before it, or when no such frame was found there. */
+async function holders(tabId: number): Promise<string[]> {
+  const counted = drops.get(tabId);
+  const first = counted?.times.at(-HELD_DROPS);
+  if (first === undefined || Date.now() - first > HELD_MS) return [];
+  const [page, extensions] = await Promise.all([pageOf(tabId), takenOut(tabId, false)]);
+  return page === counted?.page ? extensions : [];
+}
+
+/** Waits while the debugger comes on the tab, or leaves it. Where it has been off for HELD_WAIT_MS, and another
+ * extension's frame was taken out lately, gives those extensions instead of waiting on; none once the wait is over. */
+async function untilBack(tabId: number): Promise<string[]> {
+  for (let turn = tabTurns.get(tabId); turn !== undefined; turn = tabTurns.get(tabId)) {
+    const since = awaySince.get(tabId);
+    if (since !== undefined) {
+      const left = Math.max(0, since + HELD_WAIT_MS - Date.now());
+      const back = await within(
+        turn.then(() => true),
+        left,
+        'attaching again',
+      ).catch(() => false);
+      const extensions = back ? [] : await takenOut(tabId, false);
+      if (extensions.length > 0) return extensions;
+    }
+    await turn;
+  }
+  return [];
+}
+
+/** Why the browser refused the debugger on an agent's tab. It counts as a drop, so that a page that goes on refusing it
+ * names who holds it. */
+async function refusal(tabId: number, error: unknown): Promise<unknown> {
+  const extensions = await holders(tabId);
+  const page = await pageOf(tabId);
+  if (page !== undefined) drops.set(tabId, countDrop(drops.get(tabId), page, Date.now()).drops);
+  return extensions.length > 0 ? new Error(`tabrika: ${heldMessage(extensions)}`) : error;
+}
+
+/** Whose frames were taken out of the tab's page lately. With `stop`, no more are taken out from now on. */
+async function takenOut(tabId: number, stop: boolean): Promise<string[]> {
   const results = await within(
     chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
-      func: () => {
-        // A watcher of a version before 0.3.2 has neither: it keeps taking frames out until the page goes.
-        const watcher = (globalThis as { tabrikaFrames?: { removed?: Set<string>; stop?: () => void } }).tabrikaFrames;
-        if (typeof watcher?.stop === 'function') watcher.stop();
+      args: [stop, HELD_MS],
+      func: (stops: boolean, latelyMs: number) => {
+        // A watcher of a version before 0.3.2 has neither: it keeps taking frames out until the page goes. One before
+        // 0.27.0 keeps whose frames it took out and not when: all of them are named.
+        type Watcher = { removed?: Map<string, number> | Set<string>; stop?: () => void };
+        const watcher = (globalThis as { tabrikaFrames?: Watcher }).tabrikaFrames;
+        if (stops && typeof watcher?.stop === 'function') watcher.stop();
+        const removed = watcher?.removed;
+        const lately = removed instanceof Map ? [...removed].filter(([, at]) => Date.now() - at < latelyMs) : [];
         return {
           stopped: watcher === undefined || typeof watcher.stop === 'function',
-          removed: watcher?.removed instanceof Set ? [...watcher.removed] : [],
+          removed: removed instanceof Set ? [...removed] : lately.map(([id]) => id),
         };
       },
     }),
     SCRIPT_LIMIT_MS,
-    'leaving the page',
+    stop ? 'leaving the page' : 'asking whose frames were taken out',
   ).catch((error: unknown) => {
-    console.warn('tabrika: could not reach the page to leave it:', error);
+    console.warn('tabrika: could not reach the page to ask whose frames it took in:', error);
     return [];
   });
   const answers = results.map(({ result }) => result as { stopped: boolean; removed: string[] } | undefined);
-  if (answers.length === 0 || answers.some((answer) => answer?.stopped !== true)) {
+  if (stop && (answers.length === 0 || answers.some((answer) => answer?.stopped !== true))) {
     console.warn(`tabrika: tab ${tabId}: a frame remover could not be stopped; it ends with the page`);
   }
   return [...new Set(answers.flatMap((answer) => answer?.removed ?? []))].sort();
@@ -680,13 +757,14 @@ async function clearForeignFrames(tabId: number): Promise<void> {
 /** Attaches again to an agent's tab whose debugging the browser ended while the tab lives on; reports the end only
  * when the tab closed, is no longer an agent's, or ten tries failed. */
 function reattach(tabId: number): void {
-  void inTabTurn(tabId, async () => {
+  awaySince.set(tabId, Date.now());
+  const tries = inTabTurn(tabId, async () => {
     const page = await pageOf(tabId);
     if (page !== undefined) {
       const { drops: counted, giveUp: leave } = countDrop(drops.get(tabId), page, Date.now());
       drops.set(tabId, counted);
       if (leave) {
-        const extensions = await giveUp(tabId);
+        const extensions = await takenOut(tabId, true);
         drops.delete(tabId);
         // Left only if the tab still holds that page: one that closed or went on meanwhile is attached again below.
         if ((await pageOf(tabId)) === page) {
@@ -715,6 +793,7 @@ function reattach(tabId: number): void {
     drops.delete(tabId);
     send({ event: 'detached', tabId, reason: 'target_closed' });
   });
+  void tries.finally(() => awaySince.delete(tabId));
 }
 
 const FIRST_PAGE_WAIT_MS = 5000;
@@ -778,17 +857,24 @@ function detachAll(): Promise<unknown> {
 
 /**
  * Runs a command. A command the browser dropped because it ended the debugging of an agent's tab runs again once the
- * debugger is attached again (see reattach), but never one of input: a click or a key may have reached the page.
+ * debugger is attached again (see reattach), but never one of input: a click or a key may have reached the page. On a
+ * page another extension holds, the drop is said first, then who holds it.
  */
 async function command({ tabId, sessionId, method, params }: Command): Promise<unknown> {
+  let drop = '';
   for (let tries = 0; ; tries++) {
-    await tabTurns.get(tabId);
+    const waitedFor = await untilBack(tabId);
+    if (waitedFor.length > 0) throw new Error(`${drop}tabrika: ${heldMessage(waitedFor)}`);
     if (!attached.has(tabId)) throw new Error(`tabrika: the debugger is not attached to tab ${tabId}`);
     try {
       return await blanks.command(tabId, sessionId, method, params);
     } catch (error) {
       const reattaching = !attached.has(tabId) && tabTurns.has(tabId);
-      if (tries > 0 || sessionId !== undefined || method.startsWith('Input.') || !reattaching) throw error;
+      drop = `${error instanceof Error ? error.message : String(error)} `;
+      if (tries === 0 && sessionId === undefined && !method.startsWith('Input.') && reattaching) continue;
+      const extensions = reattaching ? await holders(tabId) : [];
+      if (extensions.length === 0) throw error;
+      throw new Error(`${drop}tabrika: ${heldMessage(extensions)}`);
     }
   }
 }

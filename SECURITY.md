@@ -340,7 +340,7 @@ link, or the page a link opens, whose one button for this opens the Tabrika page
 **A remote link is a secret until its agent connects.** Anyone who reads it first can pose as your browser to the agent
 (never as the agent to your browser, which needs the agent's own secret): the agent would then talk to them. Your page
 then never shows a code, so nothing of your browser is shared. The agent saves such a browser's key as not trusted, and
-uses a remote pairing only once you say you typed its code (`tabrika keys trust`, below). They can also end the pairing
+uses a remote pairing only once you say you typed its code (`tabrika pair typed`, below). They can also end the pairing
 before it is answered, never serve or allow it. Send links in a private message. The meeting point sees when and from where each end connects and how many bytes pass. From 0.13.0 its page at the
 link's address never loads (see below), so its script cannot read the link's code; its server may still see the request
 for the link.
@@ -369,8 +369,8 @@ extension can use its key, never read it (it is not extractable).
   try costs a new link and wins about once in a million. You type the code, not compare it, so a click cannot pass it.
   A wrong code three times ends the pairing.
 - **A known pair asks no code only when both sides know each other.** The browser saved the agent's key, and the agent
-  trusts the browser's key, which it does only on your word (`tabrika keys trust <fingerprint>`, after you say you typed
-  the code) and then skips the code only when started with `--skip-known-code`. What one side says it knows never takes a
+  trusts the browser's key, which it does only on your word (`tabrika pair typed`, or `tabrika keys trust <fingerprint>`, after
+  you say you typed the code) and then skips the code only when started with `--skip-known-code`. What one side says it knows never takes a
   code away from the other. A link thief that answered as your browser is never trusted, so it buys no silence later.
 - **A pairing is bound to its agent key.** The token file names the key that made it (`keyRef`) and the relay keeps the
   key's fingerprint in `pairings.json`; each later connection signs with that key and is refused with another key or with

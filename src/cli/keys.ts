@@ -7,8 +7,8 @@
 // line `{"key":"<SPKI base64url>","sig":"<base64url>"}` out, the signature over `tabrika-keys/1` ‖ `agent` ‖ the value,
 // checked here. `known-browsers.json`, beside the key file (in $TABRIKA_HOME with a signer), holds the browser keys this
 // agent met, `{fingerprint, key, trusted, since}`; a browser key is trusted only on the person's word, by
-// `tabrika keys trust <fingerprint>`. No key ever leaves this computer, and none is printed: `tabrika key` prints its
-// fingerprint.
+// `tabrika pair typed` for the pairing just made (src/cli/pair-steps.ts) or `tabrika keys trust <fingerprint>`. No key
+// ever leaves this computer, and none is printed: `tabrika key` prints its fingerprint.
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject, randomBytes, sign } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';

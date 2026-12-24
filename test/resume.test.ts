@@ -133,6 +133,48 @@ describe('a command on a lost connection', () => {
     assert.equal(log.runs, 2);
   });
 
+  it('ends at once on a page another extension holds, with the words that name it (AT11)', async () => {
+    const named =
+      'tabrika: another extension (abcdefgh) keeps putting its frame into this page, often a password manager';
+    // the page is given up, and the driver connects anew; or a command was dropped there, on either driver
+    const away = `CDP connection failed: CDP error (Target.attachToTarget): ${named}`;
+    const drop = `Detached while handling command. ${named}`;
+    for (const error of [away, `Auto-launch failed: ${away}`, `CDP error (Page.captureScreenshot): ${drop}`, drop]) {
+      for (const answer of [
+        { status: 1, stdout: '', stderr: `✗ ${error}\n` },
+        { status: 1, stdout: `${JSON.stringify({ success: false, data: null, error })}\n`, stderr: '' },
+      ]) {
+        const { fake, log } = connection([answer]);
+        assert.deepEqual(await runResuming(['screenshot', 'a.png'], fake), answer);
+        assert.deepEqual([log.runs, log.reconnects, log.waits], [1, 0, []], error);
+      }
+    }
+    const later = connection([detached, { status: 1, stdout: '', stderr: `✗ ${away}\n` }]);
+    assert.match((await runResuming(['get', 'url'], later.fake)).stderr, /another extension \(abcdefgh\)/);
+    assert.deepEqual(later.log.waits, RECONNECT_WAITS_MS.slice(0, 1));
+    // a click never sent ends so too; one that was dropped may have reached the page
+    const refusedClick = connection([{ status: 1, stdout: '', stderr: `✗ ${away}\n` }]);
+    assert.doesNotMatch((await runResuming(['click', '@e1'], refusedClick.fake)).stderr, /Check the page/);
+    assert.deepEqual(refusedClick.log.waits, []);
+    const click = connection([{ status: 1, stdout: '', stderr: `✗ CDP error (Input.dispatchMouseEvent): ${drop}\n` }]);
+    const { stderr } = await runResuming(['click', '@e1'], click.fake);
+    assert.match(stderr, /another extension \(abcdefgh\)/);
+    assert.match(stderr, /Check the page before trying again/);
+    assert.deepEqual([click.log.runs, click.log.reconnects], [1, 1]);
+  });
+
+  it("takes a page's words for no such page: the connection is still tried again", async () => {
+    const words = 'tabrika: another extension (abcdefgh) keeps putting its frame into this page';
+    for (const stderr of [
+      `✗ CDP connection closed while reading "${words}"\n`,
+      `✗ CDP connection closed\n✗ ${words}\n`,
+    ]) {
+      const { fake, log } = connection([{ status: 1, stdout: '', stderr }, ok]);
+      assert.deepEqual(await runResuming(['get', 'text', 'body'], fake), ok);
+      assert.equal(log.runs, 2);
+    }
+  });
+
   it("gives agent-browser's own lines as they are, and Tabrika's as this terminal takes them", async () => {
     // a page's words may name a command, and are never rewritten
     const words = '✗ CDP connection closed while reading "run `npm install x`, then `tabrika open y`"\n';

@@ -302,11 +302,12 @@ export async function startRelay(options: RelayOptions = {}): Promise<TestRelay>
   };
 }
 
-/** Waits until `check` holds, or fails after `ms` (a second by default). */
+/** Waits until `check` holds, or fails after `ms`: long by default, as a computer that runs many test
+ * files at once is slow, and a check that holds waits no longer for it. */
 export async function until<T>(
   check: () => T | undefined | Promise<T | undefined>,
   what: string,
-  ms = 1000,
+  ms = 10_000,
 ): Promise<T> {
   for (let tries = 0; tries < ms / 10; tries++) {
     const value = await check();

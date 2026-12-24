@@ -11,6 +11,11 @@ export const CONNECTION_LOST =
  * (`errorOf`): further on it may give a page's words, and a page can say "not connected" too. */
 const NOT_SENT =
   /^(?:Auto-launch failed: )?(?:CDP connection failed: .*(?:connection refused|server response: 503)|connection refused|(?:browser )?not connected|no browser is connected|server response: 503)/i;
+/** The extension's words on a page another extension keeps putting its frame into (extension/src/background.ts
+ * `keepsPutting`), after the browser's when a command was dropped there: the connection is there, and no other try gets
+ * past the frame. Read at the start of the error alone, like NOT_SENT. */
+const HELD =
+  /^(?:Auto-launch failed: )?(?:CDP connection failed: )?(?:CDP error \([\w.]+\): )?(Detached while handling command\. )?tabrika: another extension \([^)]*\) keeps putting its frame into this page/;
 /** Never run again by itself: some of its steps may have reached the page before one failed. */
 const BATCH = 'batch';
 /** How long each try waits before reconnecting. */
@@ -58,7 +63,7 @@ const lost = ({ status, stdout, stderr }: Result): boolean => status !== 0 && CO
 /** Runs the command, and on a lost connection reconnects and runs it again when that is safe: a command that only
  * reads or goes to an address, or one that never reached the page. A click or a key that may have reached it, and a
  * batch, is not repeated blindly: the agent gets its connection back and a word to check the page. A name the person
- * has not allowed is told so at once. */
+ * has not allowed is told so at once, and so is a page another extension holds. */
 export async function runResuming(argv: string[], connection: Connection): Promise<Result> {
   const command = argv.find((arg) => !arg.startsWith('-')) ?? '';
   const own = (line: string): string => connection.own?.(line) ?? line;
@@ -68,6 +73,8 @@ export async function runResuming(argv: string[], connection: Connection): Promi
     const why = await connection.notAllowed?.(result.stdout + result.stderr, tries + 1);
     if (why !== undefined) return { ...result, stderr: `${own(why)}\n` };
     const again = !argv.includes(BATCH) && (REPEATABLE.has(command) || NOT_SENT.test(errorOf(result)));
+    const held = HELD.exec(errorOf(result));
+    if (held !== null && (again || held[1] === undefined)) return result;
     await connection.sleep(wait);
     if (!(await connection.relayUp())) continue; // the relay is restarting: wait longer
     await connection.reconnect();

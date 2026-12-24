@@ -335,6 +335,7 @@ describe('the npm installer', () => {
       for (const file of [
         'dist/main.js',
         'dist/release.js',
+        'dist/usage.js',
         'package.json',
         'README.md',
         'LICENSE.md',
@@ -359,6 +360,64 @@ describe('the npm installer', () => {
       if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
     }
     assert.match(buildInstaller(ROOT, '9.9.9').problem ?? '', /declares .* not 9\.9\.9/);
+  });
+
+  it('says what install and guide take when asked for help, and looks at, makes and runs nothing', () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'tabrika-installer-help-')));
+    try {
+      // a home of its own, and Node lets it start no program and write nowhere else: an install that ran would stop here
+      const asked = (...args: string[]) => {
+        const home = mkdtempSync(join(top, 'home-'));
+        const ran = spawnSync(
+          process.execPath,
+          [
+            '--disable-warning=ExperimentalWarning',
+            '--permission',
+            '--allow-fs-read=*',
+            `--allow-fs-write=${home}`,
+            join(ROOT, 'installer/src/main.ts'),
+            ...args,
+          ],
+          {
+            encoding: 'utf8',
+            env: { HOME: home, TABRIKA_APP: join(home, 'app'), TABRIKA_PORT: '9', PATH: join(top, 'nothing') },
+            timeout: 20_000,
+          },
+        );
+        assert.deepEqual(readdirSync(home), [], args.join(' '));
+        return ran;
+      };
+      const usages = {
+        install: /^usage: tabrika install \[chrome\|brave\|edge\] \[--profile <folder>\]\n/,
+        guide: /^usage: tabrika guide\n/,
+      };
+      for (const [command, usage] of Object.entries(usages)) {
+        const said = asked(command, '--help');
+        assert.deepEqual([said.status, said.stderr], [0, ''], command);
+        assert.match(said.stdout, usage);
+        for (const same of [
+          [command, '-h'],
+          [command, 'brave', '--profile', 'Profile 1', '--help'],
+          ['help', command],
+        ])
+          assert.equal(asked(...same).stdout, said.stdout, same.join(' '));
+      }
+      // help alone stays the install guide, on a computer with no Tabrika
+      for (const alone of ['--help', '-h', 'help']) {
+        const guide = asked(alone);
+        assert.equal(guide.status, 0, `${alone}: ${guide.stderr}`);
+        assert.match(guide.stdout, /To install it \(an AI agent does steps/);
+      }
+      // the skill is Tabrika's own, not this package's: said as what is missing, with the line that says how to install
+      const skill = asked('--skill');
+      assert.deepEqual([skill.status, skill.stdout], [3, '']);
+      assert.match(skill.stderr, /^tabrika: the skill comes with an installed Tabrika/);
+      assert.ok(skill.stderr.trimEnd().endsWith(`npx --yes tabrika@${VERSION} guide`), skill.stderr);
+      // after `--` it is no question: an install then says what stops it here, before any change
+      assert.notEqual(asked('install', '--', '--help').status, 0);
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
   });
 
   it("builds with Node's own type stripping: the shebang kept, relative imports pointed at .js", () => {

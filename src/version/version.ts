@@ -13,6 +13,10 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const SHIPPED = /^(src|extension|skills|installer)\//;
 /** The pin of an install line, `npx --yes tabrika@<version>`; a tag such as `latest` is a pin that never matches. */
 const PIN = /(npx(?:\.cmd)? --yes tabrika@)([^\s`'"]+)/g;
+/** The skill's file, and the most bytes it may have: an agent reads all of it each time. Checked until SKILL_UNTIL. */
+const SKILL = 'skills/tabrika/SKILL.md';
+export const SKILL_MAX = 16_000;
+export const SKILL_UNTIL = '2027-06-30';
 /** The commit subjects a changelog lists: features, fixes and speed. */
 const LISTED = /^(feat|fix|perf)(\([^)]*\))?!?: (.+)$/;
 
@@ -112,10 +116,20 @@ export interface Release {
   pins?: Record<string, string>;
   /** The branch this change merges into: its version and the files the change touches. */
   base?: { packageJson: string; changed: string[] };
+  /** The day of the check, YYYY-MM-DD: today's when it is not given. */
+  today?: string;
 }
 
 /** What stops this tree from being a release: each line says what to do. */
-export function problems({ packageJson, manifest, installer, changelog, pins, base }: Release): string[] {
+export function problems({
+  packageJson,
+  manifest,
+  installer,
+  changelog,
+  pins,
+  base,
+  today = new Date().toISOString().slice(0, 10),
+}: Release): string[] {
   const version = declared(packageJson);
   const found: string[] = [];
   if (!SEMVER.test(version)) found.push(`package.json's version "${version}" is not major.minor.patch.`);
@@ -152,6 +166,12 @@ export function problems({ packageJson, manifest, installer, changelog, pins, ba
         `${file} says npx --yes tabrika@${other} and package.json ${version}: run \`pnpm run bump\` (never @latest).`,
       );
     }
+  }
+  const skill = Buffer.byteLength(pins?.[SKILL] ?? '');
+  if (skill > SKILL_MAX && today <= SKILL_UNTIL) {
+    found.push(
+      `${SKILL} is ${skill} bytes, more than ${SKILL_MAX}: say it in the command's help or errors, or in a file of references/.`,
+    );
   }
   const notes = section(changelog, version);
   if (notes === undefined) found.push(`CHANGELOG.md has no "## ${version}" section.`);

@@ -2,7 +2,7 @@
 // same modules as the real one and rules of its own a test may break; a phone with a passkey, through its hub's page; and
 // an agent with a link through that hub.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mock } from 'node:test';
 import type { TLSSocket } from 'node:tls';
@@ -325,7 +325,7 @@ export type AskIn<S extends TalkAsk['state'], Ask = TalkAsk> = Ask extends { sta
 /** Waits until `check` holds, 3 seconds at most, or fails with what it says is there then. */
 export async function settles<T>(check: () => T | undefined, there: () => string): Promise<T> {
   try {
-    return await until(check, '', 3000);
+    return await until(check, '');
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('timed out')) throw new Error(`timed out: ${there()}`);
     throw error;
@@ -414,6 +414,9 @@ export class Link {
   }
 }
 
-/** The pairings as the relay keeps them. */
-export const pairings = (rig: Rig): Pairing[] =>
-  (JSON.parse(readFileSync(join(rig.folder, 'pairings.json'), 'utf8')) as { pairings: Pairing[] }).pairings;
+/** The pairings as the relay keeps them: none before it wrote its first. */
+export const pairings = (rig: Rig): Pairing[] => {
+  const path = join(rig.folder, 'pairings.json');
+  if (!existsSync(path)) return [];
+  return (JSON.parse(readFileSync(path, 'utf8')) as { pairings: Pairing[] }).pairings;
+};

@@ -11,7 +11,8 @@ tabrika upload '#file' ./report.pdf     # puts the file in the form's file field
 tabrika done          # closes your tabs and ends your session
 ```
 
-Any agent-browser command works after `tabrika`. `tabrika download` replaces agent-browser's own, which refuses a
+`tabrika help <command>` or `tabrika <command> --help` explains each of Tabrika's own commands, and changes nothing;
+`tabrika --skill` prints what an agent should know, for the version you have. Any agent-browser command works after `tabrika`. `tabrika download` replaces agent-browser's own, which refuses a
 browser it did not launch: it follows the download the click starts in the agent's own tab (never one of yours),
 waits for the browser to save it where it saves every download, and copies the file to the path. The browser's copy
 stays in your downloads folder, like any download. `tabrika downloads` lists what the agent's tabs downloaded.
