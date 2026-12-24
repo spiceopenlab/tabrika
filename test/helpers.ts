@@ -13,6 +13,7 @@ import type { TLSSocket } from 'node:tls';
 import { isDeepStrictEqual } from 'node:util';
 import { WebSocket } from 'ws';
 import type {
+  Asker,
   Command,
   Event,
   KeyVerdict,
@@ -340,7 +341,9 @@ export class FakeExtension {
    * (undefined: the ask waits for `answerLocal`). Allow by default, so that tests about something else connect. */
   localAnswer: boolean | undefined = true;
   /** Each time the person was asked about a local agent (an allowed name is not asked again). */
-  readonly personAsked: { agent: string; all: boolean }[] = [];
+  readonly personAsked: { agent: string; all: boolean; asker?: Asker }[] = [];
+  /** The tools and folders the person allowed (0.28.0), each as its two parts in one text. */
+  readonly askersAllowed = new Set<string>();
   /** As a 0.11.0 extension does once its rules are set: each pairing with sites in a `pairings` list is held
    * (`grantHeld`). False stands for one that cannot hold them (no site access) or is older than 0.11.0. */
   holdsGrants = true;
@@ -455,7 +458,7 @@ export class FakeExtension {
       return;
     }
     if (request.op === 'localAsk' && !this.failures.has('localAsk')) {
-      this.send({ id: request.id, result: await this.localAsk(request.agent, request.all, request.ask !== false) });
+      this.send({ id: request.id, result: await this.localAsk(request) });
       return;
     }
     if (request.op === 'deviceHello' || request.op === 'deviceKnock') {
@@ -475,15 +478,19 @@ export class FakeExtension {
     this.send({ id: request.id, ...this.perform(request) });
   }
 
-  /** As the extension does: an allowed name (with every tab, when asked) at once, else the person's click; never asked
-   * (`ask` false), any other name is a no. */
-  private async localAsk(agent: string, all: boolean, ask: boolean): Promise<boolean> {
+  /** As the extension does: an allowed name (with every tab, when asked), or an allowed tool and folder, at once, else
+   * the person's click, which keeps the one it was about; never asked (`ask` false), any other is a no. The whole rule
+   * is the extension's own (test/local-asks.test.ts). */
+  private async localAsk({ agent, all, ask, asker }: Operations['localAsk']['request']): Promise<boolean> {
     const kept = this.localAllowed.get(agent);
     if (kept !== undefined && (!all || kept.all)) return true;
-    if (!ask) return false;
-    this.personAsked.push({ agent, all });
+    const about = all || asker === undefined ? undefined : `${asker.tool} ${asker.folder}`;
+    if (about !== undefined && this.askersAllowed.has(about)) return true;
+    if (ask === false) return false;
+    this.personAsked.push({ agent, all, ...(about === undefined || asker === undefined ? {} : { asker }) });
     const allow = this.localAnswer ?? (await new Promise<boolean>((resolve) => this.localWaiting.push(resolve)));
-    if (allow) this.localAllowed.set(agent, { all: all || kept?.all === true });
+    if (allow && about !== undefined) this.askersAllowed.add(about);
+    else if (allow) this.localAllowed.set(agent, { all: all || kept?.all === true });
     return allow;
   }
 

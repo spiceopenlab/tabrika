@@ -1,8 +1,11 @@
 // What each agent set on each of its tabs to change how the page looks (a phone or desktop format, a colour scheme, a
 // user agent), and the browser it works in, kept by the relay beyond the agent's connection and beyond a restart of the
 // relay: an agent that reconnects, by itself or after an update, finds its tabs as it left them, in the same browser. Only the look is kept: the domains an agent
-// turns on and its scripts belong to its connection, and a new connection sets them again.
+// turns on and its scripts belong to its connection, and a new connection sets them again. Kept with them: the tool and
+// folder each agent of this computer last said it works for (0.28.0), which the person's Allow is checked against.
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { askerIn } from '../../extension/src/pairing.ts';
+import type { Asker } from '../../extension/src/protocol.ts';
 import type { Params } from './cdp.ts';
 
 /** A command that set part of a tab's look, as the agent sent it. */
@@ -27,7 +30,13 @@ interface Saved {
   looks: Browsers;
   /** The browser each agent works in. */
   homes: Record<string, string>;
+  /** The tool and folder of each agent that told them, the last to change at the end; none before 0.28.0. */
+  askers: Record<string, Asker>;
 }
+
+/** How many agents' tools and folders are kept: past it the oldest goes, and that agent is asked by name until its next
+ * command, which tells them again. */
+const MOST_ASKERS = 500;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -54,6 +63,7 @@ export class Memory {
   private readonly file: string | undefined;
   private browsers: Browsers = dict();
   private homes: Record<string, string> = dict();
+  private askers: Record<string, Asker> = dict();
 
   /** Kept in `file` (the relay's folder, readable by this user only); without one, for this run only. */
   constructor(file?: string) {
@@ -64,6 +74,10 @@ export class Memory {
       if (isRecord(read) && isRecord(read.looks) && isRecord(read.homes)) {
         this.browsers = browsersOf(read.looks);
         this.homes = dict(read.homes as Record<string, string>);
+        for (const [agent, given] of Object.entries(isRecord(read.askers) ? read.askers : {})) {
+          const asker = askerIn(given);
+          if (asker !== undefined) this.askers[agent] = asker;
+        }
       }
     } catch {
       // none yet, or unreadable: start empty
@@ -78,6 +92,19 @@ export class Memory {
   setHome(agent: string, browser: string): void {
     if (this.homes[agent] === browser) return;
     this.homes[agent] = browser;
+    this.save();
+  }
+
+  /** The tool and folder the agent last told, if any. */
+  askerOf(agent: string): Asker | undefined {
+    return this.askers[agent];
+  }
+
+  /** The agent works for another tool or folder now, or for none. */
+  setAsker(agent: string, asker: Asker | undefined): void {
+    delete this.askers[agent];
+    if (asker !== undefined) this.askers[agent] = asker;
+    for (const oldest of Object.keys(this.askers).slice(0, -MOST_ASKERS)) delete this.askers[oldest];
     this.save();
   }
 
@@ -130,7 +157,8 @@ export class Memory {
     if (changed) this.save();
   }
 
-  /** The agent is done: its looks go, in every browser, and its browser. */
+  /** The agent is done: its looks go, in every browser, and its browser. Its tool and folder stay, for a tab that did
+   * not close to be closed by another `done`. */
   forgetAgent(agent: string): void {
     let changed = agent in this.homes;
     delete this.homes[agent];
@@ -146,7 +174,7 @@ export class Memory {
   private save(): void {
     if (this.file === undefined) return;
     const draft = `${this.file}.new`;
-    const kept: Saved = { looks: this.browsers, homes: this.homes };
+    const kept: Saved = { looks: this.browsers, homes: this.homes, askers: this.askers };
     writeFileSync(draft, `${JSON.stringify(kept)}\n`, { mode: 0o600 });
     renameSync(draft, this.file); // whole or not at all, should the relay stop mid-write
   }

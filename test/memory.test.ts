@@ -64,6 +64,35 @@ describe("the relay's memory of each agent's tabs", () => {
     assert.equal(new Memory(file).homeOf('a'), undefined);
   });
 
+  it('keeps the tool and folder each agent told last beyond a restart and beyond its end, until it tells another', () => {
+    const app = { tool: 'Claude Code', folder: '/w/app' };
+    const memory = new Memory(file);
+    memory.setAsker('a', { tool: 'Codex', folder: '/w/app' });
+    memory.setAsker('a', app);
+    memory.setAsker('b', app);
+    memory.forgetAgent('a');
+    assert.deepEqual([new Memory(file).askerOf('a'), new Memory(file).askerOf('b')], [app, app]);
+    memory.setAsker('a', undefined);
+    assert.equal(new Memory(file).askerOf('a'), undefined);
+    assert.equal(memory.askerOf('constructor'), undefined);
+    for (let n = 0; n < 500; n += 1) memory.setAsker(`many-${n}`, app);
+    assert.equal(new Memory(file).askerOf('b'), undefined, 'the oldest of more than 500 is asked by name');
+    assert.deepEqual(new Memory(file).askerOf('many-0'), app);
+  });
+
+  it('knows no tool nor folder from a file of before 0.28.0, or from one that names them wrong', () => {
+    const old = { looks: { Brave: { a: { 7: phone } } }, homes: { a: 'Brave' } };
+    writeFileSync(file, JSON.stringify(old));
+    const memory = new Memory(file);
+    assert.deepEqual([memory.askerOf('a'), memory.homeOf('a')], [undefined, 'Brave']);
+    assert.deepEqual(memory.of('Brave', 'a', 7), phone);
+    const askers = { a: { tool: 'Any', folder: '/w' }, b: 'x', c: { tool: 'Codex', folder: 'w' } };
+    writeFileSync(file, JSON.stringify({ ...old, askers }));
+    for (const agent of ['a', 'b', 'c']) assert.equal(new Memory(file).askerOf(agent), undefined, agent);
+    writeFileSync(file, JSON.stringify({ ...old, askers: [] }));
+    assert.equal(new Memory(file).homeOf('a'), 'Brave');
+  });
+
   it('starts empty from a missing or broken file', () => {
     assert.deepEqual(new Memory(file).of('Brave', 'a', 7), []);
     writeFileSync(file, '{not json');

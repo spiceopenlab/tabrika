@@ -23,7 +23,7 @@ import {
   SETTINGS,
 } from '../extension/src/home-view.ts';
 import * as pairingCode from '../extension/src/pairing.ts';
-import { ARM_MS, whenText } from '../extension/src/pairing.ts';
+import { ARM_MS, askerId, whenText } from '../extension/src/pairing.ts';
 import { asking, type Grants, INVOICE, inMinutes, NOW, PAIRINGS, RESEARCH, site, state } from './home-parts.ts';
 
 /** The page once it was given `given`, and the page after its asks' Allow turned on. */
@@ -66,11 +66,11 @@ describe('the home page', () => {
     assert.equal(view(shown(state({ pairings: PAIRINGS.slice(0, 1) }))).working?.stopAll, undefined);
   });
 
-  it('an agent of this computer has Stop too, which forgets it, and is not in the list of those allowed before', () => {
+  it('an agent of this computer has Stop too, and is not in the list of those allowed before while it works', () => {
     const local = { 'my-agent': { all: true }, 'idle-bot': { all: false } };
     const given = state({ pairings: PAIRINGS.slice(0, 1), atWork: ['my-agent', 'not-kept'], local });
     const page = view(shown(given));
-    const action = { kind: 'homeForget', what: 'local', which: 'my-agent' } as const;
+    const action = { kind: 'homeStopLocal', agent: 'my-agent' } as const;
     assert.deepEqual(
       page.working?.rows.slice(1).map(({ name, lines, stop }) => [name, lines, stop?.action]),
       [
@@ -86,17 +86,61 @@ describe('the home page', () => {
     const { model, send } = homePress(shown(given), action, NOW);
     assert.deepEqual(send, action);
     assert.equal(view(model).working?.rows[1]?.stop?.busy, true);
-    const after = homeRead(
-      model,
-      state({ pairings: PAIRINGS.slice(0, 1), local: { 'idle-bot': { all: false } } }),
-      NOW + 1,
-    );
+    const now = state({ pairings: PAIRINGS.slice(0, 1), local, stopped: ['my-agent'] });
+    const after = homeRead(model, now, NOW + 1);
     assert.equal(after.said, 'my-agent has stopped, and must ask again.');
+    assert.deepEqual(
+      view(after).known.map(({ name, text }) => [name, text]),
+      [
+        ['idle-bot', 'On this computer'],
+        ['my-agent', 'On this computer. You stopped it, so it asks again'],
+      ],
+    );
+    assert.equal(homeRead(shown(given), now, NOW + 1).said, '', 'one that leaves by itself is no news');
     const all = homePress(shown(given), { kind: 'homeStopAll' }, NOW).model;
     assert.deepEqual(
       view(all).working?.rows.map(({ stop }) => stop?.busy),
       [true, true, undefined],
     );
+  });
+
+  it('a tool in a folder is listed by both, at work or not, with its path and its Forget (0.28.0)', () => {
+    const app = { tool: 'Claude Code', folder: '/Users/someone/my-shop' };
+    const given = state({ atWork: ['tabrika-a', 'tabrika-b'], askers: [app], askerOf: () => app });
+    const page = view(shown(given));
+    assert.deepEqual(
+      page.working?.rows.map(({ name, lines, stop }) => [name, lines, stop?.action]),
+      ['tabrika-a', 'tabrika-b'].map((agent) => [
+        agent,
+        ['Claude Code in my-shop', 'On this computer'],
+        { kind: 'homeStopLocal', agent },
+      ]),
+    );
+    const which = askerId(app);
+    const [row] = page.known;
+    assert.deepEqual(
+      [row?.name, row?.text, row?.path, row?.what, row?.which, page.known.length],
+      ['Claude Code in my-shop', app.folder, app.folder, 'asker', which, 1],
+    );
+    const { model, send } = homePress(shown(given), { kind: 'homeForget', what: 'asker', which }, NOW);
+    assert.deepEqual(send, { kind: 'homeForget', what: 'asker', which });
+    assert.equal(view(model).known[0]?.forget.busy, true);
+    assert.equal(homeRead(model, state(), NOW + 1).said, 'Claude Code in my-shop is forgotten.');
+  });
+
+  it('shows any folder as plain text, a long one without its middle and its last folder whole (0.28.0)', () => {
+    const row = (folder: string) =>
+      view(shown(state({ askers: [{ tool: 'Codex', folder }] }))).known[0] ?? assert.fail('no row');
+    const odd = row('/w/<img src=x>');
+    assert.deepEqual([odd.name, odd.text, odd.path], ['Codex in <img src=x>', '/w/<img src=x>', '/w/<img src=x>']);
+    const turned = row('/w/a\u202egpj.app');
+    assert.deepEqual([turned.name, turned.text], ['Codex in a[U+202E]gpj.app', '/w/a[U+202E]gpj.app']);
+    const long = `/Users/someone/${'deep-folder/'.repeat(31)}the-last-folder`;
+    assert.ok(long.length >= 398);
+    const cut = row(long);
+    assert.ok(cut.text.length <= 80 && cut.text.startsWith('/Users/…/'), cut.text);
+    assert.ok(cut.text.endsWith('/the-last-folder'));
+    assert.equal(cut.path, long, 'the whole path is there for who asks for it');
   });
 
   it('the settings are a view of their own, with what waits for the person above them too', () => {

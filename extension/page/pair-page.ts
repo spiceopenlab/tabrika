@@ -23,6 +23,11 @@ const TONES = {
 } as const;
 
 const title = byId('title');
+/** The folder a tool of this computer asks for, whole, under the title. */
+const path = document.createElement('p');
+path.className = 'sp-mono';
+path.dir = 'ltr';
+title.after(path);
 const calls = byId('calls');
 const lead = byId('lead');
 const notice = byId('notice');
@@ -95,6 +100,7 @@ function put(element: HTMLElement, text: string | undefined): void {
 function render(): void {
   const view = logic.pageView(model);
   say(title, view.title);
+  drawPath(view.path);
   put(calls, view.calls);
   put(lead, view.lead);
   drawNotice(view);
@@ -128,6 +134,21 @@ function render(): void {
   if (focusKey !== '' && focusKey !== focusedFor) codeInput.focus();
   focusedFor = focusKey;
   document.title = `Tabrika: ${view.title}`;
+}
+
+/** A folder's whole path, as text: a long one takes the lines it needs. Each name in it stands apart, so that one written
+ * from right to left leaves the others in their place. */
+function drawPath(text = ''): void {
+  path.hidden = text === '';
+  if (path.textContent === text) return;
+  path.replaceChildren(
+    ...text.split(/([/\\])/).map((part) => {
+      if (part === '/' || part === '\\') return part;
+      const name = document.createElement('bdi');
+      name.textContent = part;
+      return name;
+    }),
+  );
 }
 
 /** The coloured box under the title. */

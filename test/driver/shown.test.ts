@@ -3,6 +3,7 @@
 // e2e-person.test.ts have the pages, and CI's machines draw as late as that.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import type { Message } from '../../src/driver/attached-tab.ts';
 import { capture } from '../../src/driver/capture.ts';
 import { Look } from '../../src/driver/emulation.ts';
 import { arrives } from '../../src/driver/input.ts';
@@ -82,6 +83,8 @@ describe('a page the browser draws late', () => {
     for (const [left, resets] of [
       [[900, 1200], 2],
       [[1280, 657], 0],
+      // a slow browser shows the page at the phone's own width first, and at the size it was left at only then
+      [[980, 1306, 900, 1200], 2],
       // the person made the window another size meanwhile
       [[1000, 500], 0],
     ] as const) {
@@ -94,8 +97,11 @@ describe('a page the browser draws late', () => {
         'Emulation.setDeviceMetricsOverride',
         { width: 300, height: 400, deviceScaleFactor: 3, mobile: true },
       ]);
-      size = left;
-      const sent = await look.unstuck(tab, look.size(tab));
+      size = left.slice(0, 2);
+      const sent: Message[] = [];
+      const back = look.restored(tab, look.size(tab), (message) => void sent.push(message), 300);
+      if (left.length > 2) setTimeout(() => (size = left.slice(2)), 80);
+      await back;
       assert.equal(sent.length, resets, left.join());
       if (resets > 0) assert.deepEqual([sent[0]?.[1].width, sent[0]?.[1].height], [1280, 657]);
     }

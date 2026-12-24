@@ -72,7 +72,9 @@ PowerShell, as above).
   (`[N]` is ref `@eN`), for what a snapshot does not list (a canvas, a chart); `mouse` acts at coordinates.
 - **MCP:** `tabrika mcp` serves the same commands as `browser_*` tools over stdio, on this computer only, with the
   `@modelcontextprotocol/sdk` (and zod, the schema library it requires); `tabrika mcp add claude` or `tabrika mcp add
-  codex` adds it to that tool. Each server is an agent of its own, and closes its tabs when it stops. A client of it may
+  codex` adds it to that tool. Each server is an agent of its own, and closes its tabs when it stops; your Allow for Claude
+  Code or Codex in the folder it runs in covers it too, and for any other client the browser asks at each start, unless you
+  give the server a name (`TABRIKA_AGENT`). A client of it may
   have no shell, so it gets the web and nothing of the computer: web addresses only, downloads into a new folder of the
   server's own, and from `browser_run` only page actions and reads, with no launch flag.
 - **Profiles:** each browser profile with Tabrika is a browser of its own, named by the account it is signed in to
@@ -140,12 +142,14 @@ itself. All of it is on one page (0.20.1), with **Settings** behind the link at 
 - **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it read-only**, how long
   it still waits, and the hub it came through when you have several. It stays at the top, over the settings too.
 - **Working now:** each paired agent, the sites it changes or reads, until when, the phone it was allowed from if it was,
-  and **Stop**, which ends it at once and closes its tabs. An agent on this computer shows while it drives a tab; its **Stop** forgets its name, so it must ask
-  you again. **Stop all**, from two agents on, stops every one of them.
+  and **Stop**, which ends it at once and closes its tabs. An agent on this computer shows while it drives a tab, with the
+  tool and the folder it works for. Its **Stop** ends its connection and leaves its tabs open, and it must ask you again,
+  by its name; the other agents of its folder go on. **Stop all**, from two agents on, stops every one of them.
 - **Who may ask to use this browser:** the agents on this computer, always, and each hub you saved, with its switch for
   this browser profile alone ([a meeting point of your own](meeting-point.md)).
-- **Allowed before:** the agents whose key you saved and the names you allowed on this computer that are not at work,
-  each with **Forget**.
+- **Allowed before:** the agents whose key you saved, the tools you allowed in a folder ("Claude Code in my-app", with the
+  folder's path under it), and the names you allowed on this computer that are not at work, each with **Forget**. A long
+  path is shown without its middle, and **Whole path** opens the rest.
 - **Settings:** a name for this browser (40 characters at most; this page and the phones you added show it, and no phone
   is told the account your browser is signed in to), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, **Phones and
   other browsers** (0.21.0; [how to add one](meeting-point.md)), and Tabrika's version.
@@ -157,17 +161,39 @@ The icon's badge says how many asks wait for you; with none, a dot while an agen
 
 ## A new agent on this computer: one click
 
-Agents on your own computer need no pairing, but the first time a name connects with the relay token, the browser asks
-you once: the extension opens its own page in a new tab, "A program on this computer wants to use your browser as
-claude-1", with **Allow** and **Refuse**, which answer a moment after the page shows. Until you click, the agent is
-answered `tabrika: allow claude-1 in the browser` and tries again; Refuse, or no answer in 2 minutes, refuses it, and
-that name is refused for 10 minutes with no new page. The browser asks about one name at a time: others wait their
-turn. A name that asks for every tab (`TABRIKA_TABS=all`) asks once more. Each browser profile keeps the names you
-allowed; the Tabrika icon's menu (right click) lists them with **Forget**, which also ends that name's connections at
-once, and a forgotten name asks again. Commands that do not drive the browser (`tabrika status`, `tabrika pairings`,
-`tabrika unpair`, `tabrika stop`, `tabrika meeting-point`) ask nothing. `tabrika done` and `tabrika downloads` ask
-nothing either, and work only for a name you allowed (or a live pairing's); for any other name they are refused, with
-the reason.
+Agents on your own computer need no pairing, but the browser asks you before it lets a new one in. For Claude Code and
+Codex it asks once for each project folder (0.28.0): the extension opens its own page in a new tab, "Claude Code wants to
+use your browser, in my-app", with the folder's whole path under it, and **Allow** and **Refuse**, which answer a moment
+after the page shows.
+
+**What Allow covers.** Every session of that tool in that folder, later ones and helper agents too, until you forget it.
+Another tool asks again, and so does another folder.
+
+- _The folder_ is the top folder of the git repository the agent works in, or the folder it works in when there is none. A
+  git worktree counts as its main repository. A repository inside another is a folder of its own.
+- _Asked by name instead:_ any other program, and any agent that works in your home folder, its Downloads, Desktop or
+  Documents, at the top of a disk or in a temporary folder, as one click there would cover too much. The page then says "A
+  program on this computer wants to use your browser as claude-1", and Allow covers that name alone, in any folder.
+- _Your own tabs_ are never part of it. An agent that wants them too (`TABRIKA_TABS=all`) asks once more, by its name, and
+  that Allow is for that name alone.
+
+**While you have not answered.** The agent is told `tabrika: allow Claude Code in my-app in the browser`, and runs its
+command again once you clicked. Refuse, or no answer in 2 minutes, refuses that tool in that folder (or that name) for 10
+minutes, with no new page. The browser asks one thing at a time: the others wait their turn.
+
+**To take it back.** **Forget**, on Tabrika's page or in its icon's menu (right click), ends every agent of that tool in
+that folder at once, and the next one asks. **Stop**, on Tabrika's page, is for one agent: its next command asks you again,
+by its name, while the others of the folder go on, and a Refuse then is for that agent alone. An agent can take another
+name, and the folder's Allow lets that one in: to keep them all out, choose Forget.
+
+Each browser profile keeps its own list, with at most 200 tools in a folder: past that, the one unused longest goes, and
+asks again. The names you allowed before 0.28.0 still work, and keep their Forget. An extension older than 0.28.0 asks by
+name.
+
+Commands that do not drive the browser (`tabrika status`, `tabrika pairings`, `tabrika unpair`, `tabrika stop`, `tabrika
+meeting-point`) ask nothing. `tabrika done` and `tabrika downloads` ask nothing either, and work only for an agent you
+allowed, by its folder or its name, one you stopped since among them (or a live pairing's); for any other they are refused,
+with the reason.
 
 ## When the connection drops
 

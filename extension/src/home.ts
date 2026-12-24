@@ -5,8 +5,8 @@
 import type { InviteEnd } from './device-invite.ts';
 import type { HeldGrant } from './grant-rules.ts';
 import type { KnownAgent } from './known-agents.ts';
-import type { LocalAgents, MessageSender } from './pairing.ts';
-import type { ExtensionMessage, HubChange, OsCheck, PairingItem, Site } from './protocol.ts';
+import { askerId, askerName, type LocalAgents, type MessageSender, sameAsker } from './pairing.ts';
+import type { Asker, ExtensionMessage, HubChange, OsCheck, PairingItem, Site } from './protocol.ts';
 
 // ---- what the page is given ----------------------------------------------------------------------------------------
 
@@ -35,8 +35,8 @@ export interface HomeAsk {
 }
 
 /** An agent at work: a live pairing, with its sites, its end and those whose first change was allowed; or a local agent
- * with a tab it drives now, which has no pairing (`kept`: the person allowed its name, so Stop is to forget it);
- * `hub`, as in `HomeAsk`; `device` (0.22.0): the device that allowed it, by its passkey's id, and its name then. */
+ * with a tab it drives now, which has no pairing (`kept`: the person allowed its name, or its tool and folder, and has
+ * not stopped it, so it has a Stop; `asker`, 0.28.0: the tool and folder it works for, when it told them); `hub`, as in `HomeAsk`; `device` (0.22.0): the device that allowed it, by its passkey's id, and its name then. */
 export type HomeAgent =
   | {
       kind: 'paired';
@@ -48,13 +48,15 @@ export type HomeAgent =
       hub?: string;
       device?: { credential: string; name: string };
     }
-  | { kind: 'local'; agent: string; all: boolean; kept: boolean };
+  | { kind: 'local'; agent: string; all: boolean; kept: boolean; asker?: Asker };
 
 /** An agent the person allowed before: a known key, with the hub it was first allowed through (the first saved one when
- * that is not known, or is gone), or a name on this computer (`all`: with every tab). */
+ * that is not known, or is gone); a tool in a folder of this computer (0.28.0), named by both; or a name on this
+ * computer (`all`: with every tab; `stopped`: the person stopped it since, and it asks again). */
 export type HomeKnown =
   | { kind: 'key'; fingerprint: string; name: string; since: string; hub?: string }
-  | { kind: 'local'; name: string; all: boolean };
+  | { kind: 'asker'; name: string; asker: Asker }
+  | { kind: 'local'; name: string; all: boolean; stopped?: true };
 
 /** A phone or another browser added to a hub that is on here (0.21.0). `here`: whether this profile holds it, was not
  * asked yet, or said no. `addedIn`: the browser it was added in, as the relay names it, and `used` (0.22.0): when it was
@@ -143,6 +145,11 @@ export interface HomeParts {
   /** The owners of the tabs an agent drives now. */
   atWork: readonly string[];
   local: LocalAgents;
+  /** The tools and folders the person allowed (0.28.0), the names they stopped since, and the tool and folder a name asked
+   * with last; each absent for none. */
+  askers?: readonly Asker[];
+  stopped?: readonly string[];
+  askerOf?: (agent: string) => Asker | undefined;
   saved: readonly Pick<KnownAgent, 'fingerprint' | 'name' | 'since' | 'hub'>[];
   hubs: HomeHub[];
   devices: HomeDevices;
@@ -201,6 +208,7 @@ export function homeState(
   // a pairing that just ended still owns its tabs while they close: its agent is not one of this computer's
   const ofPairings = new Set([...parts.pairings, ...parts.grants].map(({ agent }) => agent));
   const local = up ? [...new Set(parts.atWork)].filter((agent) => !ofPairings.has(agent)).sort(byText) : [];
+  const { askers = [], stopped = [] } = parts;
   const keptLocal = (agent: string): { all: boolean } | undefined =>
     Object.hasOwn(parts.local, agent) ? parts.local[agent] : undefined;
   const known: HomeKnown[] = [
@@ -208,7 +216,15 @@ export function homeState(
       const through = listed(hub);
       return { kind: 'key', fingerprint, name, since, ...(through.hub === undefined ? listed(hubs[0]?.id) : through) };
     }),
-    ...Object.entries(parts.local).map(([name, { all }]): HomeKnown => ({ kind: 'local', name, all })),
+    ...askers.map((asker): HomeKnown => ({ kind: 'asker', name: askerName(asker), asker })),
+    ...Object.entries(parts.local).map(
+      ([name, { all }]): HomeKnown => ({
+        kind: 'local',
+        name,
+        all,
+        ...(stopped.includes(name) ? { stopped: true } : {}),
+      }),
+    ),
   ];
   return {
     link,
@@ -220,14 +236,17 @@ export function homeState(
       ...paired.sort((a, b) =>
         a.kind === 'paired' && b.kind === 'paired' ? byText(a.until, b.until) || byText(a.pairing, b.pairing) : 0,
       ),
-      ...local.map(
-        (agent): HomeAgent => ({
+      ...local.map((agent): HomeAgent => {
+        const asker = parts.askerOf?.(agent);
+        const byAsker = askers.some((each) => sameAsker(each, asker));
+        return {
           kind: 'local',
           agent,
           all: keptLocal(agent)?.all === true,
-          kept: keptLocal(agent) !== undefined,
-        }),
-      ),
+          kept: !stopped.includes(agent) && (byAsker || keptLocal(agent) !== undefined),
+          ...(asker === undefined ? {} : { asker }),
+        };
+      }),
     ],
     known: known.sort((a, b) => byText(a.name, b.name) || byText(a.kind, b.kind)),
     ...(hubs.length === 0 ? {} : { devices: parts.devices }),
@@ -280,11 +299,14 @@ export type HomeAction =
   /** `until`: the end of the ask the person saw, which tells it from a later one of the same agent and site. */
   | { kind: 'homeAnswer'; pairing: string; site: string; until: string; allow: boolean }
   | { kind: 'homeStop'; pairing: string }
+  /** One agent of this computer (0.28.0): it must ask again, whatever its tool and folder may do. */
+  | { kind: 'homeStopLocal'; agent: string }
   /** Every agent at work in this profile, those of this computer too. */
   | { kind: 'homeStopAll' }
   /** Switches a hub on or off in this profile (0.20.0). */
   | { kind: 'homeHub'; hub: string; on: boolean }
-  | { kind: 'homeForget'; what: 'key' | 'local'; which: string }
+  /** `which`: a known agent's key's fingerprint, a tool and folder's `askerId` (pairing.ts), or a name. */
+  | { kind: 'homeForget'; what: HomeKnown['kind']; which: string }
   | { kind: 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
 
@@ -316,7 +338,8 @@ export type HomeMessage = { kind: 'home' } | HomeAction | HubAction | DeviceActi
 export function homeMessage(message: unknown): HomeMessage | undefined {
   if (typeof message !== 'object' || message === null) return undefined;
   const parts = message as Record<string, unknown>;
-  const { kind, pairing, site, until, allow, what, which, on, name, hub, host, code, knock, credential, stop } = parts;
+  const { kind, pairing, site, until, allow, what, which, on, name, hub, host, code, knock, credential, stop, agent } =
+    parts;
   switch (kind) {
     case 'home':
     case 'homeStopAll':
@@ -353,8 +376,12 @@ export function homeMessage(message: unknown): HomeMessage | undefined {
         : undefined;
     case 'homeStop':
       return typeof pairing === 'string' ? { kind, pairing } : undefined;
+    case 'homeStopLocal':
+      return typeof agent === 'string' ? { kind, agent } : undefined;
     case 'homeForget':
-      return (what === 'key' || what === 'local') && typeof which === 'string' ? { kind, what, which } : undefined;
+      return (what === 'key' || what === 'asker' || what === 'local') && typeof which === 'string'
+        ? { kind, what, which }
+        : undefined;
     case 'homeCheck':
       return typeof on === 'boolean' ? { kind, on } : undefined;
     case 'homeName':
@@ -369,7 +396,9 @@ export type HomeStep =
   | { answer: { pairing: string; site: string; until: string; allow: boolean } }
   | { send: Extract<ExtensionMessage, { event: 'pairEnd' }> }
   | { forgetKey: string }
+  | { forgetAsker: string }
   | { forgetLocal: string }
+  | { stopLocal: string }
   | { check: boolean }
   | { hub: string; on: boolean }
   | { name: string };
@@ -383,16 +412,18 @@ export type HubResult = HomeResult | { why: string };
  * another device's than the page showed (`look`), which the person reads before the next click. */
 export type DeviceResult = HubResult | 'partial' | 'wrong' | 'look';
 
+/** What tells an agent allowed before from every other of its kind: what its Forget names. */
+export const whichOf = (each: HomeKnown): string =>
+  each.kind === 'key' ? each.fingerprint : each.kind === 'asker' ? askerId(each.asker) : each.name;
+
 /** The plan of a click, read against how things stand now and never against what the page showed: an ask answered
  * elsewhere, a pairing that ended under the click or an agent forgotten already gives nothing to do. */
 export function homePlan(action: HomeAction, state: HomeState): HomeStep[] | Exclude<HomeResult, 'done'> {
   if (action.kind === 'homeName') return [{ name: action.name }];
   if (action.kind === 'homeForget') {
     const { what, which } = action;
-    if (
-      !state.known.some((each) => (each.kind === 'key' ? each.fingerprint : each.name) === which && each.kind === what)
-    )
-      return 'gone';
+    if (!state.known.some((each) => each.kind === what && whichOf(each) === which)) return 'gone';
+    if (what === 'asker') return [{ forgetAsker: which }];
     return [what === 'key' ? { forgetKey: which } : { forgetLocal: which }];
   }
   if (action.kind === 'homeHub') {
@@ -417,10 +448,14 @@ export function homePlan(action: HomeAction, state: HomeState): HomeStep[] | Exc
     const steps = stopSteps(pairingsOf(state).filter(({ pairing }) => pairing === action.pairing));
     return steps.length === 0 ? 'gone' : steps;
   }
-  // an agent of this computer has no pairing to end: it stops once its name is forgotten, and must ask again
+  // an agent of this computer has no pairing to end: its connections do, and it must ask again
   const local = state.working.flatMap((each): HomeStep[] =>
-    each.kind === 'local' && each.kept ? [{ forgetLocal: each.agent }] : [],
+    each.kind === 'local' && each.kept ? [{ stopLocal: each.agent }] : [],
   );
+  if (action.kind === 'homeStopLocal') {
+    const steps = local.filter((step) => 'stopLocal' in step && step.stopLocal === action.agent);
+    return steps.length === 0 ? 'gone' : steps;
+  }
   const steps = [...stopSteps(pairingsOf(state)), ...local];
   return steps.length === 0 ? 'gone' : steps;
 }

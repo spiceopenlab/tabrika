@@ -25,6 +25,9 @@ export type PairingEvent = Extract<
   { event: 'pairOpened' | 'pairAnswer' | 'pairEnd' | 'grantHeld' | 'grantLost' }
 >;
 
+/** The person stopped or forgot a local agent, or forgot a tool in a folder (0.28.0), in this browser. */
+export type LocalEvent = Extract<Event, { event: 'forgetLocal' | 'forgetAsker' }>;
+
 /** A download that started in an agent's own tab (never one of the person's): `tabrika download` waits for it. */
 export interface Download {
   /** Chrome's guid of the download. */
@@ -165,8 +168,14 @@ export class Browser {
   /** The live pairing of this agent name, if it has one (relay.ts): a download its tab starts is that pairing's. */
   pairingOf: (agent: string) => string | undefined = () => undefined;
 
-  /** Where the relay hears that the person forgot a local agent name in this browser (relay.ts). */
-  onForgetLocal: (agent: string) => void = () => {};
+  /** The local agent names the person had stopped in it when it connected (0.28.0). */
+  get stopped(): readonly string[] {
+    return this.link.stopped;
+  }
+
+  /** Where the relay hears that the person stopped or forgot a local agent in this browser, or forgot a tool in a folder
+   * (local-asks.ts). */
+  onLocal: (event: LocalEvent) => void = () => {};
 
   /** Why a page in an agent's tab may not open this address through the new-tab guard, or undefined (relay.ts: a paired
    * agent opens no local or private network address). */
@@ -619,7 +628,8 @@ export class Browser {
         this.onPairing(event);
         break;
       case 'forgetLocal':
-        this.onForgetLocal(event.agent);
+      case 'forgetAsker':
+        this.onLocal(event);
         break;
       case 'hello':
         break;

@@ -29,15 +29,14 @@ const CLI = fileURLToPath(new URL('../cli/main.ts', import.meta.url));
 /** How long closing the tabs may take before the server exits anyway. */
 const DONE_MS = 20_000;
 
-const ENV = cliEnvironment(process.env, AGENT);
-
-function run(args: string[]): Promise<Result> {
+function run(args: string[], client?: string): Promise<Result> {
+  const env = cliEnvironment(process.env, AGENT, client);
   return new Promise((resolve) => {
     // Never a console window on Windows for a tool's call, and never a shell.
     const child = spawn(
       process.execPath,
       [CLI, ...args],
-      spawnOptions({ env: ENV, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'] }),
+      spawnOptions({ env, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'] }),
     );
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];

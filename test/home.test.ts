@@ -9,9 +9,10 @@ import {
   homeMessage,
   homePlan,
   homeSender,
+  whichOf,
 } from '../extension/src/home.ts';
-import { HOME_ITEM, menuItems } from '../extension/src/pairing.ts';
-import { AGENT_TAB, events, HOME, ID, OWN_TAB, pass, settled, startWorker, type Worker } from './fake-worker.ts';
+import { askerId, HOME_ITEM, menuItems } from '../extension/src/pairing.ts';
+import { AGENT_TAB, events, HOME, ID, OWN_TAB, PAIR, pass, settled, startWorker, type Worker } from './fake-worker.ts';
 import { asking, type Grants, INVOICE, inMinutes, MINUTE, NOW, PAIRINGS, RESEARCH, site, state } from './home-parts.ts';
 
 // ---- the state -----------------------------------------------------------------------------------------------------
@@ -83,6 +84,61 @@ describe('what the home page is given', () => {
         { kind: 'local', agent: 'other-agent', all: false, kept: false },
       ],
     );
+  });
+});
+
+describe('the tools in a folder on the home page (0.28.0)', () => {
+  const app = { tool: 'Claude Code', folder: '/w/app' };
+  const codex = { tool: 'Codex', folder: '/w/app' };
+  const told: Record<string, typeof app> = { 'tabrika-a': app, 'tabrika-b': app, 'codex-a': codex, 'by-name': codex };
+  const given = {
+    atWork: ['tabrika-a', 'tabrika-b', 'codex-a', 'by-name', 'halted'],
+    askers: [app],
+    askerOf: (agent: string) => told[agent],
+    local: { 'by-name': { all: false }, halted: { all: false } },
+    stopped: ['tabrika-b', 'halted'],
+  };
+
+  it('an agent at work can be stopped when its name or its tool and folder is allowed, and it is not stopped yet', () => {
+    const { working } = state(given);
+    assert.deepEqual(
+      working.map((each) => each.kind === 'local' && [each.agent, each.kept, each.asker]),
+      [
+        ['by-name', true, codex],
+        ['codex-a', false, codex],
+        ['halted', false, undefined],
+        ['tabrika-a', true, app],
+        ['tabrika-b', false, app],
+      ],
+    );
+  });
+
+  it('are listed with the names allowed before, which say when they were stopped since', () => {
+    assert.deepEqual(state(given).known, [
+      { kind: 'asker', name: 'Claude Code in app', asker: app },
+      { kind: 'local', name: 'by-name', all: false },
+      { kind: 'local', name: 'halted', all: false, stopped: true },
+    ]);
+  });
+
+  it('Stop is for one name, and Forget for the tool in its folder', () => {
+    const now = state(given);
+    assert.deepEqual(homePlan({ kind: 'homeStopLocal', agent: 'tabrika-a' }, now), [{ stopLocal: 'tabrika-a' }]);
+    for (const agent of ['codex-a', 'tabrika-b', 'idle-bot'])
+      assert.equal(homePlan({ kind: 'homeStopLocal', agent }, now), 'gone', agent);
+    assert.deepEqual(homePlan({ kind: 'homeStopAll' }, now), [{ stopLocal: 'by-name' }, { stopLocal: 'tabrika-a' }]);
+    const forget = (asker: typeof app) => ({ kind: 'homeForget', what: 'asker', which: askerId(asker) }) as const;
+    assert.deepEqual(homePlan(forget(app), now), [{ forgetAsker: askerId(app) }]);
+    assert.equal(homePlan(forget(codex), now), 'gone');
+    assert.deepEqual(homeMessage(forget(app)), forget(app));
+    assert.deepEqual(homeMessage({ kind: 'homeStopLocal', agent: 'a', more: 1 }), {
+      kind: 'homeStopLocal',
+      agent: 'a',
+    });
+    assert.equal(homeMessage({ kind: 'homeStopLocal' }), undefined);
+    const away = state({ ...given, link: 'down' });
+    assert.equal(homePlan({ kind: 'homeStopLocal', agent: 'tabrika-a' }, away), 'down');
+    assert.deepEqual(homePlan(forget(app), away), [{ forgetAsker: askerId(app) }], 'the browser keeps it itself');
   });
 });
 
@@ -179,7 +235,7 @@ describe('what a click on the home page does', () => {
     assert.deepEqual(homePlan({ kind: 'homeStopAll' }, now), ended, 'a name allowed that is not at work is kept');
     const local = { 'my-agent': { all: false }, 'idle-bot': { all: false } };
     const both = state({ pairings: PAIRINGS, atWork: ['my-agent', 'not-kept'], local });
-    assert.deepEqual(homePlan({ kind: 'homeStopAll' }, both), [...ended, { forgetLocal: 'my-agent' }]);
+    assert.deepEqual(homePlan({ kind: 'homeStopAll' }, both), [...ended, { stopLocal: 'my-agent' }]);
   });
 
   it('an ask answered elsewhere, a pairing that ended, an agent forgotten already: nothing to do', () => {
@@ -376,7 +432,7 @@ describe('the background with its home page', () => {
     ]);
     const { known: list } = (await worker.ask({ kind: 'home' })) as HomeState;
     for (const each of list) {
-      const which = each.kind === 'key' ? each.fingerprint : each.name;
+      const which = whichOf(each);
       assert.equal(await worker.ask({ kind: 'homeForget', what: each.kind, which }), 'done', which);
       assert.equal(await worker.ask({ kind: 'homeForget', what: each.kind, which }), 'gone', which);
     }
@@ -384,7 +440,7 @@ describe('the background with its home page', () => {
     assert.deepEqual(((await worker.ask({ kind: 'home' })) as HomeState).known, []);
   });
 
-  it('an agent of this computer is at work while it drives a tab, and Stop all forgets it, as its Stop does', async () => {
+  it('an agent of this computer is at work while it drives a tab, and Stop all stops it, as its Stop does', async () => {
     const worker = await startWorker({ local: { localAgents: { 'my-agent': { all: false } } } });
     worker.tabs.push({ id: 8, groupId: 5, windowId: 1, url: 'https://example.com/' });
     worker.stored.local.owners = { 8: { agent: 'my-agent', groupId: 5 } };
@@ -395,12 +451,69 @@ describe('the background with its home page', () => {
     assert.deepEqual(await working(), [{ kind: 'local', agent: 'my-agent', all: false, kept: true }]);
     assert.equal(worker.badge(), BADGE_DOT);
     assert.equal(await worker.ask({ kind: 'homeStopAll' }), 'done');
-    assert.deepEqual(events(worker, 'forgetLocal'), [{ event: 'forgetLocal', agent: 'my-agent' }]);
+    assert.deepEqual(events(worker, 'forgetLocal'), [{ event: 'forgetLocal', agent: 'my-agent', stop: true }]);
+    assert.deepEqual(worker.stored.local.localStopped, ['my-agent']);
     assert.deepEqual(events(worker, 'pairEnd'), []);
     assert.equal(await worker.ask({ kind: 'homeStopAll' }), 'gone');
     await worker.relay({ op: 'detach', tabId: 8 });
     assert.deepEqual(await working(), []);
     assert.equal(worker.badge(), '');
+  });
+
+  it('two agents of one folder: Stop is for the one it is on, Forget for both, here and in the menu', async () => {
+    const app = { tool: 'Claude Code', folder: '/w/app' };
+    const worker = await startWorker({ local: { localAskers: [app] } });
+    for (const [id, agent] of [
+      [8, 'tabrika-a'],
+      [9, 'tabrika-b'],
+    ] as const) {
+      worker.tabs.push({ id, groupId: 5, windowId: 1, url: 'https://example.com/' });
+      worker.stored.local.owners = { ...(worker.stored.local.owners as object), [id]: { agent, groupId: 5 } };
+    }
+    await worker.list([]);
+    const asks = (agent: string, more = {}) =>
+      worker.request({ op: 'localAsk', agent, all: false, asker: app, ...more });
+    for (const agent of ['tabrika-a', 'tabrika-b']) assert.equal(await asks(agent), true, 'by their folder');
+    for (const tabId of [8, 9]) await worker.relay({ op: 'attach', tabId });
+    const home = async () => (await worker.ask({ kind: 'home' })) as HomeState;
+    const row = (agent: string, kept: boolean) => ({ kind: 'local', agent, all: false, kept, asker: app });
+    assert.deepEqual((await home()).working, [row('tabrika-a', true), row('tabrika-b', true)]);
+
+    assert.equal(await worker.ask({ kind: 'homeStopLocal', agent: 'tabrika-a' }), 'done');
+    assert.deepEqual(events(worker, 'forgetLocal'), [{ event: 'forgetLocal', agent: 'tabrika-a', stop: true }]);
+    assert.deepEqual((await home()).working, [row('tabrika-a', false), row('tabrika-b', true)]);
+    assert.equal(await asks('tabrika-b'), true, 'the other goes on');
+    assert.equal(await asks('tabrika-a', { ask: false }), false, 'the stopped one is not served');
+    assert.equal(await asks('tabrika-a', { ask: false, ending: true }), true, 'it may still end its session');
+    const pages = () => worker.tabs.filter(({ url }) => url === PAIR).map(({ id }) => id);
+    assert.deepEqual(pages(), []);
+    void worker.relay({ id: 77, op: 'localAsk', agent: 'tabrika-a', all: false, asker: app });
+    await settled();
+    const [page = 0] = pages();
+    const from = { id: ID, url: PAIR, frameId: 0, tab: { id: page } };
+    assert.equal(await worker.ask({ kind: 'pairAnswer', allow: false }, from), true, 'it opened a page, refused here');
+    await settled();
+    assert.equal(worker.sent.find(({ id }) => id === 77)?.result, false);
+    assert.equal(await asks('tabrika-b'), true, 'which stops no other');
+    assert.equal(await worker.ask({ kind: 'homeStopAll' }), 'done');
+    assert.deepEqual(events(worker, 'forgetLocal').at(-1), { event: 'forgetLocal', agent: 'tabrika-b', stop: true });
+    assert.deepEqual(
+      (await home()).known,
+      [{ kind: 'asker', name: 'Claude Code in app', asker: app }],
+      'still allowed',
+    );
+
+    const forget = { kind: 'homeForget', what: 'asker', which: askerId(app) };
+    assert.equal(await worker.ask(forget), 'done');
+    assert.deepEqual(events(worker, 'forgetAsker'), [{ event: 'forgetAsker', asker: app }]);
+    assert.deepEqual([(await home()).known, await worker.ask(forget)], [[], 'gone']);
+    assert.equal(await asks('tabrika-c', { ask: false }), false, 'the next one asks');
+  });
+
+  it('tells the relay which names are stopped when it connects, and nothing when none is', async () => {
+    const stopped = await startWorker({ local: { localStopped: ['tabrika-a', 'not a name', 3] } });
+    assert.deepEqual(events(stopped, 'hello')[0]?.stopped, ['tabrika-a']);
+    assert.ok(!('stopped' in (events(await startWorker(), 'hello')[0] ?? {})));
   });
 
   it('tells an open page when something changed, and only then', async () => {

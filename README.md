@@ -15,8 +15,9 @@ Windows 10 and 11.
   an agent's tab is the active one opens outside the group.
 - **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
   Chrome gives a hidden tab. The page believes it has focus; your own tabs are never touched.
-- **No prompt per run:** you load the extension once. The first time an agent uses your browser, click **Allow**; an agent
-  elsewhere asks by a link you allow ([Pairing](#pairing), below).
+- **No prompt per run:** you load the extension once. Click **Allow** once for Claude Code or Codex in a project folder, and
+  its next sessions there ask nothing; any other agent asks once by its name. An agent elsewhere asks by a link you allow
+  ([Pairing](#pairing), below).
 - **Many agents at once:** each agent has its own tabs and its own session.
 
 ## How it works
@@ -52,7 +53,7 @@ brew install git node agent-browser
 1. **Install.** This line first checks the Mac and says at once all that is missing:
 
    ```sh
-   npx --yes tabrika@0.27.0 install chrome
+   npx --yes tabrika@0.28.1 install chrome
    ```
 
 2. **Make the clicks it shows** on the browser's extensions page: turn on **Developer mode**, and leave it on; click **Load
@@ -76,7 +77,7 @@ npm.cmd install --global agent-browser
 1. **Install.** This line first checks the PC and says at once all that is missing:
 
    ```powershell
-   npx.cmd --yes tabrika@0.27.0 install chrome
+   npx.cmd --yes tabrika@0.28.1 install chrome
    ```
 
 2. **Make the clicks it shows** in the browser: type `chrome://extensions` in the address bar; turn on **Developer mode**,
@@ -92,7 +93,7 @@ to remove it.
 
 Give this to a coding agent (Claude Code, Codex, any agent with a shell), on a Mac or on Windows:
 
-> Install Tabrika on this computer: run `npx --yes tabrika@0.27.0 guide` (`npx.cmd` for `npx` in PowerShell) and follow
+> Install Tabrika on this computer: run `npx --yes tabrika@0.28.1 guide` (`npx.cmd` for `npx` in PowerShell) and follow
 > what it prints. Ask me before you install anything else, tell me the clicks to make in the browser, and wait for them.
 
 The guide installs nothing: it prints the steps for this computer, with its own folders.
@@ -117,8 +118,10 @@ Any agent-browser command works after `tabrika`. In PowerShell the command is `t
 `tabrika.cmd click '@e3'` ([more](docs/use.md#in-powershell)). When `tabrika` is not found, open a new terminal; on a Mac,
 `~/.local/bin` must be on your PATH ([the line that adds it](docs/install-macos.md#the-command-on-the-path)).
 
-- **A new agent asks once.** The first time a name uses your browser, a tab asks you: click **Allow** within 2 minutes, then
-  the agent runs its command again. The Tabrika icon's menu forgets a name.
+- **One Allow for a tool in a folder.** The first time, a tab asks you, "Claude Code wants to use your browser, in my-app":
+  click **Allow** within 2 minutes, then the agent runs its command again. Every session of that tool in that folder is
+  then let in, until you choose **Forget** on Tabrika's page or in its icon's menu. It never covers your own tabs. [What
+one Allow covers](docs/use.md#a-new-agent-on-this-computer-one-click).
 - **Who is at work, and Stop:** click the Tabrika icon.
 - **Several browsers or profiles:** `TABRIKA_BROWSER` picks one, by any part of its name that only it has.
 
@@ -161,10 +164,11 @@ relay each prove they hold the token on before any message passes; [SECURITY.md]
 opened; with `TABRIKA_TABS=all`, every tab. That includes reading the page, any cookie a page script can read, and
 from 0.16.0 the browser's cookies and site data through DevTools, with no value for a sign-in (`HttpOnly`) cookie.
 These defaults are kept by the `tabrika` command and the MCP server, not against a program that holds the token: it
-can ask for every tab. What it cannot do without you is use a name the browser profile has not allowed: a new name, and
-a name's first ask for every tab, wait for your click on the extension's own page ([Use](#use), above). A name you allowed is
-answered at once, so a program that can read the token could still use a name you allowed for another; Forget it from
-the Tabrika icon's menu. Through the `tabrika` command an agent may open local `file:`
+can ask for every tab. What it cannot do without you is come as something the browser profile has not allowed: a tool in a
+new folder, a new name, and a name's first ask for every tab wait for your click on the extension's own page ([Use](#use),
+above). What you allowed is answered at once, and the tool, the folder and the name are what the program says of itself,
+not proven: one that can read the token could say it is a tool in a folder you allowed. Forget what you no longer use, on
+Tabrika's page or in its icon's menu. Through the `tabrika` command an agent may open local `file:`
 pages and upload any file you can read, as an agent with a shell could; the MCP server's agents reach only the web.
 
 **What the relay runs, refuses or ignores**, whatever the agent asks:

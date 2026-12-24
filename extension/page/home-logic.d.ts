@@ -11,9 +11,10 @@ export type Model = { readonly said: string; readonly trouble?: string };
 export type Action =
   | { kind: 'homeAnswer'; pairing: string; site: string; until: string; allow: boolean }
   | { kind: 'homeStop'; pairing: string }
+  | { kind: 'homeStopLocal'; agent: string }
   | { kind: 'homeStopAll' }
   | { kind: 'homeHub'; hub: string; on: boolean }
-  | { kind: 'homeForget'; what: 'key' | 'local'; which: string }
+  | { kind: 'homeForget'; what: 'key' | 'asker' | 'local'; which: string }
   | { kind: 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
 
@@ -41,14 +42,15 @@ export interface Agent {
   name: string;
   until?: string;
   lines: string[];
-  stop?: Button & { action: Extract<Action, { kind: 'homeStop' | 'homeForget' }> };
+  stop?: Button & { action: Extract<Action, { kind: 'homeStop' | 'homeStopLocal' }> };
 }
 
 export interface Known {
   key: string;
   name: string;
   text: string;
-  what: 'key' | 'local';
+  path?: string;
+  what: 'key' | 'asker' | 'local';
   which: string;
   forget: Button;
 }

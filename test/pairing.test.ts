@@ -13,6 +13,8 @@ import * as pageCode from '../extension/src/pairing.ts';
 import {
   ACCESS_ITEM,
   ARM_MS,
+  askerId,
+  askersIn,
   askText,
   CONSENT_PAGE,
   cardAllowed,
@@ -24,6 +26,7 @@ import {
   endedBy,
   endItems,
   firstChoice,
+  forgotAsker,
   forgotBy,
   forgotKey,
   fromConsentPage,
@@ -455,6 +458,51 @@ describe("the extension's link check and menu", () => {
     assert.equal(localAllowed(kept, 'toString', false), false);
     assert.equal(localAllowed(kept, 'new-one', false), false);
   });
+
+  it('reads the tools and folders kept in storage, each once, and nothing that is neither (0.28.0)', () => {
+    const app = { tool: 'Claude Code', folder: '/w/app' };
+    const codex = { tool: 'Codex', folder: '/w/app' };
+    const stored = [
+      app,
+      { ...codex, more: 1 },
+      null,
+      'x',
+      { tool: 'Other', folder: '/w' },
+      { ...app },
+      { folder: '/w' },
+    ];
+    assert.deepEqual(askersIn(stored), [app, codex]);
+    for (const other of [undefined, null, {}, 'x']) assert.deepEqual(askersIn(other), []);
+  });
+
+  it('gives each tool in a folder a Forget in the menu, with its path when two folders have one name', () => {
+    const now = new Date(2026, 11, 19, 9, 0);
+    const askers = [
+      { tool: 'Codex', folder: '/w/app' },
+      { tool: 'Claude Code', folder: '/w/two/app' },
+      { tool: 'Claude Code', folder: '/w/one/app' },
+      { tool: 'Claude Code', folder: '/w/a\u202eb' },
+    ];
+    const items = menuItems([], { 'claude-1': { all: false } }, now, { askers }).slice(1);
+    assert.deepEqual(
+      items.map(({ title }) => title.replace(': it asks again before it uses this browser', '')),
+      [
+        'Forget Claude Code in app (/w/one/app)',
+        'Forget Claude Code in app (/w/two/app)',
+        'Forget Claude Code in a[U+202E]b',
+        'Forget Codex in app',
+        'Forget claude-1',
+      ].sort((a, b) => (a === 'Forget claude-1' ? 1 : b === 'Forget claude-1' ? -1 : a < b ? -1 : 1)),
+    );
+    const ids = items.map(({ id }) => forgotAsker(id));
+    assert.deepEqual(new Set(ids), new Set([...askers.map(askerId), undefined]));
+    assert.deepEqual([forgotBy(items[0]?.id ?? ''), forgotKey(items[0]?.id ?? '')], [undefined, undefined]);
+    assert.equal(forgotBy(items.at(-1)?.id ?? ''), 'claude-1');
+    const many = Array.from({ length: 12 }, (_, n) => ({ tool: 'Codex', folder: `/w/${n}` }));
+    const crowded = menuItems([], {}, now, { askers: many });
+    assert.ok(crowded.filter(({ parentId }) => parentId === undefined).length <= 6);
+    assert.equal(crowded.filter(({ id }) => forgotAsker(id) !== undefined).length, 12);
+  });
 });
 
 describe('the grant page', () => {
@@ -793,6 +841,48 @@ describe('the grant page', () => {
       allow: true,
     });
     assert.equal(onAllow(pageState(null)).send, undefined, 'nothing to answer while loading');
+  });
+
+  it('asks about a tool in a folder in its own words, with the whole path, and says how it ended (0.28.0)', () => {
+    const shows = (state: PairPrompt['state'], folder = '/Users/someone/my-shop') => {
+      const asker = { tool: 'Claude Code', folder };
+      const local = { tabId: 7, link: '', agent: 'tabrika-1a2b', browser: 'Chrome', local: true };
+      return pageView(pageState({ ...local, state, asker }), new Date(Date.now() + ARM_MS));
+    };
+    const first = shows('local');
+    assert.equal(first.title, 'Claude Code wants to use your browser, in my-shop');
+    assert.equal(first.path, '/Users/someone/my-shop');
+    assert.equal(
+      first.detail,
+      'Allow covers every Claude Code session in this folder until you forget it. It never covers your own tabs.',
+    );
+    assert.deepEqual([first.allow, first.refuse, first.allowOff], ['Allow', 'Refuse', false]);
+    const codex = { tool: 'Codex', folder: '/w/app' };
+    const at = pageState({ tabId: 7, link: '', agent: 'a', state: 'local', local: true, asker: codex });
+    assert.equal(pageView(at, new Date()).allowOff, true, 'not at once, as on every page of its kind');
+    for (const [state, title] of [
+      ['allowed', /^Claude Code can now use Chrome, in my-shop$/],
+      ['refused', /^Refused: Claude Code in my-shop got nothing\.$/],
+      ['expired', /^Not allowed$/],
+      ['restarted', /^Tabrika restarted$/],
+    ] as const) {
+      const { title: said, detail, allow, path } = shows(state);
+      assert.match(said, title);
+      assert.doesNotMatch(`${said} ${detail}`, /tabrika-1a2b/, state);
+      assert.deepEqual([allow, path], [undefined, '/Users/someone/my-shop'], state);
+    }
+    assert.match(shows('allowed').detail, /choose Forget Claude Code in my-shop\./, "the menu's own words");
+    // whatever a folder is called, the page is given it as text, whole, with nothing that would turn or hide its words
+    assert.equal(shows('local', '/w/<img src=x>').path, '/w/<img src=x>');
+    const long = `/w/${'y'.repeat(397)}`;
+    assert.equal(shows('local', long).path, long);
+    const turned = shows('local', '/w/a\u202egpj.app');
+    assert.deepEqual([turned.path, /in a\[U\+202E\]gpj\.app$/.test(turned.title)], ['/w/a[U+202E]gpj.app', true]);
+    const every = pageView(
+      pageState({ tabId: 7, link: '', agent: 'tabrika-1a2b', state: 'local-all', local: true, browser: 'Chrome' }),
+    );
+    assert.match(every.title, /as tabrika-1a2b, and to see all your tabs/, 'every tab is asked by name, as before');
+    assert.equal(every.path, undefined);
   });
 
   it('writes the ask with no product name (AT26)', () => {

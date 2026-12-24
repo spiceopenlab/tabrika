@@ -1,7 +1,17 @@
 // What the home page (page/home.html, 0.19.0) says and draws, from the state the background gives it (home.ts): its
 // words, its buttons and what became of each click. No browser call here, so the tests run it in Node, and the page
 // loads the built file as it is (page/home-page.ts).
-import type { AskStanding, HomeAction, HomeAgent, HomeAsk, HomeHub, HomeKnown, HomeState } from './home.ts';
+import {
+  type AskStanding,
+  type HomeAction,
+  type HomeAgent,
+  type HomeAsk,
+  type HomeHub,
+  type HomeKnown,
+  type HomeState,
+  whichOf,
+} from './home.ts';
+import { askerName, shortPath, shownPath } from './pairing.ts';
 import type { OsCheck, Site } from './protocol.ts';
 
 // ---- names ---------------------------------------------------------------------------------------------------------
@@ -42,6 +52,8 @@ const AGENT_MAX = 64;
 const DEVICE_NAME_MAX = 40;
 const HOST_MAX = 253;
 const OWN_MAX = 120;
+/** The room a folder's path takes in the list: a longer one loses its middle (pairing.ts, `shortPath`). */
+const PATH_MAX = 80;
 const MINUTE = 60_000;
 
 // ---- the page's two views ------------------------------------------------------------------------------------------
@@ -84,14 +96,14 @@ const pairingsOf = ({ working }: HomeState): string[] =>
 const askKey = ({ pairing, site, until }: { pairing: string; site: string; until: string }): string =>
   `ask ${pairing} ${site} ${until}`;
 const stopKey = (pairing: string): string => `stop ${pairing}`;
-const forgetKeyOf = (each: HomeKnown): string =>
-  `forget ${each.kind} ${each.kind === 'key' ? each.fingerprint : each.name}`;
+const stopLocalKey = (agent: string): string => `stop-local ${agent}`;
+const forgetKeyOf = (each: HomeKnown): string => `forget ${each.kind} ${whichOf(each)}`;
 export const hubKey = (id: string): string => `hub ${id}`;
 
-/** What Stop on an agent uses: its pairing, or for one of this computer its name, which is then forgotten. None for a
- * name that is not kept, which has nothing to stop. */
+/** What Stop on an agent uses: its pairing, or for one of this computer its name. None for one the person allowed
+ * nothing, which has nothing to stop. */
 const stopKeyOf = (each: HomeAgent): string | undefined =>
-  each.kind === 'paired' ? stopKey(each.pairing) : each.kept ? forgetKeyOf({ ...each, name: each.agent }) : undefined;
+  each.kind === 'paired' ? stopKey(each.pairing) : each.kept ? stopLocalKey(each.agent) : undefined;
 const stopsOf = (working: readonly HomeAgent[]): string[] =>
   working.flatMap((each) => {
     const key = stopKeyOf(each);
@@ -105,6 +117,8 @@ function keysOf(action: HomeAction, state: HomeState): string[] {
       return [askKey(action)];
     case 'homeStop':
       return [stopKey(action.pairing)];
+    case 'homeStopLocal':
+      return [stopLocalKey(action.agent)];
     case 'homeStopAll':
       return stopsOf(state.working);
     case 'homeHub':
@@ -125,7 +139,7 @@ export function homeRead(model: HomeModel, given: HomeState | null | undefined, 
     return { ...model, state: given === null ? 'dropped' : 'silent', busy: {}, since: {} };
   const waits = new Set([
     ...given.asks.filter(({ standing }) => standing === 'open').map(askKey),
-    ...pairingsOf(given).map(stopKey),
+    ...stopsOf(given.working),
     ...given.known.map(forgetKeyOf),
     ...given.hubs.map(({ id }) => hubKey(id)),
     'check',
@@ -133,7 +147,7 @@ export function homeRead(model: HomeModel, given: HomeState | null | undefined, 
   ]);
   const busy = Object.entries(model.busy).filter(([key, at]) => waits.has(key) && now < at + HOME_BUSY_MS);
   const since = given.asks.map((ask) => [askKey(ask), model.since[askKey(ask)] ?? now] as const);
-  const said = typeof model.state === 'string' ? '' : changeText(model.state, given);
+  const said = typeof model.state === 'string' ? '' : changeText(model.state, given, model.busy);
   return {
     state: given,
     busy: Object.fromEntries(busy),
@@ -188,9 +202,10 @@ export const waiting = (model: HomeModel, key: string, now: number): boolean => 
 const armed = (model: HomeModel, key: string, now: number): boolean => now >= (model.since[key] ?? now) + HOME_ARM_MS;
 
 /** What changed between two states, in a line for the person: how an ask ended, an agent that stopped or started, one
- * forgotten, the check switched, a hub added, renamed, removed or switched. An ask that opened is said by its own words on the page. Empty when nothing did, or
- * when the relay came or went, which the page says itself. */
-function changeText(before: HomeState, after: HomeState): string {
+ * forgotten, the check switched, a hub added, renamed, removed or switched. An ask that opened is said by its own words
+ * on the page. Empty when nothing did, or when the relay came or went, which the page says itself. `used`: the buttons
+ * that waited for it, as an agent of this computer that leaves by itself is no news, and one that was stopped is. */
+function changeText(before: HomeState, after: HomeState, used: HomeModel['busy']): string {
   const said: string[] = [];
   if (before.link === 'up' && after.link === 'up') {
     const now = new Map(
@@ -209,6 +224,12 @@ function changeText(before: HomeState, after: HomeState): string {
       if (each.kind === 'paired' && !now.has(each.pairing)) said.push(`${plain(each.agent, AGENT_MAX)} has stopped.`);
     for (const each of now.values())
       if (each.kind === 'paired' && !was.has(each.pairing)) said.push(`${plain(each.agent, AGENT_MAX)} can work now.`);
+    const working = new Set(stopsOf(after.working));
+    for (const each of before.working) {
+      const key = stopKeyOf(each);
+      if (each.kind === 'local' && key !== undefined && Object.hasOwn(used, key) && !working.has(key))
+        said.push(`${plain(each.agent, AGENT_MAX)} has stopped, and must ask again.`);
+    }
     if (before.check !== undefined && after.check !== undefined) {
       const how = after.check.on ? 'on' : 'off';
       if (before.check.on !== after.check.on) said.push(`Your computer's check is ${how}.`);
@@ -217,15 +238,12 @@ function changeText(before: HomeState, after: HomeState): string {
   }
   said.push(...hubsChanged(before, after), ...devicesChanged(before, after));
   const kept = new Set(after.known.map(forgetKeyOf));
-  const stopped = new Set(before.working.flatMap((each) => (each.kind === 'local' ? [stopKeyOf(each)] : [])));
-  for (const each of before.known) {
-    const key = forgetKeyOf(each);
-    const name = plain(each.name, AGENT_MAX);
-    if (!kept.has(key))
-      said.push(stopped.has(key) ? `${name} has stopped, and must ask again.` : `${name} is forgotten.`);
-  }
+  for (const each of before.known) if (!kept.has(forgetKeyOf(each))) said.push(`${nameOf(each)} is forgotten.`);
   return said.join(' ');
 }
+
+/** How an agent allowed before is named: a tool and folder's name is safe to show whole (pairing.ts, `shownPath`). */
+const nameOf = (each: HomeKnown): string => (each.kind === 'asker' ? each.name : plain(each.name, AGENT_MAX));
 
 /** What changed of the hubs, a sentence each. A list that came or went with the relay is no change. */
 function hubsChanged(before: HomeState, after: HomeState): string[] {
@@ -299,15 +317,18 @@ export interface AgentView {
   name: string;
   until?: string;
   lines: string[];
-  stop?: HomeButton & { action: Extract<HomeAction, { kind: 'homeStop' | 'homeForget' }> };
+  stop?: HomeButton & { action: Extract<HomeAction, { kind: 'homeStop' | 'homeStopLocal' }> };
 }
 
-/** An agent the person allowed before, with what its Forget names. */
+/** An agent the person allowed before, with what its Forget names. `path` (0.28.0): of a tool in a folder, that folder's
+ * whole path, for when the person asks for it; `text` is the same path, without its middle when it is long. Both read
+ * from left to right. */
 export interface KnownView {
   key: string;
   name: string;
   text: string;
-  what: 'key' | 'local';
+  path?: string;
+  what: HomeKnown['kind'];
   which: string;
   forget: HomeButton;
 }
@@ -409,16 +430,19 @@ function workingView(
   };
 }
 
-/** The agents allowed before, but for one of this computer at work now: its Stop is to forget it. */
+/** The agents allowed before, but for a name of this computer at work now, which has a Stop. A tool in a folder is there
+ * all the same: its Forget is for every agent of it. */
 function knownView(state: HomeState, now: number, button: (key: string) => HomeButton): KnownView[] {
-  const atWork = new Set(state.working.flatMap((each) => (each.kind === 'local' ? [stopKeyOf(each)] : [])));
+  const atWork = new Set(state.working.flatMap((each) => (each.kind === 'local' && each.kept ? [each.agent] : [])));
   return state.known
-    .filter((each) => !atWork.has(forgetKeyOf(each)))
+    .filter((each) => each.kind !== 'local' || !atWork.has(each.name))
     .map((each) => {
       const key = forgetKeyOf(each);
-      const which = each.kind === 'key' ? each.fingerprint : each.name;
-      const text = each.kind === 'key' ? sinceText(each.since, state.hubs.length, now) : localText(each.all);
-      return { key, name: plain(each.name, AGENT_MAX), text, what: each.kind, which, forget: button(key) };
+      const common = { key, name: nameOf(each), what: each.kind, which: whichOf(each), forget: button(key) };
+      if (each.kind === 'key') return { ...common, text: sinceText(each.since, state.hubs.length, now) };
+      if (each.kind === 'local') return { ...common, text: each.stopped === true ? STOPPED : localText(each.all) };
+      const { folder } = each.asker;
+      return { ...common, text: shortPath(folder, PATH_MAX), path: shownPath(folder) };
     });
 }
 
@@ -480,9 +504,10 @@ function agentView(
   const name = plain(each.agent, AGENT_MAX);
   const key = stopKeyOf(each);
   if (each.kind === 'local') {
-    const action = { kind: 'homeForget', what: 'local', which: each.agent } as const;
+    const action = { kind: 'homeStopLocal', agent: each.agent } as const;
     const stop = key === undefined ? {} : { stop: { ...button(key), action } };
-    return { key: `local ${each.agent}`, name, lines: [localText(each.all)], ...stop };
+    const lines = [...(each.asker === undefined ? [] : [askerName(each.asker)]), localText(each.all)];
+    return { key: `local ${each.agent}`, name, lines, ...stop };
   }
   const from = fromText(hubs, each.hub);
   return {
@@ -509,6 +534,7 @@ function sitesLines(sites: readonly Site[]): string[] {
 }
 
 const localText = (all: boolean): string => (all ? 'On this computer, with all your tabs' : 'On this computer');
+const STOPPED = 'On this computer. You stopped it, so it asks again';
 
 function checkView(check: OsCheck, busy: boolean): NonNullable<NonNullable<HomeView['settings']>['check']> {
   const text = busy

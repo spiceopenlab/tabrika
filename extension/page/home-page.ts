@@ -111,7 +111,7 @@ function rowOf(name: HTMLElement, lines: HTMLElement[], ...beside: HTMLElement[]
   return element('li', '', row);
 }
 
-/** What its Stop sends is the last view's: an agent of this computer has one only while its name is kept. */
+/** What its Stop sends is the last view's: an agent of this computer has one only while the person allows it. */
 function agentRow(first: Agent): Part<Agent> {
   const name = element('b');
   const lines = gap(element('div', 'sp-stack'), '0');
@@ -160,16 +160,35 @@ function whoRow({ hub }: Who): Part<Who> {
   };
 }
 
-function knownRow({ what, which }: Known): Part<Known> {
+/** A folder's path, as text, from left to right. Each name in it stands apart, so that one written from right to left
+ * leaves the others in their place. */
+function pathText(path: string): HTMLElement {
+  const parts = path.split(/([/\\])/);
+  const shown = element('span', '', ...parts.map((part) => (/^[/\\]$/.test(part) ? part : element('bdi', '', part))));
+  shown.dir = 'ltr';
+  return shown;
+}
+
+/** An agent allowed before. A tool in a folder has the folder's path under it, which its row is for as long as it is
+ * there: one shown without its middle opens on the whole of it. */
+function knownRow({ what, which, text: first, path }: Known): Part<Known> {
   const name = element('b');
-  const text = element('span', 'sp-hint');
+  const text = element('span', 'sp-hint', path === undefined ? '' : pathText(first));
+  const lines: HTMLElement[] = [text];
+  if (path !== undefined && path !== first) {
+    const whole = element('details', 'sp-disclosure', element('summary', '', 'Whole path'));
+    whole.append(element('p', 'sp-hint', pathText(path)));
+    lines.push(whole);
+  }
   const forget = pressable('Forget', 'sp-btn sp-ghost sp-sm', () => ({ kind: 'homeForget', what, which }));
   return {
-    root: rowOf(name, [text], forget),
+    root: rowOf(name, lines, forget),
     follow(view) {
       say(name, view.name);
       say(text, view.text);
-      setButton(forget, view.forget, view.forget.busy ? 'Forgetting…' : 'Forget', view.name);
+      // two folders may have one name: the path tells their buttons apart
+      const about = path === undefined ? view.name : `${view.name}, ${view.text}`;
+      setButton(forget, view.forget, view.forget.busy ? 'Forgetting…' : 'Forget', about);
     },
   };
 }

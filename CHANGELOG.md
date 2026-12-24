@@ -5,6 +5,26 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.28.1 (2026-12-24)
+
+0.28.0 was never published: this is the first version out with what it says below.
+
+- **A tab of yours gets its own size back when an agent leaves it.** With Tabrika's own driver, a page an agent had shown
+  at a phone's size could stay at that size on a slow computer. Tabrika now lets go of the tab only once it has seen its
+  own size again, for up to 5 seconds.
+
+## 0.28.0 (2026-12-24)
+
+- **One Allow for a tool in a project folder.** Allow Claude Code or Codex once in a folder, and its later sessions there no
+  longer ask, git worktrees of the same repository included. Another tool, another folder or your own tabs still ask. The
+  page names the tool and shows the folder's whole path.
+- **Tabrika's page and the icon's menu list what you allowed by tool and folder,** each with Forget, which ends every agent
+  of it at once. An agent of this computer now has a Stop of its own: its next command asks you again, and the others of
+  its folder go on. Names you allowed before keep working.
+- **In your home folder, Downloads, Desktop, Documents or a temporary folder an agent is asked about by its name,** as
+  before, so one click never covers everything on the computer.
+- **`tabrika done` says when tabs stay open,** and how many, where it could say it closed 0 and end well.
+
 ## 0.27.0 (2026-12-24)
 
 - **Asking for help never runs anything.** `tabrika <command> --help` and `tabrika help <command>` explain each command

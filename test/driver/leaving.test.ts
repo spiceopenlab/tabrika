@@ -242,6 +242,30 @@ describe("a tab of the person's own", () => {
     );
   });
 
+  it('has its size back only once the pictures the browser still takes of it are done', async () => {
+    let done: (() => void) | undefined;
+    const { run, tabs, toP } = browser(({ method, sessionId }) =>
+      method === 'Page.captureScreenshot' && sessionId === 'on P'
+        ? new Promise((resolve) => {
+            done = () => resolve({ data: '' });
+          })
+        : undefined,
+    );
+    await run(folder, 'tab', 't2');
+    await run(folder, 'set', 'device', 'iPhone 16');
+    // the command that asked for the picture gave up on it; the browser did not
+    const tab = await tabs.current();
+    await assert.rejects(tab.send('Page.captureScreenshot', {}, 20), /no answer in 0 s/);
+    const sizes = () => toP().filter(({ method }) => method === 'Emulation.setDeviceMetricsOverride').length;
+    const left = run(folder, 'tab', 't1');
+    await new Promise((later) => setTimeout(later, 50));
+    assert.equal(sizes(), 1);
+    assert.ok(done !== undefined);
+    done();
+    await left;
+    assert.equal(sizes(), 2);
+  });
+
   it('keeps the size of its view, which the browser would not give back: its page alone is told another', async () => {
     const { run, sent } = browser();
     for (const [tab, kept] of [

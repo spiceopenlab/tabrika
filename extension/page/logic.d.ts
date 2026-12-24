@@ -66,6 +66,7 @@ export interface SiteRow {
 /** What the page draws (pairing.ts, `PageView`). */
 export interface View {
   title: string;
+  path?: string;
   lead?: string;
   why?: string;
   notice?: { tone: 'success' | 'warning' | 'danger'; head?: string; text: string };

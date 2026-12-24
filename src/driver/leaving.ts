@@ -13,6 +13,9 @@ import { traceEnded } from './trace.ts';
 import type { Tab, Wire } from './types.ts';
 import { callsOff } from './webmcp.ts';
 
+/** How long the pictures the browser still takes of the page are waited for. */
+const DRAWN_MS = 10_000;
+
 /** Takes back all this host's session set in a tab, and gives what the person who runs the agent is told of what ended
  * with it, in lines. What takes no answer is not waited for: a dialog may hold the page, which is the person's to
  * answer from here on. */
@@ -28,6 +31,8 @@ export async function leaving(tab: Tab, wire: Wire): Promise<string[]> {
   const trace = await traceEnded(wire, tab);
   if (trace !== undefined) said.push(trace);
   callsOff(wire, tab);
+  // a picture under way as a size is taken back would leave the tab's view at that size, times its scale, once it ends
+  if (LOOK.size(tab) !== undefined) await tab.drawn?.(DRAWN_MS);
   const send = ([method, params]: Message, session?: string): void => {
     const sent = session === undefined ? tab.send(method, params) : tab.frames?.sendTo(session, method, params);
     sent?.catch(() => {});
@@ -38,6 +43,6 @@ export async function leaving(tab: Tab, wire: Wire): Promise<string[]> {
   for (const session of children)
     for (const message of [...LOOK.back(tab, true), ...ROUTES.back(tab)]) send(message, session);
   for (const message of [...ROUTES.back(tab), ...LOOK.back(tab), ...scriptsOf(tab), ...lettingGo(tab)]) send(message);
-  for (const message of await LOOK.unstuck(tab, size)) send(message);
+  await LOOK.restored(tab, size, send);
   return said;
 }

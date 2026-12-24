@@ -72,6 +72,8 @@ const KNOWN = new Map(Object.entries({ ...DEVICES, ...OLDER }).map(([name, devic
 /** The message that takes the network from a page, or gives it back. */
 export const OFFLINE = 'Network.emulateNetworkConditions';
 const METRICS = 'Emulation.setDeviceMetricsOverride';
+/** How long a size sent to a tab may take to show before it is sent again. */
+const AGAIN_MS = 500;
 
 /** What takes back each thing that can be: a place cannot, but by letting the tab go (leaving.ts). */
 const BACK: Readonly<Record<string, Record<string, unknown>>> = {
@@ -131,21 +133,30 @@ export class Look {
     });
   }
 
-  /** What gives a tab of the person's its own size again, once `back` was sent: a picture taken of a page that was given
-   * another size can leave the browser's view of the tab at that one, in pixels. Nothing for a tab that is not. */
-  async unstuck(tab: Tab, given: Message | undefined): Promise<Message[]> {
+  /** Sees a tab of the person's to its own size again, once `back` was sent: a picture taken of a page that was given
+   * another size can leave the browser's view of the tab at that one, in pixels, and a slow browser does so, or takes
+   * the size back, a while after it was asked. So the size is looked at until it is the tab's own, for `ms` at the most.
+   * Nothing for a tab that is not the person's. */
+  async restored(tab: Tab, given: Message | undefined, send: (message: Message) => void, ms = 5000): Promise<void> {
     const own = this.sizes.get(tab);
     this.sizes.delete(tab);
-    if (own === undefined || given === undefined || tab.dialog !== undefined) return [];
+    if (own === undefined || given === undefined) return;
     const { width, height, deviceScaleFactor } = given[1] as Record<string, number>;
     const scale = deviceScaleFactor || 1;
-    const now = await sizeOf(tab);
-    const left = now?.[0] === Math.round((width ?? 0) * scale) && now[1] === Math.round((height ?? 0) * scale);
-    if (!left || (now[0] === own[0] && now[1] === own[1])) return [];
-    return [
-      [METRICS, { width: own[0], height: own[1], deviceScaleFactor: 0, mobile: false }],
-      [METRICS, { ...BACK[METRICS], dontSetVisibleSize: true }],
-    ];
+    const until = Date.now() + ms;
+    let next = 0;
+    while (tab.dialog === undefined) {
+      const now = await sizeOf(tab);
+      if (now?.[0] === own[0] && now[1] === own[1]) return;
+      const left = now?.[0] === Math.round((width ?? 0) * scale) && now[1] === Math.round((height ?? 0) * scale);
+      if (left && Date.now() >= next) {
+        send([METRICS, { width: own[0], height: own[1], deviceScaleFactor: 0, mobile: false }]);
+        send([METRICS, { ...BACK[METRICS], dontSetVisibleSize: true }]);
+        next = Date.now() + AGAIN_MS;
+      }
+      if (Date.now() >= until) return;
+      await new Promise((look) => setTimeout(look, 50));
+    }
   }
 
   /** The size a tab was given. */

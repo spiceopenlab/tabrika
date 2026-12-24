@@ -23,6 +23,14 @@ export interface Command {
   params?: Record<string, unknown>;
 }
 
+/** Which program on this computer wants the browser, and where (0.28.0): `tool`, one of pairing.ts's `TOOLS`, and
+ * `folder`, the real path of the folder it works in. Both are what the program says of itself, not proven. The person
+ * allows the two together: any agent of that tool in that folder is then served, but for their own tabs. */
+export interface Asker {
+  tool: string;
+  folder: string;
+}
+
 /** What each request does, and what the extension answers. */
 export interface Operations {
   /** Every tab the debugger can attach to. */
@@ -51,8 +59,15 @@ export interface Operations {
    * (false). With `ask: false` it answers from the names it keeps alone and opens no page: the relay asks so for
    * `/done` and `/downloads`, and for a name that connects while the person is asked about another, since the relay
    * asks the person one name at a time. An extension older than 0.10.2 answers nothing useful, and the relay takes that
-   * as no. */
-  localAsk: { request: { agent: string; all: boolean; ask?: boolean }; result: boolean };
+   * as no. `asker` (0.28.0): the tool and folder the relay holds for the name, sent only to an extension of 0.28.0 or
+   * later. The extension then answers at once when it keeps those too, and an Allow keeps them in place of the name; a
+   * name the person stopped, and one that asks for every tab, is asked and kept by name all the same. With `ask: false`
+   * a stopped name is a no, but with `ending` (0.28.0) too, for `/done` and `/downloads`: it may still end its session
+   * and read its downloads. An older relay sends no `ending`, so none of its asks serves a stopped name. */
+  localAsk: {
+    request: { agent: string; all: boolean; ask?: boolean; ending?: boolean; asker?: Asker };
+    result: boolean;
+  };
   /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items;
    * and the hubs the person saved (`hubs`, 0.20.0), oldest first and empty with none, the only hosts whose remote links
    * the extension takes, sent to an extension whose hello says 0.20.0 or later in place of `meetingPoint` (0.9.0), the
@@ -363,7 +378,8 @@ export interface OsCheck {
  * `writeNow` (0.19.0), with `sites` while the link waits: the relay takes `writeNow` in the answer's grant, so the page
  * may show the tick under each site set to Change. An older relay never sends it, and the page then shows none.
  * `by`: the name of the device that answered: a link, with `used` (0.22.0), or a first change, with `allowed` or
- * `refused` (0.23.0). */
+ * `refused` (0.23.0).
+ * `asker` (0.28.0): on a local agent's page, the tool and the folder asked about, in place of the agent's name. */
 export interface PairPrompt {
   tabId: number;
   link: string;
@@ -408,6 +424,7 @@ export interface PairPrompt {
   writeNow?: boolean;
   card?: PairCard;
   site?: string;
+  asker?: Asker;
 }
 
 /** A live pairing of this browser profile, for its End item; `sites` (0.11.0): the sites it holds, none for a pairing
@@ -445,7 +462,8 @@ export type Event =
   /** `profile`: the account the browser profile is signed in to, else a short name of its own: two profiles of one
    * browser are two browsers to the relay. */
   /** `build`: the fingerprint of the code it runs (src/version/build.ts), none before 0.3.0. */
-  /** `install`: a random id this profile's extension keeps, which a pairing binds to (0.7.0). */
+  /** `install`: a random id this profile's extension keeps, which a pairing binds to (0.7.0). `stopped`: the local
+   * agent names the person stopped here and has not allowed since (0.28.0), when there are any. */
   | {
       event: 'hello';
       browser: string;
@@ -454,6 +472,7 @@ export type Event =
       profile?: string;
       build?: string;
       install?: string;
+      stopped?: string[];
     }
   | ({ event: 'cdp' } & Command)
   /** The debugger left a tab: the tab closed, went to a page it cannot debug, the person clicked Cancel on the browser's
@@ -505,9 +524,14 @@ export type Event =
   | { event: 'pairDifferent'; id: string; code: string }
   /** The person ended a pairing from the icon's menu; or, with `why` (0.11.0), the extension ended it itself. */
   | { event: 'pairEnd'; id: string; why?: PairEndWhy }
-  /** The person chose Forget for a local agent name in the icon's menu (0.10.2): the relay ends that name's live
-   * connections to this browser profile, and its next connection asks the person again. */
-  | { event: 'forgetLocal'; agent: string }
+  /** The person stopped or forgot a local agent name in this profile: the relay ends that name's live connections to it,
+   * and its next connection asks the person again. With `stop` (0.28.0; always, from this version on) the relay asks and
+   * refuses it by its name until they allow it, whatever this profile keeps for its tool and folder. An older relay ends
+   * its connections alone, and the extension asks. */
+  | { event: 'forgetLocal'; agent: string; stop?: true }
+  /** The person chose Forget for a tool in a folder (0.28.0): the relay ends the live connections of every agent it
+   * holds that asker for in this browser profile, and the next one asks. An older relay holds none. */
+  | { event: 'forgetAsker'; asker: Asker }
   /** The person chose Forget for a known agent in the icon's menu (0.12.0), `fingerprint` naming its key: the relay ends
    * that key's live pairings and refuses an Allow from a card still open for it. */
   | { event: 'forgetAgent'; fingerprint: string }

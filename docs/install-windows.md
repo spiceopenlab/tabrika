@@ -30,7 +30,7 @@ load, and does not work around it: ask whoever manages the PC.
 In Windows PowerShell, opened from the Start menu with a plain click, never as administrator:
 
 ```powershell
-npx.cmd --yes tabrika@0.27.0 install chrome
+npx.cmd --yes tabrika@0.28.1 install chrome
 ```
 
 1. **It checks first, and changes nothing yet:** Node, git, agent-browser, the browser and its version, whether this is an
@@ -87,7 +87,7 @@ PC's) and says so. A terminal opened before has the old PATH: open a new one, or
 
 ## With an agent
 
-`npx.cmd --yes tabrika@0.27.0 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
+`npx.cmd --yes tabrika@0.28.1 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
 extension's folder to paste, the full path of `tabrika.cmd`) and the fingerprint of each release key the package carries.
 The install waits up to 10 minutes for your clicks, so the agent starts it in the background or with a longer timeout. An
 agent never runs the install as administrator, never turns off an antivirus or unblocks files, and never clicks in the

@@ -199,14 +199,46 @@ public issue for it.
 
 ## What it does not promise
 
-**The token is the boundary, not the agent's name.** Any program that can read `~/.tabrika/token` can ask for all your
-tabs and run JavaScript in any tab it sees, and so read what that page shows. Since 0.10.2 it does so only under a name
-the browser profile allowed: a new name, and a name's first ask for every tab, wait for your click on the extension's
-own page, in a tab the extension opens itself. A name you allowed is answered at once with no click, so such a program
-can use any name you allowed for another agent; Forget a name you no longer use from the Tabrika icon's menu. Keeping
-agents apart and away from your tabs is what the `tabrika` command and the MCP server do for agents that use them, not a
-wall against a program that holds the token. Give it only to agents you trust with the sites open in your browser. The
-command filter guards against a confused or misled agent; it is not a sandbox.
+**The token is the boundary, not the agent's name, its tool or its folder.** Any program that can read `~/.tabrika/token`
+can ask for all your tabs and run JavaScript in any tab it sees, and so read what that page shows. It does so only as
+something the browser profile allowed: a tool in a new folder (0.28.0), a new name, and a name's first ask for every tab
+(0.10.2) wait for your click on the extension's own page, in a tab the extension opens itself. **The tool and the folder,
+like the name, are what the program says of itself, and are not proven.** What you allowed is answered at once with no
+click, so such a program can say it is Claude Code in a folder you allowed, or use a name you allowed for another agent; a
+tool and a folder are easier to guess than a name. Forget what you no longer use, on Tabrika's page or in its icon's menu.
+Keeping agents apart and away from your tabs is what the `tabrika` command and the MCP server do for agents that use them,
+not a wall against a program that holds the token. Give it only to agents you trust with the sites open in your browser.
+The command filter guards against a confused or misled agent; it is not a sandbox.
+
+**What one Allow covers on this computer (0.28.0).** Allow on "Claude Code wants to use your browser, in my-app" lets in
+every session of that tool in that folder until you forget it: later ones, helper agents and its MCP server too, which you
+may not see start. It covers no other tool, no other folder, and never your own tabs.
+
+- _The tool_ is Claude Code or Codex, told by a variable each sets in the shells it runs, or, for `tabrika mcp`, by the name
+  its client gives. Whatever starts from such a shell passes for that tool: a script of the project, a step of a package's
+  install. A program with neither variable, or with both, is asked about by its name.
+- _The folder_ is the real path of the git repository's top folder, else of the folder the command runs in. Tabrika reads
+  files to find it and runs no program, git included. A `.git` that is a link is not followed, and a git worktree counts as
+  its main repository only when each names the other, so a folder you downloaded cannot pass for another project by what it
+  holds. A repository inside another is a folder of its own.
+- _A folder that holds a bit of everything is never allowed whole._ In your home folder, its Downloads, Desktop or
+  Documents, any folder above them, the top of a disk or a temporary folder, the agent is asked about by its name.
+- _Your own tabs stay asked by name._ An agent that asks for every tab (`TABRIKA_TABS=all`) waits for a click of its own,
+  whatever you allowed for its folder, and that Allow is for its name alone.
+- _It is checked at each command._ `tabrika` says the tool and the folder again before each command that drives a page. When
+  they are not those of the command before, the agent's connections end and the next is checked: an agent let in by its
+  folder is asked about again once its name is used in another folder, or by another program. A paired agent's token
+  cannot say either.
+- _The page shows the folder's whole path,_ as text, on every line it needs. A character that would hide or turn the words
+  around it shows as its code, such as `[U+202E]`. Read the path before you click: two folders may have one name.
+- _Refuse,_ or no answer in 2 minutes, holds that tool in that folder back for 10 minutes, with no new page.
+- _Forget,_ on Tabrika's page or in its icon's menu, ends the connections of every agent of that tool in that folder at
+  once, in that browser profile, and the next one asks. It is the way to take an Allow back.
+- _Stop,_ on Tabrika's page, is for one agent, by its name, and Stop all for each one at work. Its connections end, its tabs
+  stay open, and its next command asks you about that name, though its folder stays allowed for the others; it can still
+  end its session (`tabrika done`) and read its downloads. It does not hold a program that then takes another name: the
+  folder's Allow lets that one in. Choose Forget for that.
+- _An extension or a relay older than 0.28.0_ asks by name, as before.
 
 **An agent's command and the look at its tab's page are not one step.** Before each command the browser says whether the
 page has Tabrika's own origin, and the command is refused there. A page of Tabrika's that you open in an agent's tab, or
@@ -279,8 +311,8 @@ agent's tabs; they are not a sandbox, and these are what they leave:
 **A click is the only check of a pairing.** Any account on this computer may raise an ask (`tabrika pair`), and a busy answer names no browser; only your click on the extension's own page answers it. The extension's page answers only a trusted click, no agent may open it or a
 pairing link, it never shows in a tab an agent owned, attached to or opened (nor in one such a tab opened), and the relay
 refuses the browser's WebAuthn methods to every agent. An agent on this Mac that can click for you (macOS automation,
-System Events) could still allow a link it asked for unless the check at Allow below is on; a new local agent name
-stays a plain click either way.
+System Events) could still allow a link it asked for unless the check at Allow below is on; a new agent of this computer,
+by its folder or its name, stays a plain click either way.
 The notification at every Allow is how you see a pairing you did not make; end it from the Tabrika icon's menu or with
 `tabrika unpair`.
 
@@ -310,14 +342,14 @@ too, and such a program is out of scope (below).
   osascript as the app that asks.
 
 **Who may talk to the extension as the Tabrika page.** From 0.19.0 the page the icon opens (`page/home.html`) can allow an
-agent's first change, end a pairing, forget an agent and switch the check at Allow, as the icon's menu and the cards
+agent's first change, end a pairing, stop or forget an agent and switch the check at Allow, as the icon's menu and the cards
 do: by the same functions, with your computer's check where it is on, and with nothing they cannot do. The extension
 takes these messages only from that page of its own, at the top level, in the side panel (which no agent's debugger
 drives) or in a tab that no agent has, had or opened, and that no debugger drives; each message from a tab is checked
 again. The same message from a web page, a frame, another page or tab, or another extension does nothing. The page
 answers only a trusted click, once each, and Allow changes only 1.5 seconds after the ask shows. What a click does is
 read against how things stand at that moment: an ask answered elsewhere or a pairing that has ended gives nothing to
-do, and an answer names the ask you saw, so it never lands on a later one of the same agent and site. Names and sites are shown as text, cut to a bounded length, with characters that hide or reorder words taken out. A
+do, and an answer names the ask you saw, so it never lands on a later one of the same agent and site. Names and sites are shown as text, cut to a bounded length, with characters that hide or reorder words taken out; in a folder's name and path they show as their codes. A
 program that can click for you can click here too, as on every page of Tabrika; the check at Allow is what stops it.
 
 **Which hubs a browser takes links from is the profile's own choice (0.20.0).** Each browser profile keeps, in the

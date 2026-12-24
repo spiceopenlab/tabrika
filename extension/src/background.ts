@@ -3,7 +3,6 @@
 
 import {
   ENDED_STATES,
-  type LocalAnswer,
   localTabs,
   lostPairPages,
   PAIR_PAGE,
@@ -70,20 +69,18 @@ import {
 } from './known-agents.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
 import { LinkKeys } from './link-keys.js';
+import { LocalNames, NONE_KEPT } from './local-agents.js';
 import {
   ACCESS_ITEM,
   askOf,
   cardAllowed,
   cardOpen,
   endedBy,
+  forgotAsker,
   forgotBy,
   forgotKey,
   grantFrom,
   HOME_ITEM,
-  isAgentName,
-  type LocalAgents,
-  localAgentsIn,
-  localAllowed,
   menuItems,
   namesSites,
   newInstallId,
@@ -183,7 +180,8 @@ function connect(): void {
     setTimeout(connect, retryMs);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   });
-  void Promise.all([profileName(), installId()]).then(([profile, install]) =>
+  const kept = locals.read().catch(() => NONE_KEPT);
+  void Promise.all([profileName(), installId(), kept]).then(([profile, install, { stopped }]) =>
     send({
       event: 'hello',
       browser: browserName(),
@@ -192,6 +190,7 @@ function connect(): void {
       build: BUILD,
       profile,
       ...(install === '' ? {} : { install }),
+      ...(stopped.length === 0 ? {} : { stopped }),
     }),
   );
 }
@@ -292,7 +291,7 @@ async function perform(request: Request): Promise<unknown> {
       holdPairings(request.list, request.port).catch(grantsFailed);
       return null;
     case 'localAsk':
-      return localAsk(request.agent, request.all, request.ask !== false);
+      return locals.ask(request.agent, request.all, request.ask !== false, request.asker, request.ending === true);
     case 'closeTabs':
       // The relay ended the pairing: its tabs close, then its rules go once none is left; the answer says they are
       // closed, or fails naming those left, which keep their rules (the relay then closes them itself too).
@@ -1342,7 +1341,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   }
   if (kind === 'pairAnswer' && typeof allow === 'boolean') {
     const answered = localTabs.has(tabId)
-      ? localAnswer(tabId, allow)
+      ? locals.answer(tabId, allow)
       : writeCard
         ? firstWrites.restoreCard(tabId, sender.url).then(() => firstWrites.cardAnswer(tabId, allow))
         : pairAnswer(tabId, allow, { grant, typed, name });
@@ -1595,38 +1594,6 @@ function notify(text: string): void {
     .catch((error: unknown) => console.warn(`tabrika: a notification did not show (${text}):`, error));
 }
 
-// ---- local agents: one click before a new name ---------------------------------------------------------------------
-// A program on this computer that holds the relay token connects under a name; the first time a name connects (and the
-// first time it asks for every tab), the person allows it here, on the extension's own page in a tab of its own. The
-// names allowed stay in this profile's storage, each with Forget in the icon's menu.
-
-/** chrome.storage.local key: the local agent names the person allowed (pairing.ts, `LocalAgents`). */
-const LOCAL_KEY = 'localAgents';
-/** How long the person has to answer: no answer refuses. */
-const LOCAL_ASK_MS = 2 * 60_000;
-
-/** The ask open for each name (and `all`): a second connection meanwhile waits for the same answer. */
-const localAsks = new Map<string, Promise<boolean>>();
-
-async function readLocal(): Promise<LocalAgents> {
-  const stored: Record<string, unknown> = await chrome.storage.local.get(LOCAL_KEY);
-  return localAgentsIn(stored[LOCAL_KEY]);
-}
-
-/** Whether the person allows a local agent name: at once when they did before, else once they click on the page this
- * opens in a new tab; never asked (`ask` false), a name they did not allow before is a no. */
-async function localAsk(agent: string, all: boolean, ask: boolean): Promise<boolean> {
-  if (!isAgentName(agent)) return false;
-  if (localAllowed(await readLocal(), agent, all)) return true;
-  if (!ask) return false;
-  const key = all ? `${agent} all` : agent;
-  const open = localAsks.get(key);
-  if (open !== undefined) return open;
-  const asked = askPerson(agent, all).finally(() => localAsks.delete(key));
-  localAsks.set(key, asked);
-  return asked;
-}
-
 /** Opens a card of the extension's own page in a new tab of its own, in the last window the person used, and gives the
  * tab. */
 async function openCard(url: string): Promise<number> {
@@ -1638,46 +1605,6 @@ async function openCard(url: string): Promise<number> {
   // Read again now; a group it gets a moment later is taken off too, as for any new tab (tabs.onUpdated).
   await keepPersonsTab(await chrome.tabs.get(tabId).catch(() => tab)).catch(() => false);
   return tabId;
-}
-
-/** Opens the page for a local agent's ask, and waits for the person's click, or `LOCAL_ASK_MS`. */
-async function askPerson(agent: string, all: boolean): Promise<boolean> {
-  const tabId = await openCard(PAIR_PAGE);
-  const browser = await ownName();
-  return new Promise<boolean>((resolve) => {
-    let answered = false;
-    const prompt: PairPrompt = { tabId, link: '', state: all ? 'local-all' : 'local', agent, browser, local: true };
-    const answer: LocalAnswer = (allow, shown) => {
-      if (answered) return;
-      answered = true;
-      clearTimeout(timer);
-      const entry = localTabs.get(tabId);
-      if (entry !== undefined) {
-        entry.prompt = { ...entry.prompt, state: shown ?? (allow ? 'allowed' : 'refused') };
-        void tellPage(entry.prompt);
-      }
-      resolve(allow);
-    };
-    const timer = setTimeout(() => answer(false, 'expired'), LOCAL_ASK_MS);
-    localTabs.set(tabId, { agent, all, prompt, answer });
-    void tellPage(prompt);
-  });
-}
-
-/** The person clicked Allow or Refuse on a local agent's page: an Allow keeps the name (with every tab, when asked). */
-async function localAnswer(tabId: number, allow: boolean): Promise<boolean> {
-  const local = localTabs.get(tabId);
-  if (local === undefined || (local.prompt.state !== 'local' && local.prompt.state !== 'local-all')) return false;
-  if (!(await mayAnswerIn(tabId))) return false;
-  if (allow) {
-    const kept = await readLocal();
-    const before = Object.hasOwn(kept, local.agent) ? kept[local.agent] : undefined;
-    await chrome.storage.local.set({
-      [LOCAL_KEY]: { ...kept, [local.agent]: { all: local.all || before?.all === true } },
-    });
-  }
-  local.answer(allow);
-  return true;
 }
 
 // ---- the icon's menu: End a pairing, Forget a local or known agent -------------------------------------------------
@@ -1697,21 +1624,21 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
 }
 
 /** Rebuilds the icon's menu: Open Tabrika on top (0.19.0), the site access item while Tabrika lacks it, an End item per
- * live pairing with its sites and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per local
- * agent the person allowed, one per known agent (0.12.0), and the check at Allow's tick box while it shows (0.13.1), as
+ * live pairing with its sites and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per tool
+ * and folder (0.28.0) and per local agent the person allowed, one per known agent (0.12.0), and the check at Allow's tick box while it shows (0.13.1), as
  * the relay last said it. */
 function showMenu(): Promise<void> {
   home.moved(); // the home page and the badge show the same agents
   menuTurn = menuTurn.then(async () => {
     try {
-      const local = await readLocal().catch((): LocalAgents => ({}));
+      const { names: local, askers } = await locals.read().catch(() => NONE_KEPT);
       const tabs = await tabCounts().catch((): Record<string, number> => ({}));
       const known = (await listAgents(agentStore).catch((): KnownAgent[] => [])).map(({ fingerprint, name }) => ({
         fingerprint,
         name,
       }));
       const noAccess = hostAccess === false;
-      const state = { home: true, tabs, noAccess, known, ...(osCheck === undefined ? {} : { osCheck }) };
+      const state = { home: true, tabs, noAccess, known, askers, ...(osCheck === undefined ? {} : { osCheck }) };
       await chrome.contextMenus.removeAll();
       for (const { id, title, parentId, enabled, type, checked } of menuItems(livePairings, local, new Date(), state)) {
         chrome.contextMenus.create({
@@ -1741,8 +1668,8 @@ async function tabCounts(): Promise<Record<string, number>> {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  // a new local or known agent, or a tab an agent got or lost (the End items count them)
-  if (area === 'local' && (LOCAL_KEY in changes || OWNERS_KEY in changes || AGENTS_KEY in changes)) void showMenu();
+  // a new known agent, or a tab an agent got or lost (the End items count them)
+  if (area === 'local' && (OWNERS_KEY in changes || AGENTS_KEY in changes)) void showMenu();
   // a first change's ask opened or ended: the home page and the badge show it
   if (area === 'local' && GRANTS_KEY in changes) home.moved();
 });
@@ -1764,12 +1691,13 @@ chrome.contextMenus.onClicked.addListener(({ menuItemId, checked }) => {
   }
   const id = endedBy(menuItemId);
   if (id !== undefined) send({ event: 'pairEnd', id });
+  const notForgotten = (error: unknown) => console.warn('tabrika: Forget did not finish:', error);
   const agent = forgotBy(menuItemId);
-  if (agent !== undefined) void forgetLocal(agent);
+  if (agent !== undefined) locals.forget(agent).catch(notForgotten);
+  const asker = forgotAsker(menuItemId);
+  if (asker !== undefined) locals.forgetAsker(asker).catch(notForgotten);
   const fingerprint = forgotKey(menuItemId);
-  if (fingerprint !== undefined) {
-    void forgetKnown(fingerprint).catch((error: unknown) => console.warn('tabrika: Forget did not finish:', error));
-  }
+  if (fingerprint !== undefined) forgetKnown(fingerprint).catch(notForgotten);
 });
 
 /** Asks the relay to turn the check at Allow on or off. Chrome ticks or unticks the menu's box at once: it shows what the
@@ -1779,16 +1707,6 @@ function switchCheck(on: boolean): void {
   osAsking = port !== undefined;
   send({ event: 'osCheck', on });
   void showMenu();
-}
-
-/** Forgets a local agent name: the relay ends its live connections to this profile, and its next connection asks the
- * person again. */
-async function forgetLocal(agent: string): Promise<void> {
-  const kept = await readLocal();
-  if (!Object.hasOwn(kept, agent)) return;
-  delete kept[agent];
-  await chrome.storage.local.set({ [LOCAL_KEY]: kept });
-  send({ event: 'forgetLocal', agent });
 }
 
 // ---- the browser's rules: a pairing held to its sites (0.11.0) -----------------------------------------------------
@@ -2291,6 +2209,10 @@ async function applyPermissionSteps({ clear, set }: PermissionSteps): Promise<vo
   for (const each of set) await setSiteSetting(each);
 }
 
+// ---- the agents on this computer: local-agents.ts ------------------------------------------------------------------
+
+const locals = new LocalNames({ openCard, ownName, mayAnswerIn, send, changed: () => void showMenu() });
+
 // ---- the first change on each Write site (0.13.0): first-write.ts ----------------------------------------------------
 
 const firstWrites = new FirstWrites({
@@ -2329,7 +2251,7 @@ async function homeParts(): Promise<HomeParts> {
   const [tabs, owners, local, saved, own, { list, older, unread }] = await Promise.all([
     chrome.tabs.query({}),
     readOwners(),
-    readLocal().catch((): LocalAgents => ({})),
+    locals.read().catch(() => NONE_KEPT),
     listAgents(agentStore).catch((): KnownAgent[] => []),
     ownName(),
     hubs.forPage(),
@@ -2346,7 +2268,10 @@ async function homeParts(): Promise<HomeParts> {
     grants,
     standing,
     atWork,
-    local,
+    local: local.names,
+    askers: local.askers,
+    stopped: local.stopped,
+    askerOf: (agent) => locals.askerOf(agent),
     saved,
     hubs: list,
     devices: added,
@@ -2373,7 +2298,9 @@ async function homeStep(step: Exclude<HomeStep, { name: string }>): Promise<bool
     }
   } else if ('send' in step) send(step.send);
   else if ('forgetKey' in step) await forgetKnown(step.forgetKey);
-  else if ('forgetLocal' in step) await forgetLocal(step.forgetLocal);
+  else if ('forgetLocal' in step) await locals.forget(step.forgetLocal);
+  else if ('forgetAsker' in step) await locals.forgetAsker(step.forgetAsker);
+  else if ('stopLocal' in step) await locals.stop(step.stopLocal);
   else switchCheck(step.check);
   return true;
 }

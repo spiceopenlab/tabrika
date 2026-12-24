@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createServer as createNetServer, type Socket } from 'node:net';
@@ -2301,6 +2301,195 @@ describe('a program on this computer with the relay token', () => {
       assert.deepEqual(extension.personAsked.at(-1), { agent: 'claude-5', all: false });
     } finally {
       brave.close();
+    }
+  });
+});
+
+// The command itself, against a relay and an extension of the test's own: agent-browser and launchctl are stand-ins.
+describe('the command of an agent allowed by its tool and folder (0.28.0)', () => {
+  const skip = process.platform === 'win32' ? 'a stand-in on PATH is a shell script' : false;
+  const CLI = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts');
+  // not in a temporary folder, which has no asker
+  const cache = join(import.meta.dirname, '..', 'node_modules', '.cache');
+  let relay: TestRelay;
+  let extension: FakeExtension;
+  let folder: string;
+  const clients: AgentClient[] = [];
+  const at = (...path: string[]): string => join(folder, ...path);
+
+  beforeEach(async () => {
+    mkdirSync(cache, { recursive: true });
+    folder = realpathSync.native(mkdtempSync(join(cache, 'tabrika-command-')));
+    for (const each of ['app/.git', 'app/src', 'other/.git', 'bin']) mkdirSync(at(each), { recursive: true });
+    // running from its first command to its `close`; it notes each command, and a click
+    writeFileSync(
+      at('bin', 'agent-browser'),
+      `#!/bin/sh
+cd '${folder}' || exit 9
+echo "$*" >> commands
+case "$*" in
+  "session list") [ -f running ] && cat running; exit 0;;
+  *" close") rm -f running; exit 0;;
+  *" click "*) : > clicked;;
+esac
+echo "$2" > running
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(at('bin', 'launchctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    relay = await startRelay({ localHoldMs: 200 });
+    writeFileSync(join(relay.config.home, 'token'), `${TOKEN}\n`, { mode: 0o600 });
+    writeFileSync(join(relay.config.home, 'update-checked'), ''); // just now: no update starts in the background
+    extension = await FakeExtension.connect(relay.config.socketPath, 'Google Chrome', '0.28.0');
+    await until(() => relay.relay.browserNames().length > 0, 'the extension');
+  });
+  afterEach(async () => {
+    for (const client of clients.splice(0)) client.close();
+    extension.close();
+    await relay.stop();
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  /** Runs `tabrika` in a folder, in a shell of Claude Code's, or in one no tool set up (`shell` empty). */
+  const tabrika = (
+    cwd: string,
+    args: string[],
+    port = relay.config.port,
+    shell: NodeJS.ProcessEnv = { CLAUDECODE: '1' },
+  ) =>
+    new Promise<{ code: unknown; stdout: string; stderr: string }>((resolve) => {
+      const {
+        CLAUDECODE: _claude,
+        CODEX_THREAD_ID: _codex,
+        TABRIKA_TABS: _tabs,
+        TABRIKA_BROWSER: _browser,
+        ...rest
+      } = process.env;
+      const env = {
+        ...rest,
+        ...shell,
+        ...{ TABRIKA_AGENT: 'one', TABRIKA_DRIVER: 'agent-browser', TABRIKA_TOKEN_FILE: '' },
+        ...{ TABRIKA_HOME: relay.config.home, TABRIKA_PORT: String(port), PATH: `${at('bin')}:${process.env.PATH}` },
+      };
+      // async: the relay answers from this process
+      execFile(process.execPath, [CLI, ...args], { cwd: at(cwd), env, timeout: 60_000 }, (error, stdout, stderr) =>
+        resolve({ code: error === null ? 0 : error.code, stdout, stderr }),
+      );
+    });
+  const NAME = 'tabrika-one';
+  const allowed = () => extension.askersAllowed.add(`Claude Code ${at('app')}`);
+
+  /** The agent at work from its folder, with one tab. */
+  async function works(): Promise<{ tabId: number }> {
+    const tab = extension.addTab('https://bank.example', NAME);
+    const opened = await tabrika('app', ['open', 'https://bank.example']);
+    assert.equal(opened.code, 0, opened.stderr);
+    const client = await AgentClient.connect(relay.url(`/devtools/browser/${NAME}`));
+    clients.push(client);
+    await client.run('Page.enable', {}, await client.attach(tab.targetId));
+    return tab;
+  }
+
+  it('downloads a file and closes its tabs, with nobody asked', { skip }, async () => {
+    allowed();
+    const { tabId } = await works();
+    const saved = at('report.csv');
+    writeFileSync(saved, 'a,b\n1,2\n');
+    const url = 'https://bank.example/report.csv';
+    extension.saved.set(url, { path: saved, bytes: 8 });
+    const downloading = tabrika('app/src', ['download', '@e1', at('taken', 'copy.csv')]);
+    await until(() => existsSync(at('clicked')) || undefined, 'the click', 30_000);
+    const params = { guid: 'g1', url, suggestedFilename: 'report.csv', frameId: 'F' };
+    extension.event({ tabId, method: 'Page.downloadWillBegin', params });
+    extension.event({ tabId, method: 'Page.downloadProgress', params: { guid: 'g1', state: 'completed' } });
+    const downloaded = await downloading;
+    assert.equal(downloaded.code, 0, downloaded.stderr);
+    assert.equal(readFileSync(at('taken', 'copy.csv'), 'utf8'), 'a,b\n1,2\n');
+    assert.equal(clients[0]?.ws.readyState, WebSocket.OPEN, 'the same folder: its connection stayed');
+    const listed = await tabrika('other', ['downloads']);
+    assert.match(listed.stdout, /^completed\t.*report\.csv\t/, 'from any folder');
+    const done = await tabrika('app', ['done']);
+    assert.match(done.stdout, /^tabrika: closed your 1 tab\(s\)/);
+    assert.deepEqual(extension.personAsked, []);
+    const addresses = readFileSync(at('commands'), 'utf8').match(/ws:\S+/g) ?? [];
+    assert.deepEqual([...new Set(addresses)], [relay.url(`/devtools/browser/${NAME}`)], 'one address, asker or not');
+  });
+
+  it('closes its tabs from another folder, and after a Stop that left one open', { skip }, async () => {
+    allowed();
+    await works();
+    assert.match((await tabrika('other', ['done'])).stdout, /^tabrika: closed your 1 tab\(s\)/);
+    await works();
+    extension.send({ event: 'forgetLocal', agent: NAME, stop: true });
+    await until(() => clients.at(-1)?.ws.readyState === WebSocket.CLOSED || undefined, 'the Stop');
+    assert.match((await tabrika('app', ['done'])).stdout, /^tabrika: closed your 1 tab\(s\)/);
+    assert.deepEqual(extension.personAsked, []);
+  });
+
+  it('is asked again from another folder, on a new connection, and its tab stays', { skip }, async () => {
+    allowed();
+    extension.localAnswer = undefined;
+    const { tabId } = await works();
+    writeFileSync(at('commands'), '');
+    const elsewhere = await tabrika('other', ['open', 'https://bank.example']);
+    assert.equal(elsewhere.code, 0, elsewhere.stderr);
+    const ran = readFileSync(at('commands'), 'utf8').split('\n');
+    assert.match(ran[1] ?? '', / close$/, `the session kept its old connection: ${ran.join('; ')}`);
+    await until(() => clients.at(-1)?.ws.readyState === WebSocket.CLOSED || undefined, 'its connection ended');
+    assert.equal((await refusedWith(relay.url(`/devtools/browser/${NAME}`))).status, 503);
+    const asker = { tool: 'Claude Code', folder: at('other') };
+    assert.deepEqual(extension.personAsked, [{ agent: NAME, all: false, asker }]);
+    assert.ok(extension.tabs.has(tabId));
+  });
+
+  it('a program that is no tool of the table is asked by name, in an allowed folder too', { skip }, async () => {
+    allowed();
+    extension.localAnswer = undefined;
+    await works();
+    assert.equal((await tabrika('app', ['open', 'https://bank.example'], undefined, {})).code, 0);
+    assert.equal((await refusedWith(relay.url(`/devtools/browser/${NAME}`))).status, 503);
+    assert.deepEqual(extension.personAsked, [{ agent: NAME, all: false }]);
+  });
+
+  it('a download from another folder clicks nothing, and done then says its tab stays open', { skip }, async () => {
+    allowed();
+    extension.localAnswer = undefined;
+    const { tabId } = await works();
+    assert.notEqual((await tabrika('other', ['download', '@e1', at('taken', 'copy.csv')])).code, 0);
+    assert.ok(!existsSync(at('clicked')), 'no click under what another folder was allowed');
+    const done = await tabrika('other', ['done']);
+    assert.equal(done.code, 4);
+    assert.match(done.stderr, /1 tab\(s\) of yours stay open/);
+    assert.ok(extension.tabs.has(tabId));
+    assert.equal((await tabrika('app', ['open', 'https://bank.example'])).code, 0);
+    assert.match((await tabrika('other', ['done'])).stdout, /^tabrika: closed your 1 tab\(s\)/);
+  });
+
+  it('works with a relay older than 0.28.0, which takes no asker', { skip }, async () => {
+    const asked: string[] = [];
+    // an older relay: this one, but for the route it does not know
+    const older = createHttpServer((req, res) => {
+      const path = req.url ?? '';
+      asked.push(path);
+      if (path.startsWith('/asker/')) {
+        res.writeHead(404).end('{"error":"not found"}');
+        return;
+      }
+      const { host: _host, connection: _connection, ...headers } = req.headers;
+      fetch(`http://127.0.0.1:${relay.config.port}${path}`, {
+        ...(req.method === undefined ? {} : { method: req.method }),
+        headers: headers as Record<string, string>,
+      }).then(async (answer) => res.writeHead(answer.status).end(await answer.text()));
+    });
+    await new Promise<void>((resolve) => older.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = older.address() as AddressInfo;
+      const opened = await tabrika('app', ['open', 'https://bank.example'], port);
+      assert.equal(opened.code, 0, opened.stderr);
+      assert.ok(asked.includes(`/asker/${NAME}`));
+    } finally {
+      older.closeAllConnections();
+      await new Promise((resolve) => older.close(resolve));
     }
   });
 });

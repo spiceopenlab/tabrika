@@ -3,18 +3,21 @@ import { describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { askerOf, FILES } from '../src/cli/asker.ts';
 import { cliEnvironment, createServer, DOWNLOADS, type Result } from '../src/mcp/server.ts';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
 /** A server on a fake `run` that answers `result` and records each command, with a client linked to it in memory. */
-async function connect(result: Result = { status: 0, stdout: 'ok\n', stderr: '' }) {
+async function connect(result: Result = { status: 0, stdout: 'ok\n', stderr: '' }, name = 'test') {
   const calls: string[][] = [];
+  const clients: (string | undefined)[] = [];
   const read: string[] = [];
   const removed: string[] = [];
   const server = createServer({
-    run: async (args) => {
+    run: async (args, client) => {
       calls.push(args);
+      clients.push(client);
       return result;
     },
     readFile: async (path) => {
@@ -26,11 +29,11 @@ async function connect(result: Result = { status: 0, stdout: 'ok\n', stderr: '' 
     },
   });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'test', version: '0' });
+  const client = new Client({ name, version: '0' });
   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
   const call = async (name: string, args: Record<string, unknown> = {}) =>
     (await client.callTool({ name, arguments: args })) as CallToolResult;
-  return { client, calls, read, removed, call, close: () => client.close() };
+  return { client, calls, clients, read, removed, call, close: () => client.close() };
 }
 
 function textOf(result: CallToolResult): string {
@@ -227,5 +230,33 @@ describe("the MCP server's commands", () => {
     assert.equal(env.TABRIKA_WEB_ONLY, '1');
     assert.equal(env.AGENT_BROWSER_CDP, undefined);
     assert.equal(env.PATH, '/bin');
+  });
+
+  it('are told the name their client gave, the ones of a picture and a download too', async () => {
+    const { clients, call, close } = await connect(undefined, 'claude-code');
+    for (const [tool, args] of [
+      ['browser_snapshot', {}],
+      ['browser_screenshot', {}],
+      ['browser_download', { target: '@e1' }],
+    ] as const)
+      await call(tool, args);
+    assert.deepEqual(clients, ['claude-code', 'claude-code', 'claude-code']);
+    await close();
+  });
+
+  it('count as the tool their client says it is, never as the one whose shell started the server', () => {
+    const inherited = { CLAUDECODE: '1', PATH: '/bin' };
+    // a disk with no repository on it: which tool it is, is the question
+    const id = (path: string) => ({ disk: 'one', id: path });
+    const files = { ...FILES, id, real: (path: string) => path, kind: () => undefined };
+    const place = { system: 'darwin' as const, cwd: '/w/app', homes: ['/Users/someone'], temps: [], files };
+    const toolOf = (env: NodeJS.ProcessEnv) => askerOf(env, place)?.tool;
+    assert.equal(toolOf(inherited), 'Claude Code', 'in a shell of its own');
+    assert.equal(toolOf(cliEnvironment(inherited, 'mcp-1', 'claude-code')), 'Claude Code');
+    assert.equal(toolOf(cliEnvironment(inherited, 'mcp-1', 'codex-mcp-client')), 'Codex');
+    assert.equal(toolOf(cliEnvironment({ CODEX_THREAD_ID: 't', ...inherited }, 'mcp-1', 'claude-code')), 'Claude Code');
+    for (const client of ['some-editor', '', undefined, 'constructor'])
+      assert.equal(toolOf(cliEnvironment(inherited, 'mcp-1', client)), undefined, `${client}`);
+    assert.equal(cliEnvironment({ ClaudeCode: '1' }, 'mcp-1').ClaudeCode, undefined, 'one name in any letter case');
   });
 });

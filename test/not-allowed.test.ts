@@ -6,10 +6,13 @@ import type { LocalWord } from '../src/relay/relay.ts';
 const failed = (status: string) => `CDP connection failed: CDP WebSocket connect failed: HTTP error: ${status}`;
 const [NO, WAITS] = [failed('403 Forbidden'), failed('503 Service Unavailable')];
 
-/** A name, and how the relay says the person's word on it stands. */
-const named = (word: LocalWord | undefined, allTabs = false) => ({
+/** A name, and how the relay says the person's word on it stands; `asker`: of its tool and folder, for its own tabs. */
+const named = (word: LocalWord | undefined, allTabs = false, asker?: { own: LocalWord; is: string }) => ({
   ...{ agent: 'research-1', allTabs },
-  word: async () => word,
+  word: async () => ({
+    ...(word === undefined ? {} : allTabs ? { all: word } : { own: word }),
+    ...(asker === undefined ? {} : { own: asker.own, asker: asker.is }),
+  }),
 });
 
 describe('a connection refused for want of the person', () => {
@@ -24,6 +27,18 @@ describe('a connection refused for want of the person', () => {
     const said = await notAllowed(NO, 1, named('refused'));
     assert.match(said ?? '', /^tabrika: the person did not allow research-1 in the browser: .*2 minutes.*10 minutes/);
     assert.match((await notAllowed(NO, 1, named('refused', true))) ?? '', /did not allow research-1 with all tabs/);
+  });
+
+  it('names the tool and the folder the person is asked about, and the agent when it is about every tab', async () => {
+    const is = 'Claude Code in my-project';
+    const asked = await notAllowed(WAITS, 2, named('asked', false, { own: 'asked', is }));
+    assert.match(asked ?? '', /^tabrika: allow Claude Code in my-project in the browser: /);
+    const refused = await notAllowed(NO, 1, named('refused', false, { own: 'refused', is }));
+    assert.match(refused ?? '', /did not allow Claude Code in my-project in the browser: /);
+    const every = await notAllowed(NO, 1, named('refused', true, { own: 'refused', is }));
+    assert.match(every ?? '', /did not allow Claude Code in my-project in the browser: /, 'refused with its own tabs');
+    const all = await notAllowed(WAITS, 2, named('asked', true, { own: 'asked', is }));
+    assert.match(all ?? '', /allow research-1 with all tabs in the browser/);
   });
 
   it('leaves to the next try whatever the relay does not say waits for them', async () => {

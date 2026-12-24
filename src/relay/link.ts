@@ -1,5 +1,6 @@
 // The link to one browser's extension: requests out, replies and events in, over the host's socket.
 import type { Socket } from 'node:net';
+import { isAgentName } from '../../extension/src/pairing.ts';
 import type { Event, ExtensionMessage, Operation, Operations } from '../../extension/src/protocol.ts';
 import { encodeFrame, FrameReader } from './frames.ts';
 import { log } from './log.ts';
@@ -30,6 +31,8 @@ export class ExtensionLink {
   build = '';
   /** The random id this browser profile's extension keeps, which pairings bind to; empty before 0.7.0. */
   install = '';
+  /** The local agent names the person stopped in this browser profile and has not allowed since (0.28.0). */
+  stopped: readonly string[] = [];
   /** Settles when the extension has said which browser it is. */
   readonly ready: Promise<void>;
   onEvent: (event: Event) => void = () => {};
@@ -112,6 +115,10 @@ export class ExtensionLink {
       this.build = message.build ?? '';
       this.install =
         typeof message.install === 'string' && /^[A-Za-z0-9_-]{22}$/.test(message.install) ? message.install : '';
+      const { stopped } = message as { stopped?: unknown };
+      this.stopped = Array.isArray(stopped)
+        ? (stopped as unknown[]).filter((name) => typeof name === 'string').filter(isAgentName)
+        : [];
       this.settleHello();
       return;
     }

@@ -7,6 +7,7 @@ import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, s
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Asker } from '../../extension/src/protocol.ts';
 import {
   browserProblem,
   type Found,
@@ -51,6 +52,7 @@ import { unfinishedLine } from '../update/unfinished.ts';
 import { VERSION } from '../version/version.ts';
 import { atInstall } from './agent-browser.ts';
 import { agentName } from './agent-name.ts';
+import { askerOf, here } from './asker.ts';
 import { type Driver, driverOf, useOwnDriver } from './drivers.ts';
 import { helpFor } from './help.ts';
 import {
@@ -107,6 +109,8 @@ const RELAY_JOB = 'dev.tabrika.relay';
 const DOWNLOAD_START_MS = 15_000;
 const DOWNLOAD_FINISH_MS = 10 * 60_000;
 const DOWNLOAD_POLL_MS = 250;
+/** How long each try waits before it tells the relay the tool and folder. */
+const ASKER_WAITS_MS = [0, 250, 1000, 3000];
 
 class RelayClient {
   private readonly config: Config;
@@ -212,7 +216,8 @@ class RelayClient {
     return status;
   }
 
-  async done(agent: string): Promise<number> {
+  /** Closes the agent's tabs: how many, and how many stay open because the relay refused (0.28.0). */
+  async done(agent: string): Promise<{ closed: number; open: number }> {
     try {
       const response = await fetch(`${this.base}/done/${agent}`, {
         method: 'POST',
@@ -220,10 +225,37 @@ class RelayClient {
         signal: AbortSignal.timeout(this.remote ? 30_000 : 10_000),
       });
       ended(response);
-      return ((await response.json()) as { closed?: number }).closed ?? 0;
+      const { closed = 0, open = 0 } = (await response.json()) as { closed?: number; open?: number };
+      return { closed, open };
     } catch {
-      return 0;
+      return { closed: 0, open: 0 };
     }
+  }
+
+  /** Tells the relay the tool and the folder this command works for (0.28.0), or that it has none: the relay checks what
+   * the person allowed against the last it was told, so none goes on with an earlier command's. Whether connections of
+   * the agent ended for it. A relay older than 0.28.0 takes none, and asks by the agent's name. */
+  async tellAsker(agent: string, asker: Asker | undefined): Promise<boolean> {
+    for (const wait of ASKER_WAITS_MS) {
+      await sleep(wait);
+      if (wait > 0) await this.ensure();
+      try {
+        if (!(await this.isRelay())) return this.otherProgram();
+        const response = await fetch(`${this.base}/asker/${agent}`, {
+          method: 'POST',
+          headers: { ...this.headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ asker: asker ?? null }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (response.status === 404) return false;
+        if (response.ok) return ((await response.json()) as { ended: number }).ended > 0;
+        // a folder with too long a path: its agent is asked by name
+        if (response.status === 413 && asker !== undefined) return this.tellAsker(agent, undefined);
+      } catch {
+        // the relay is restarting: the next try
+      }
+    }
+    return fail(4, 'tabrika: the relay did not answer. Run `tabrika status`.');
   }
 
   /** The downloads the agent's own tabs started, oldest first. */
@@ -794,9 +826,15 @@ async function main(args: string[]): Promise<number> {
       return 0;
     }
     case 'done': {
-      const closed = (await relay.withBrowser()) ? await relay.done(agent) : 0;
+      const { closed, open } = (await relay.withBrowser()) ? await relay.done(agent) : { closed: 0, open: 0 };
       await browser.end();
       rmSync(join(config.home, 'agents', `${agent}.connected`), { force: true });
+      if (open > 0) {
+        return fail(
+          4,
+          `tabrika: ended your session (${agent}), but ${open} tab(s) of yours stay open: the person has not allowed the tool and folder you ran your last command from. Run tabrika tab list from the folder they allowed, then tabrika done.`,
+        );
+      }
       console.log(`tabrika: closed your ${closed} tab(s) and ended your session (${agent})`);
       return 0;
     }
@@ -821,6 +859,11 @@ async function main(args: string[]): Promise<number> {
     }
     return 0;
   }
+  // What the person's Allow covers is told before anything connects, again whenever this command does, and never by a
+  // paired agent, whose pairing says what it may do. `done` and `downloads`, above, go by what the last command told.
+  const asker = paired === undefined ? askerOf(process.env, here()) : undefined;
+  const tell = async (): Promise<boolean> => paired === undefined && (await relay.tellAsker(agent, asker));
+  const cut = await tell();
   // agent-browser keeps the agent's connection open between commands, and does not notice when the relay or a browser
   // restarted under it (a command then waits 30 s for nothing): a connection older than both is opened again first.
   const connectedTo = join(config.home, 'agents', `${agent}.connected`);
@@ -829,7 +872,7 @@ async function main(args: string[]): Promise<number> {
   const before = existsSync(connectedTo) ? readFileSync(connectedTo, 'utf8') : '';
   // Tabrika's own driver follows its connection itself: of commands begun together, none ends another's new host
   if (!(await browser.isRunning())) await browser.begin();
-  else if (before !== current && browser.followsConnection !== true) {
+  else if (cut || (before !== current && browser.followsConnection !== true)) {
     await browser.end();
     await browser.begin();
   }
@@ -859,6 +902,7 @@ async function main(args: string[]): Promise<number> {
       // a host of Tabrika's own driver whose connection dropped has ended by itself: the one there now may be another
       // command's, just begun
       if (browser.followsConnection !== true) await browser.end();
+      await tell();
       await browser.begin();
       const now = await relay.status();
       if (now !== undefined) writeFileSync(connectedTo, connectionOf(now));
@@ -867,7 +911,7 @@ async function main(args: string[]): Promise<number> {
       ? {
           notAllowed: async (said: string, tries: number) => {
             const allTabs = process.env.TABRIKA_TABS === 'all';
-            const word = async () => (await relay.status())?.agent?.word?.[allTabs ? 'all' : 'own'];
+            const word = async () => (await relay.status())?.agent?.word;
             const why = await notAllowed(said, tries, { agent, allTabs, word });
             // the next command connects anew. A host of the own driver, which holds no connection now, ends by itself
             // a while after its last command: another command of the agent may be waiting on it for the same click

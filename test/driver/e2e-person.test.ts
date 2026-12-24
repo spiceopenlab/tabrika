@@ -189,11 +189,15 @@ describe("a tab of the person's", withChrome, () => {
       // the recording ended with the visit, and the agent is told where it went
       assert.match(stderr, new RegExp(`left-${leave[0]}\\.webm`));
       assert.equal(readFileSync(join(folder, `left-${leave[0]}.webm`)).readUInt32BE(0), 0x1a45dfa3);
+      let seen = '';
       await until(
-        async () => ((await inPage(person.targetId, look)) === before ? true : undefined),
+        async () => {
+          seen = await inPage(person.targetId, look);
+          return seen === before ? true : undefined;
+        },
         'the page as it was',
         15_000,
-      );
+      ).catch((error: Error) => assert.fail(`${error.message}: ${before} before, ${seen} now`));
       assert.match(await inPage(person.targetId, asks.replace('/api/x', '/api/y')), /"path":"\/api\/y"/);
       // nor with the next page it shows
       await inPage(person.targetId, 'location.reload(); 1');

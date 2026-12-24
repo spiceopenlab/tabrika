@@ -82,12 +82,15 @@ describe("a page's files on Tabrika's own driver", withChrome, () => {
         video.muted = true;
         video.onerror = () => resolve(video.error.message);
         video.onloadeddata = () => { video.currentTime = video.duration - 0.05; };
-        video.onseeked = () => {
+        // a slow browser may say it got there before the frame can be drawn: the canvas is then clear, not black
+        const look = (tries) => {
           const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
           canvas.getContext('2d').drawImage(video, 0, 0, 1, 1);
-          const [red, green, blue] = canvas.getContext('2d').getImageData(0, 0, 1, 1).data;
-          resolve({ seconds: video.duration, wide: video.videoWidth, high: video.videoHeight, red, green, blue });
+          const [red, green, blue, drawn] = canvas.getContext('2d').getImageData(0, 0, 1, 1).data;
+          if (drawn === 0 && tries > 0) return setTimeout(look, 100, tries - 1);
+          resolve({ drawn, seconds: video.duration, wide: video.videoWidth, high: video.videoHeight, red, green, blue });
         };
+        video.onseeked = () => look(50);
         const bytes = Uint8Array.from(atob('${video.toString('base64')}'), (each) => each.charCodeAt(0));
         video.src = URL.createObjectURL(new Blob([bytes], { type: 'video/webm' }));
       })`,

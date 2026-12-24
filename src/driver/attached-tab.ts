@@ -2,7 +2,7 @@
 // that waits for the agent holds the page, which then answers nothing: whatever asks the page is told so rather than
 // left to wait. The browser tells of a dialog only as it opens, so a page that answers nothing when the driver comes to
 // it is taken as held by one of before.
-import type { CdpResult } from './cdp.ts';
+import { type CdpResult, CdpTimeout } from './cdp.ts';
 import { DialogOpen, PageError } from './output.ts';
 import { type Child, PageFrames } from './page-frames.ts';
 import type { Dialog, FramePlace, Method, Tab, Wire } from './types.ts';
@@ -51,6 +51,18 @@ export interface Setup {
   leaving?(tab: Tab, wire: Wire): Promise<string[]>;
 }
 
+/** What was sent, or the timeout the connection itself would give; what comes later is dropped. */
+function within<T>(sent: Promise<T>, ms: number, method: Method): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new CdpTimeout(`${method} got no answer in ${Math.round(ms / 100) / 10} s`, -32000, method)),
+      ms,
+    );
+  });
+  return Promise.race([sent, late]).finally(() => clearTimeout(timer));
+}
+
 /** A tab the driver is attached to. */
 export class AttachedTab implements Tab {
   readonly targetId: string;
@@ -65,6 +77,8 @@ export class AttachedTab implements Tab {
   private readonly setup: Setup | undefined;
   private watched: Promise<void> | undefined;
   private readonly listeners = new Set<Listener>();
+  /** The pictures the browser still takes of the page, those a command no longer waits for too. */
+  private readonly pictures = new Set<Promise<unknown>>();
   private readonly stop: () => void;
 
   constructor(
@@ -96,7 +110,20 @@ export class AttachedTab implements Tab {
 
   send(method: Method, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<CdpResult> {
     const home = method === 'Page.handleJavaScriptDialog' ? this.askedFrom : this.frames.homeOf(params.objectId);
-    return this.frames.sendTo(home ?? this.sessionId, method, params, timeoutMs);
+    const to = home ?? this.sessionId;
+    if (method !== 'Page.captureScreenshot') return this.frames.sendTo(to, method, params, timeoutMs);
+    // the browser goes on with a picture nobody waits for any more, so its answer is still heard then (`drawn`)
+    const sent = this.frames.sendTo(to, method, params);
+    const over = () => this.pictures.delete(sent);
+    this.pictures.add(sent);
+    sent.then(over, over);
+    return timeoutMs === undefined ? sent : within(sent, timeoutMs, method);
+  }
+
+  async drawn(ms: number): Promise<void> {
+    if (this.pictures.size === 0) return;
+    const all = Promise.allSettled([...this.pictures]);
+    await this.unlessHeld(within(all, ms, 'Page.captureScreenshot').catch(() => {}));
   }
 
   on(listener: Listener): () => void {

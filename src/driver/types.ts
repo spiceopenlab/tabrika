@@ -172,6 +172,8 @@ export interface Tab {
   readonly frames?: Frames;
   /** Sends a method to this tab; one that names a remote object goes to the session that gave the object. */
   send(method: Method, params?: Record<string, unknown>, timeoutMs?: number): Promise<CdpResult>;
+  /** Waits, up to `ms`, for the pictures of the page the browser still takes, or for a dialog that holds the page. */
+  drawn?(ms: number): Promise<void>;
   /** Hears this tab's events, and those of its frames and workers with a session of their own, until the returned
    * function is called; `from` is the session an event came from. */
   on(listener: (method: string, params: Record<string, unknown>, from: string) => void): () => void;

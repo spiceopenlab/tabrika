@@ -1,9 +1,9 @@
 // Pairing links and the swap that keeps a meeting point's page from loading (0.13.0), the consent page's states, words
 // and choices (a remote link's card, 0.12.0, the card before an agent's first change on a site, 0.13.0, and the check
-// at Allow, 0.13.1, among them), the local agents the person allowed, and the End, Forget and check items of the icon's
-// menu. No browser call here, so the tests run it in Node, and the consent page loads the built file as it is
+// at Allow, 0.13.1, among them), the local agents and the tools in a folder (0.28.0) the person allowed, and the End,
+// Forget and check items of the icon's menu. No browser call here, so the tests run it in Node, and the consent page loads the built file as it is
 // (page/pair-page.ts).
-import type { KeyVerdict, OsCheck, PairGrant, PairingItem, PairPrompt, Site } from './protocol.ts';
+import type { Asker, KeyVerdict, OsCheck, PairGrant, PairingItem, PairPrompt, Site } from './protocol.ts';
 
 /** A pairing link of a relay on this computer: `http://127.0.0.1:<port>/pair/<id>#<code>`. */
 const LINK = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/pair\/([A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})$/;
@@ -214,13 +214,14 @@ export const EMPTY_ITEM = 'tabrika-none';
 /** What the icon's menu says besides the pairings and the local agents: each pairing's open tabs, by pairing id,
  * whether the extension lacks site access On all sites (0.11.0), the known agents, each by its key's fingerprint and
  * the name the person saved it under (0.12.0), and the check at Allow as the relay last said it (0.13.1). `home`: the
- * item that opens the home page goes on top (0.19.0). */
+ * item that opens the home page goes on top (0.19.0). `askers`: the tools and folders the person allowed (0.28.0). */
 export interface MenuState {
   home?: boolean;
   tabs?: Readonly<Record<string, number>>;
   noAccess?: boolean;
   known?: readonly { fingerprint: string; name: string }[];
   osCheck?: OsCheck;
+  askers?: readonly Asker[];
 }
 
 /** The menu id of the check at Allow's tick box (0.13.1). */
@@ -247,6 +248,8 @@ export function endItems(list: readonly PairingItem[], now = new Date(), tabs: M
 export const FORGET_ITEM = 'tabrika-forget:';
 /** The menu id of the parent of the Forget items, past Chrome's limit: no agent's Forget item has it. */
 const FORGET_PARENT = 'tabrika-forget-all';
+/** The menu id of the Forget item of a tool in a folder (0.28.0): this, then its `askerId`. */
+export const ASKER_ITEM = 'tabrika-forget-asker:';
 /** The menu id of a known agent's Forget item (0.12.0): this, then its key's fingerprint. */
 export const KNOWN_ITEM = 'tabrika-forget-key:';
 
@@ -277,10 +280,89 @@ export function localAllowed(local: LocalAgents, agent: string, all: boolean): b
   return kept !== undefined && (!all || kept.all);
 }
 
+// ---- a tool in a folder (0.28.0) -------------------------------------------------------------------------------------
+
+/** The tools the command tells apart (src/cli/asker.ts). Any other word is no tool: the person is asked by name. */
+export const TOOLS = ['Claude Code', 'Codex'] as const;
+export type Tool = (typeof TOOLS)[number];
+
+/** The longest path of a folder, a Mac's own limit: a longer one is asked by name. */
+const FOLDER_MAX = 1024;
+/** A whole path: a Mac's, a Windows drive's, or a shared folder's. */
+const WHOLE_PATH = /^(?:\/|[A-Za-z]:\\|\\\\)/;
+/** What stands for bytes that are no text, and what ends a path: two folders with either could read as one. */
+const NO_PATH = /[\0\ufffd\p{Cs}]/u;
+
+/** The asker a program or the storage gives, its two parts checked and nothing else kept; undefined for anything else,
+ * which is then asked by name. */
+export function askerIn(given: unknown): Asker | undefined {
+  if (typeof given !== 'object' || given === null) return undefined;
+  const { tool, folder } = given as { tool?: unknown; folder?: unknown };
+  if (typeof tool !== 'string' || !(TOOLS as readonly string[]).includes(tool)) return undefined;
+  if (typeof folder !== 'string' || folder.length > FOLDER_MAX) return undefined;
+  return WHOLE_PATH.test(folder) && !NO_PATH.test(folder) ? { tool, folder } : undefined;
+}
+
+/** One text for each asker, which no other has, and no agent's name. */
+export const askerId = ({ tool, folder }: Asker): string => JSON.stringify([tool, folder]);
+export const sameAsker = (a: Asker | undefined, b: Asker | undefined): boolean =>
+  a === undefined || b === undefined ? a === b : askerId(a) === askerId(b);
+
+/** The askers kept in storage, the one used last at the end; anything else is dropped, and so is one kept twice. */
+export function askersIn(stored: unknown): Asker[] {
+  if (!Array.isArray(stored)) return [];
+  const kept = (stored as unknown[]).flatMap((each) => askerIn(each) ?? []);
+  return kept.filter((each, at) => kept.findIndex((other) => sameAsker(other, each)) === at);
+}
+
+/** What a path may hold that no page shows as it is: control characters, direction marks, characters with no shape of
+ * their own, and spaces other than the plain one; and a plain one beside another, or at a name's end. */
+const HIDDEN =
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\S ]| (?=[ /\\]|$)|(?<=[ /\\]) /gu;
+
+/** A path as a page or a terminal shows it: whole, with what it could hide written as its code, so that no folder reads
+ * as another. */
+export const shownPath = (folder: string): string =>
+  folder.replace(HIDDEN, (one) => `[U+${(one.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}]`);
+
+const partsOf = (shown: string): { parts: string[]; mark: string } => {
+  const mark = shown.startsWith('/') ? '/' : '\\';
+  return { parts: shown.split(mark), mark };
+};
+
+/** A folder's own name, the last of its path. */
+export function folderName(folder: string): string {
+  const shown = shownPath(folder);
+  return partsOf(shown).parts.at(-1) || shown;
+}
+
+/** A path within `max` characters, for a list: its first folder, then as many of its last ones as fit, the very last
+ * always whole. */
+export function shortPath(folder: string, max: number): string {
+  const shown = shownPath(folder);
+  if (shown.length <= max) return shown;
+  const { parts, mark } = partsOf(shown);
+  const head = parts.slice(0, parts[0] === '' ? (parts[1] === '' ? 3 : 2) : 1);
+  let tail = parts.at(-1) ?? '';
+  const short = (): string => [...head, '…', tail].join(mark);
+  if (short().length > max) return `…${mark}${tail}`;
+  for (const part of parts.slice(head.length, -1).reverse()) {
+    const before = tail;
+    tail = `${part}${mark}${tail}`;
+    if (short().length <= max) continue;
+    tail = before;
+    break;
+  }
+  return short();
+}
+
+/** An asker in a few words: "Claude Code in my-project". */
+export const askerName = ({ tool, folder }: Asker): string => `${tool} in ${folderName(folder)}`;
+
 /** The icon menu's items: the home page's (0.19.0), the site access item while the extension lacks it, one End per
- * pairing, soonest end first, or a greyed "No agent is paired", then one Forget per local agent the person allowed, by
- * name, and one per known agent, by name (0.12.0), and last the check at Allow's tick box while it shows (0.13.1). Past
- * Chrome's limit of 6 at the top, a kind goes under one parent item. */
+ * pairing, soonest end first, or a greyed "No agent is paired", then one Forget per tool and folder the person allowed
+ * (0.28.0), one per local agent they allowed, by name, and one per known agent, by name (0.12.0), and last the check at
+ * Allow's tick box while it shows (0.13.1). Past Chrome's limit of 6 at the top, a kind goes under one parent item. */
 export function menuItems(
   list: readonly PairingItem[],
   local: LocalAgents,
@@ -298,7 +380,7 @@ export function menuItems(
   const left = TOP_LEVEL_LIMIT - fixed.length - (check === undefined ? 0 : 1);
   return [
     ...fixed,
-    ...pairingItems(list, local, state.known ?? [], now, state.tabs ?? {}, left),
+    ...pairingItems(list, askerItems(state.askers ?? []), local, state.known ?? [], now, state.tabs ?? {}, left),
     ...(check === undefined ? [] : [check]),
   ];
 }
@@ -306,6 +388,7 @@ export function menuItems(
 /** The End and Forget items within `limit` at the top. */
 function pairingItems(
   list: readonly PairingItem[],
+  askers: readonly MenuItem[],
   local: LocalAgents,
   known: readonly { fingerprint: string; name: string }[],
   now: Date,
@@ -314,6 +397,7 @@ function pairingItems(
 ): MenuItem[] {
   const ends = flatEnds(list, now, tabs);
   const forgets = [
+    ...askers,
     ...Object.keys(local)
       .sort()
       .map((agent) => ({
@@ -337,6 +421,20 @@ function pairingItems(
   if (ends.length + 1 <= limit) return [...ends, ...forgetParent()];
   if (forgets.length + 1 <= limit) return [...endParent(), ...forgets];
   return [...endParent(), ...forgetParent()];
+}
+
+/** The Forget items of the tools and folders the person allowed (0.28.0), by name, the whole path beside a name two of
+ * them have. */
+function askerItems(askers: readonly Asker[]): MenuItem[] {
+  const names = askers.map(askerName);
+  return askers
+    .map((asker, at) => {
+      const name = names[at] ?? '';
+      const twice = names.filter((each) => each === name).length > 1;
+      return { id: `${ASKER_ITEM}${askerId(asker)}`, name: twice ? `${name} (${shownPath(asker.folder)})` : name };
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map(({ id, name }) => ({ id, title: `Forget ${name}: it asks again before it uses this browser` }));
 }
 
 /** The End items, soonest end first, none under a parent: "End my-agent: crm.example.com (read), mail.example.com
@@ -367,6 +465,12 @@ export function forgotBy(menuItemId: string | number): string | undefined {
   if (!id.startsWith(FORGET_ITEM)) return undefined;
   const agent = id.slice(FORGET_ITEM.length);
   return isAgentName(agent) ? agent : undefined;
+}
+
+/** The `askerId` of a clicked Forget item of a tool in a folder (0.28.0), or undefined for any other item. */
+export function forgotAsker(menuItemId: string | number): string | undefined {
+  const id = String(menuItemId);
+  return id.startsWith(ASKER_ITEM) ? id.slice(ASKER_ITEM.length) : undefined;
 }
 
 /** The fingerprint of a clicked known agent's Forget item (0.12.0), or undefined for any other item. */
@@ -1007,6 +1111,9 @@ export interface SiteRow {
 /** Everything the page draws for its state. Absent parts and buttons are hidden. */
 export interface PageView {
   title: string;
+  /** The whole path of the folder asked about, on a line of its own under the title (0.28.0): it wraps, is never cut, and
+   * reads from left to right whatever is in it. */
+  path?: string;
   /** A paragraph under the title. */
   lead?: string;
   /** The reason Tabrika gives, as it gives it. */
@@ -1384,6 +1491,8 @@ export function pageView(model: PageModel, now = new Date()): PageView {
     const written = change(site);
     if (written !== undefined) return written;
   }
+  const asked = local && prompt?.asker !== undefined ? askerView(model.shown, prompt.asker, browser) : undefined;
+  if (asked !== undefined) return model.shown === 'local' ? armed(asking(asked)) : asked;
   switch (model.shown) {
     case 'loading':
       return said('Checking this link…', '');
@@ -1500,10 +1609,7 @@ export function pageView(model: PageModel, now = new Date()): PageView {
       );
     case 'expired':
       return local
-        ? said(
-            'Not allowed',
-            `Nobody answered in 2 minutes, so ${agent} got nothing. It asks again when it next connects.`,
-          )
+        ? said('Not allowed', `Nobody answered in 2 minutes, so ${agent} got nothing. It can ask again in 10 minutes.`)
         : said('This link has ended. Ask the agent for a new link.', 'Nothing was paired. You can close this tab.');
     case 'unknown':
       if (prompt?.hubOff !== undefined) return hubOffView(prompt.hubOff);
@@ -1527,6 +1633,41 @@ export function pageView(model: PageModel, now = new Date()): PageView {
         'Tabrika does not answer',
         'Nothing was paired. Check that Tabrika runs (tabrika status in a terminal), then open the link again.',
       );
+  }
+}
+
+/** The page of a tool in a folder (0.28.0), asked about in place of an agent's name, and how it ended; undefined for a
+ * state it does not draw. */
+function askerView(shown: PageShown, asker: Asker, browser: string): PageView | undefined {
+  const { tool, folder } = asker;
+  const name = folderName(folder);
+  const view = (title: string, detail: string): PageView => ({ ...said(title, detail), path: shownPath(folder) });
+  switch (shown) {
+    case 'local':
+      return view(
+        `${tool} wants to use your browser, in ${name}`,
+        `Allow covers every ${tool} session in this folder until you forget it. It never covers your own tabs.`,
+      );
+    case 'allowed':
+      return view(
+        `${tool} can now use ${browser}, in ${name}`,
+        `No ${tool} session asks again in this folder. To have them ask again, right-click the Tabrika icon and choose ` +
+          `Forget ${askerName(asker)}. You can close this tab.`,
+      );
+    case 'refused':
+      return view(`Refused: ${askerName(asker)} got nothing.`, 'You can close this tab.');
+    case 'expired':
+      return view(
+        'Not allowed',
+        `Nobody answered in 2 minutes, so ${askerName(asker)} got nothing. It can ask again in 10 minutes.`,
+      );
+    case 'restarted':
+      return view(
+        'Tabrika restarted',
+        `${askerName(asker)} got nothing. It asks again when it next connects; you can close this tab.`,
+      );
+    default:
+      return undefined;
   }
 }
 

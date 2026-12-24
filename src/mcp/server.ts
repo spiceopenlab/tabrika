@@ -8,6 +8,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { isBlank } from '../../extension/src/blank-address.ts';
+import { clientEnvironment } from '../cli/asker.ts';
 import { VERSION } from '../version/version.ts';
 
 export interface Result {
@@ -17,8 +18,9 @@ export interface Result {
 }
 
 export interface Deps {
-  /** Runs one tabrika command (an agent-browser command, `download` or `done`) as this server's agent. */
-  run(args: string[]): Promise<Result>;
+  /** Runs one tabrika command (an agent-browser command, `download` or `done`) as this server's agent, for the tool
+   * that calls itself `client`. */
+  run(args: string[], client?: string): Promise<Result>;
   /** Reads the screenshot the command wrote. */
   readFile(path: string): Promise<Uint8Array>;
   /** Deletes the screenshot once it is sent; a missing file is no error. */
@@ -157,10 +159,13 @@ const NOT_WEB =
   /^\s*(file|chrome|chrome-extension|chrome-untrusted|brave|edge|about|javascript|data|blob|filesystem|view-source|devtools):/i;
 
 /** The environment of the CLI this server runs: its own agent, limited to the web and to its own tabs whatever the
- * person exported (TABRIKA_TABS=all), and none of the person's agent-browser settings. */
-export function cliEnvironment(env: NodeJS.ProcessEnv, agent: string): NodeJS.ProcessEnv {
+ * person exported (TABRIKA_TABS=all), and none of the person's agent-browser settings. Its tool is the one `client`, the
+ * name the tool gave this server, stands for (src/cli/asker.ts), whatever shell started it. */
+export function cliEnvironment(env: NodeJS.ProcessEnv, agent: string, client?: string): NodeJS.ProcessEnv {
   return {
-    ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('AGENT_BROWSER_'))),
+    ...Object.fromEntries(
+      Object.entries(clientEnvironment(env, client)).filter(([name]) => !name.startsWith('AGENT_BROWSER_')),
+    ),
     TABRIKA_AGENT: agent,
     TABRIKA_TABS: '',
     TABRIKA_WEB_ONLY: '1',
@@ -227,7 +232,8 @@ export const DOWNLOADS = join(tmpdir(), 'tabrika-mcp-downloads');
 
 export function createServer(deps: Deps): McpServer {
   const server = new McpServer({ name: 'tabrika', version: VERSION }, { instructions: INSTRUCTIONS });
-  const runs = async (args: string[]) => reply(await deps.run(args));
+  const run = (args: string[]) => deps.run(args, server.server.getClientVersion()?.name);
+  const runs = async (args: string[]) => reply(await run(args));
   const reads = { readOnlyHint: true, openWorldHint: true } as const;
   const acts = { readOnlyHint: false, openWorldHint: true } as const;
 
@@ -326,7 +332,7 @@ export function createServer(deps: Deps): McpServer {
     async ({ full, annotate }) => {
       const path = join(tmpdir(), `tabrika-mcp-${randomUUID()}.png`);
       try {
-        const result = await deps.run([
+        const result = await run([
           'screenshot',
           ...(full === true ? ['--full'] : []),
           ...(annotate === true ? ['--annotate'] : []),
