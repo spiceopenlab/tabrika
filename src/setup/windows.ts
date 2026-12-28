@@ -113,8 +113,8 @@ export interface WindowsSetupInput {
   folders: WindowsFolders;
   /** Tabrika's folder for the token and its state (`homeOf`): the root, or TABRIKA_HOME. */
   home: string;
-  /** The extension's id, the one origin the host lets in. */
-  extension: string;
+  /** The ids of the extensions the host lets in (files.ts, `trustedExtensions`). */
+  extensions: readonly string[];
 }
 
 /** A file setup writes, and a run it spawns with what it does. */
@@ -151,7 +151,7 @@ export const outside = (folder: string, profile: string): string =>
 
 /** Everything setup makes on Windows, or the one line that stops it before it changes anything. */
 export function windowsSetup(input: WindowsSetupInput): WindowsSetup | string {
-  const { root, node, env, profile, folders, home, extension } = input;
+  const { root, node, env, profile, folders, home, extensions } = input;
   for (const folder of [folders.root, home]) if (!isInside(folder, profile)) return outside(folder, profile);
   if (!isInside(root, profile)) {
     return `tabrika: the code folder ${root} is outside your profile folder (${profile}), where another account could change it: install Tabrika with npx tabrika install, or keep its folder in your profile`;
@@ -178,7 +178,7 @@ export function windowsSetup(input: WindowsSetupInput): WindowsSetup | string {
     bin: folders.bin,
     files: [
       { path: host, text: hostText.text },
-      { path: manifest, text: hostManifest(host, extension) },
+      { path: manifest, text: hostManifest(host, extensions) },
       { path: command, text: cmd.text },
       { path: win32.join(folders.bin, 'tabrika'), text: commandSh(node, cli) },
     ],

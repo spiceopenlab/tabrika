@@ -32,7 +32,7 @@ import { type Config, configIfValid, configOrExit, DEFAULT_PORT, homeOf, proofOf
 import { grantText } from '../relay/grant.ts';
 import { pairingProof } from '../relay/pairing.ts';
 import type { RelayStatus } from '../relay/relay.ts';
-import { reloadAsk } from '../relay/reload-ask.ts';
+import { updateAsk } from '../relay/reload-ask.ts';
 import { HttpMeetingPoint } from '../relay/remote.ts';
 import { startRelay, stopRelay } from '../relay/start.ts';
 import { agentsAtWork } from '../setup/relay-busy.ts';
@@ -40,6 +40,7 @@ import {
   installedParts,
   leftToPerson,
   leftToPersonOnWindows,
+  listing,
   type Part,
   removeParts,
   removeWindowsParts,
@@ -57,6 +58,7 @@ import { ClosedTabs } from './closed-tab.ts';
 import { type Driver, driverOf, useOwnDriver } from './drivers.ts';
 import { helpFor } from './help.ts';
 import {
+  beforeWait,
   EXTENSION_FOLDER,
   installed,
   launchdHolds,
@@ -66,6 +68,7 @@ import {
   ROOT,
   setup,
   steps,
+  storeNamed,
   waitForExtension,
 } from './install.ts';
 import { keyCommand, keysCommand } from './keys.ts';
@@ -461,7 +464,7 @@ async function uninstall(argv: string[]): Promise<number> {
         ? `Nothing of Tabrika is set up on this ${COMPUTER}.`
         : `Tabrika put these on this ${COMPUTER}:`,
     );
-    for (const { what, path } of parts) console.log(`  ${what}: ${path}`);
+    for (const line of listing(parts, said)) console.log(line);
     if (problem !== undefined) console.log(`Its state folder is left alone: ${problem}.`);
     if (working) console.log(`${working} agent(s) work in the browser now: removing Tabrika cuts them off.`);
     if (parts.length > 0) {
@@ -568,21 +571,27 @@ async function install(relay: RelayClient, args: string[], { key, profile, brows
   const ofBrowser = (name: string) => name.toLowerCase().includes(key);
   const named = async () => (await relay.start()).browsers.filter(({ name }) => ofBrowser(name));
   // Another profile: the extension that connects next, in a profile not connected before, is the one installed.
-  const before = new Set(profile === undefined ? [] : (await named()).map(({ name }) => name));
-  const connected = async () => (await named()).find(({ name }) => !before.has(name))?.version;
+  const others = profile === undefined ? [] : await named();
+  const before = new Set(others.map(({ name }) => name));
+  const connected = async () => (await named()).find(({ name }) => !before.has(name));
   const now = await connected();
+  const store = storeNamed();
+  const beside = others.flatMap((other) => (other.store === undefined ? [] : other.name));
+  const first = beforeWait(target.app, now, { version: VERSION, store, beside });
+  if (first !== undefined) console.log(first);
   if (now === undefined) {
     const shown = { exe: browser.place, folder: EXTENSION_FOLDER, steps: steps(target, WINDOWS) };
     if (WINDOWS) openExtensionsPageOnWindows(shown, profile);
     else openExtensionsPage(target, profile);
-  } else if (now !== VERSION)
-    console.log(`${target.app} has Tabrika ${now || 'from before 0.2.0'}: it updates itself now.`);
+  }
   const say = (line: string): void => console.log(line);
   const { ready, found } = await waitForExtension({ app: target.app, version: VERSION, connected, say });
-  if (!ready) return fail(6, notLoaded(target, { windows: WINDOWS, version: VERSION, found, again }));
+  if (!ready) return fail(6, notLoaded(target, { windows: WINDOWS, version: VERSION, found, again, store }));
   const several = (await relay.start()).browsers.length > 1;
   const advice = pathLine();
-  console.log(installed(target, { key, version: VERSION, blocked, several, line: lineOf, advice }));
+  // a copy from the store says its own version
+  const [version, ofStore] = [found?.version ?? VERSION, found?.store !== undefined];
+  console.log(installed(target, { key, version, blocked, several, line: lineOf, advice, store: ofStore }));
   return 0;
 }
 
@@ -851,7 +860,8 @@ async function main(args: string[]): Promise<number> {
   const status = await relay.withBrowser();
   if (status === undefined) return fail(3, NO_BROWSER);
   const mine = status.browsers.find(({ name }) => name === status.agent?.browser);
-  if (mine?.needsReload) return fail(3, `tabrika: ${reloadAsk(mine.name)}`);
+  const update = mine === undefined ? undefined : updateAsk(mine);
+  if (update !== undefined) return fail(3, `tabrika: ${update}`);
   const several = status.agent?.several;
   if (several !== undefined) {
     return fail(

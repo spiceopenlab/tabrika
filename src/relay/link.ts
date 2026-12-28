@@ -4,6 +4,7 @@ import { isAgentName } from '../../extension/src/pairing.ts';
 import type { Event, ExtensionMessage, Operation, Operations } from '../../extension/src/protocol.ts';
 import { encodeFrame, FrameReader } from './frames.ts';
 import { log } from './log.ts';
+import { type StoreCopy, storeCopyIn } from './store-copy.ts';
 
 interface Pending {
   resolve: (result: unknown) => void;
@@ -33,6 +34,8 @@ export class ExtensionLink {
   install = '';
   /** The local agent names the person stopped in this browser profile and has not allowed since (0.28.0). */
   stopped: readonly string[] = [];
+  /** Set for a copy from the store (0.29.0): whether the relay speaks its protocol (store-copy.ts). */
+  store: StoreCopy | undefined;
   /** Settles when the extension has said which browser it is. */
   readonly ready: Promise<void>;
   onEvent: (event: Event) => void = () => {};
@@ -119,6 +122,7 @@ export class ExtensionLink {
       this.stopped = Array.isArray(stopped)
         ? (stopped as unknown[]).filter((name) => typeof name === 'string').filter(isAgentName)
         : [];
+      this.store = storeCopyIn(message);
       this.settleHello();
       return;
     }

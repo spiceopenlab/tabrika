@@ -10,6 +10,7 @@ import { isLook, Memory } from './memory.ts';
 import { type Pace, Pacer, siteOf } from './pace.ts';
 import { eventWithoutCookies } from './policy.ts';
 import { SessionState } from './session-state.ts';
+import type { StoreCopy } from './store-copy.ts';
 
 /** Pages in an agent's tabs can open at most this many background tabs a minute (see guard.ts). */
 const GUARDED_OPENS_PER_MINUTE = 10;
@@ -160,6 +161,11 @@ export class Browser {
   /** The random id of this browser profile's extension, which pairings bind to; empty before 0.7.0. */
   get install(): string {
     return this.link.install;
+  }
+
+  /** Set when its extension came from the store (0.29.0), which updates it: no reload from the folder does. */
+  get store(): StoreCopy | undefined {
+    return this.link.store;
   }
 
   /** Where the relay hears of pairing links and answers in this browser, and of the pairings its rules hold (relay.ts). */

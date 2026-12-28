@@ -4,30 +4,42 @@
 // folder's, and a browser restart is no help, since a browser keeps running an extension's cached code until it reloads.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 
-/** The files under `dir` (relative to `root`) that `keep` accepts, as paths relative to `root`, sorted; never a hidden
+/** A path's name in a fingerprint: its parts split by `/`, on Windows too, so that every computer gives the same code the
+ * same fingerprint (0.29.0). `separator`: what splits a path's parts on this computer. */
+const nameOf = (path: string, separator: string): string => path.split(separator).join('/');
+
+/** The paths in the order of their names, each as it is written. */
+export function inOrder(paths: readonly string[], separator: string = sep): string[] {
+  return paths
+    .map((path) => ({ path, name: nameOf(path, separator) }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map(({ path }) => path);
+}
+
+/** The files under `dir` (relative to `root`) that `keep` accepts, as paths relative to `root`, in order; never a hidden
  * one (a Finder `.DS_Store` would change the fingerprint and reload every browser for nothing). On Windows the paths'
  * parts are split by `\`. */
 export function filesIn(root: string, dir: string, keep: (file: string) => boolean = () => true): string[] {
-  return readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })
+  const files = readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })
     .map((file) => join(dir, file))
     .filter((file) => !file.split(/[\\/]/).some((part) => part.startsWith('.')) && keep(file))
-    .filter((file) => statSync(join(root, file)).isFile())
-    .sort();
+    .filter((file) => statSync(join(root, file)).isFile());
+  return inOrder(files);
 }
 
-/** The TypeScript files under `dir` (relative to `root`), as paths relative to `root`, sorted. */
+/** The TypeScript files under `dir` (relative to `root`), as paths relative to `root`, in order. */
 export function sourcesIn(root: string, dir: string): string[] {
   return filesIn(root, dir, (file) => file.endsWith('.ts'));
 }
 
 /** The fingerprint of the files (paths relative to `root`): their names and contents, in the order given. */
-export function fingerprint(root: string, files: readonly string[]): string {
+export function fingerprint(root: string, files: readonly string[], separator: string = sep): string {
   const hash = createHash('sha256');
   for (const file of files)
     hash
-      .update(file)
+      .update(nameOf(file, separator))
       .update('\0')
       .update(readFileSync(join(root, file)))
       .update('\0');

@@ -5,6 +5,18 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.29.0 (2026-12-28)
+
+- **Ready for a copy from the Chrome Web Store.** None is published: loading Tabrika's folder stays the way to install it.
+  A copy from the store will be updated by the browser and never asked to reload itself. Tabrika serves it for as long as
+  both speak the same messages, and otherwise says which of the two to update.
+- **A privacy policy** ([docs/privacy.md](docs/privacy.md)): what the extension reads, where it goes and what is kept.
+- **What an agent sees of your sign-ins, said right.** The security page and the notes of 0.18.0 said that network events
+  lose their sign-in headers for every agent. They lose the cookie headers for every agent, and `Authorization` for a
+  paired agent only: an agent on this computer gets that one. What Tabrika does has not changed, only what it says.
+- **`tabrika uninstall --yes` also removes your lists of hubs and devices, and the files sent to upload.** They used to
+  stay behind. The list it shows first says what to note or remove before.
+
 ## 0.28.2 (2026-12-28)
 
 - **An agent is told when its tab was closed.** When you close an agent's tab, or a page closes itself, the agent's next

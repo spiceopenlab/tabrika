@@ -195,6 +195,20 @@ meeting-point`) ask nothing. `tabrika done` and `tabrika downloads` ask nothing 
 allowed, by its folder or its name, one you stopped since among them (or a live pairing's); for any other they are refused,
 with the reason.
 
+## The extension from the browser's store
+
+There is no store page yet: `tabrika install` loads the extension from Tabrika's own folder, and that copy stays the way
+in until there is one. A copy from the store (0.29.0) needs Tabrika's program on the computer as the folder's does, and
+differs in this:
+
+- **Remove the folder's copy from that browser profile first**, on the browser's extensions page (**Remove**, on Tabrika's
+  card). Nothing tells Tabrika that two copies share a profile, so an agent may reach either.
+- **It starts empty.** What you allowed, the pairings that are live, the agents you know, the hubs you switched on and the
+  devices you added are all set up again in it.
+- **The store updates it, never the folder** ([Updates](updates.md#a-copy-from-the-browsers-store)). `tabrika install` and
+  the relay take it at another version than their own, for as long as both speak the same messages. Where it is connected,
+  `tabrika install` says so and asks you to load nothing.
+
 ## When the connection drops
 
 An agent's work lives in the relay, not in its connection, as a terminal multiplexer keeps a shell. When the browser

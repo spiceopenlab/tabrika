@@ -17,7 +17,7 @@ No Homebrew? Get it at [brew.sh](https://brew.sh) first.
 ## What the install does
 
 ```sh
-npx --yes tabrika@0.28.2 install chrome
+npx --yes tabrika@0.29.0 install chrome
 ```
 
 1. **It checks first, and changes nothing yet:** Node, git, agent-browser, the browser and its version, and the port
@@ -73,7 +73,7 @@ Agents see the `tabrika` skill from their next session: one already running load
 
 ## With an agent
 
-`npx --yes tabrika@0.28.2 guide` installs nothing: it prints the agent's steps for this computer, with its own folders and
+`npx --yes tabrika@0.29.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders and
 the fingerprint of each release key the package carries (the npm page says the same). The install waits up to 10 minutes
 for your clicks, so the agent starts it in the background or with a longer timeout. It never clicks in the browser for
 you.
@@ -119,7 +119,8 @@ Each stop ends with the line to run again. Its exit code: 2, the command is not 
 
 `tabrika uninstall` lists what Tabrika put on the Mac (the relay job, the native host's entries, the command, the skill's
 links, the files it writes in `~/.tabrika`, its logs) and what stays; `tabrika uninstall --yes` removes the first, and the
-MCP server `tabrika mcp add` gave Claude Code or Codex. While agents work, or while an update
+MCP server `tabrika mcp add` gave Claude Code or Codex. From 0.29.0 your lists of hubs and devices and the files paired
+agents sent to upload go too, and the list says what to do before. While agents work, or while an update
 runs, it removes nothing and stops with exit code 3: run it again once they are done, or with `--yes --now` to cut the agents
 off. It keeps the relay job when the relay will not stop.
 

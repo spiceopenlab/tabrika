@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { WebSocket } from 'ws';
+import { PROTOCOL } from '../extension/src/protocol.ts';
 import { NAVIGATE_WAIT_MS } from '../src/relay/browser.ts';
 import { meetingPointPath, proofOf } from '../src/relay/config.ts';
 import { GUARD_BINDING } from '../src/relay/guard.ts';
@@ -20,6 +21,7 @@ import { localNetworkRefusal, webOnlyRefusal } from '../src/relay/policy.ts';
 import type { RelayStatus } from '../src/relay/relay.ts';
 import { Relay } from '../src/relay/relay.ts';
 import { linkBrowserSeat, randomId, randomSecret } from '../src/relay/remote.ts';
+import { SPOKEN } from '../src/relay/store-copy.ts';
 import { agentsAtWork, relayAtWork, relayBusy } from '../src/setup/relay-busy.ts';
 import { VERSION } from '../src/version/version.ts';
 import {
@@ -703,6 +705,103 @@ describe("the folder's extension code", () => {
     } finally {
       old.close();
       early.close();
+      await folder.stop();
+    }
+  });
+});
+
+describe('a copy of the extension from the store', () => {
+  const statusOf = async ({ config }: TestRelay, query = '') =>
+    (await (await fetch(`http://127.0.0.1:${config.port}/status${query}`, { headers: AUTH })).json()) as RelayStatus;
+  /** A store copy of this version, built from other code than the folder's, that speaks this protocol. */
+  const storeCopy = ({ config }: TestRelay, version: string, protocol?: number, browser = 'Google Chrome') =>
+    FakeExtension.connect(config.socketPath, browser, version, undefined, 'b1', undefined, {
+      store: true,
+      ...(protocol === undefined ? {} : { protocol }),
+    });
+
+  it('is served while the relay speaks its protocol, whatever its version and its build, and is asked for no reload', async () => {
+    for (const version of ['0.18.0', VERSION, '99.0.0']) {
+      const told: string[] = [];
+      const folder = await startRelay({ folderBuild: () => 'b2', idleMs: 100, notify: (text) => told.push(text) });
+      const copy = await storeCopy(folder, version, PROTOCOL);
+      try {
+        await until(() => folder.relay.browserNames().length > 0, 'the copy');
+        const client = await AgentClient.connect(`ws://127.0.0.1:${folder.config.port}/devtools/browser/a`);
+        const [shown] = (await statusOf(folder, '?agent=a')).browsers;
+        assert.deepEqual([shown?.version, shown?.store, shown?.needsReload], [version, {}, undefined]);
+        // the care taken with an older folder copy would tell its agent to wait for a reload that never comes
+        const tab = await client.attach(copy.addTab('about:blank', 'a').targetId);
+        await client.run('Page.navigate', { url: 'about:blank' }, tab);
+        // silent for longer than an agent may be under newer code: an extension from the folder would be asked now
+        await new Promise((done) => setTimeout(done, 400));
+        assert.equal(client.ws.readyState, WebSocket.OPEN, 'no connection is cut for code it cannot take');
+        client.close();
+        await new Promise((done) => setTimeout(done, 100));
+        assert.deepEqual([copy.sent('reload'), told], [[], []]);
+      } finally {
+        copy.close();
+        await folder.stop();
+      }
+    }
+  });
+
+  it('is refused its agents when the relay does not speak its protocol, with the update to wait for', async () => {
+    const folder = await startRelay({ folderBuild: () => 'b2' });
+    const url = (query = '') => `ws://127.0.0.1:${folder.config.port}/devtools/browser/a${query}`;
+    const older = await storeCopy(folder, '0.18.0', Math.min(...SPOKEN) - 1, 'Brave');
+    try {
+      await until(() => folder.relay.browserNames().length === 1, 'the older copy');
+      const newer = await storeCopy(folder, '99.0.0', Math.max(...SPOKEN) + 1);
+      await until(() => folder.relay.browserNames().length === 2, 'the newer copy');
+      const { browsers } = await statusOf(folder);
+      assert.deepEqual(
+        browsers.map(({ name, store }) => [name, store?.update]),
+        [
+          ['Brave', 'extension'],
+          ['Google Chrome', 'tabrika'],
+        ],
+      );
+      for (const browser of ['brave', 'chrome']) assert.equal(await refusal(url(`?browser=${browser}`)), 409);
+      // an agent that names no browser goes to one that serves it
+      const served = await FakeExtension.connect(folder.config.socketPath, 'Microsoft Edge', VERSION, undefined, 'b2');
+      await until(() => folder.relay.browserNames().length === 3, 'Edge');
+      (await AgentClient.connect(url())).close();
+      assert.equal((await statusOf(folder, '?agent=a')).agent?.browser, 'Microsoft Edge');
+      assert.deepEqual(
+        [older, newer].map((copy) => copy.sent('reload')),
+        [[], []],
+      );
+      newer.close();
+      served.close();
+    } finally {
+      older.close();
+      await folder.stop();
+    }
+  });
+
+  it('leaves the folder copy as it was: one that says its protocol, or a number of no use, still reloads itself', async () => {
+    const folder = await startRelay({ folderBuild: () => 'b2' });
+    try {
+      for (const protocol of [undefined, PROTOCOL, Math.max(...SPOKEN) + 1]) {
+        const copy = await FakeExtension.connect(
+          folder.config.socketPath,
+          'Brave',
+          VERSION,
+          undefined,
+          'b1',
+          undefined,
+          {
+            ...(protocol === undefined ? {} : { protocol }),
+          },
+        );
+        await until(() => copy.sent('reload')[0], 'the reload');
+        const [shown] = (await statusOf(folder)).browsers;
+        assert.ok(shown !== undefined && !('store' in shown));
+        copy.close();
+        await until(() => folder.relay.browserNames().length === 0, 'Brave to leave');
+      }
+    } finally {
       await folder.stop();
     }
   });

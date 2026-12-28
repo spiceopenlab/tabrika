@@ -149,6 +149,10 @@ describe('versions', () => {
     assert.deepEqual(problems({ ...tree, base: { ...same, changed: ['README.md', 'test/relay.test.ts'] } }), []);
     const skill = { ...same, changed: ['skills/tabrika/SKILL.md'] };
     assert.match(problems({ ...tree, base: skill })[0] ?? '', /ships code/);
+    // the store copy's id reaches every computer by a release; the store's words do not ship
+    const id = { ...same, changed: ['store/id.txt'] };
+    assert.match(problems({ ...tree, base: id })[0] ?? '', /ships code/);
+    assert.deepEqual(problems({ ...tree, base: { ...same, changed: ['store/listing.md', 'docs/store/id.txt'] } }), []);
     assert.deepEqual(problems({ ...tree, base: { packageJson: pkg('0.1.0'), changed: same.changed } }), []);
     assert.match(problems({ ...tree, base: { packageJson: pkg('0.10.0'), changed: [] } })[0] ?? '', /went back/);
   });

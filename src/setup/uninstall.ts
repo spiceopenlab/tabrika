@@ -38,8 +38,9 @@ import { OPT_OUT, SIGNERS } from '../update/update.ts';
 import { BROWSER_FOLDERS, HOST_NAME, RELAY_LABEL, SKILL_FOLDERS } from './files.ts';
 
 /** The files Tabrika writes in its state folder (src/relay/config.ts, src/relay/memory.ts, src/setup/main.ts,
- * src/relay/pairing.ts, src/cli/main.ts, src/cli/drivers.ts, src/update), and nothing else of it but the copies of pnpm
- * an update that did not finish keeps and what an update that died left of its lock, whose names change (src/update).
+ * src/relay/pairing.ts, src/relay/hubs.ts, src/relay/devices.ts, src/relay/files.ts, src/cli/main.ts, src/cli/drivers.ts,
+ * src/update), and nothing else of it but the copies of pnpm an update that did not finish keeps and what an update that
+ * died left of its lock, whose names change (src/update).
  * `agents` holds each agent's files: `<agent>.connected`, `<agent>.closed`, and its own driver's `<agent>.driver.json`
  * and `<agent>.driver-tabs.json` (src/driver/info.ts); `driver` picks the own driver. Removing pairings.json with the relay
  * ends every pairing. */
@@ -52,6 +53,9 @@ export const STATE_FILES: readonly string[] = [
   'memory.json',
   'memory.json.new',
   'pairings.json',
+  'hubs.json',
+  'devices.json',
+  'uploads',
   'agents',
   'driver',
   LOCK,
@@ -73,6 +77,22 @@ export const WINDOWS_STATE_FILES: readonly string[] = [
   RELAY_STARTING,
 ];
 
+/** The files above that hold what a person added or an agent sent (0.29.0): what each is, and what to do before it goes,
+ * where something of it is worth keeping. */
+const OF_THE_PERSON: Readonly<Record<string, Omit<Part, 'path'>>> = {
+  'hubs.json': {
+    what: 'your list of hubs',
+    first:
+      'Note their addresses first (`tabrika meeting-point` shows them) if you want them back: each is added by hand.',
+  },
+  'devices.json': {
+    what: 'the phones and other browsers you added',
+    first:
+      "Remove each on Tabrika's page first, and its hub deletes what it keeps for them at once, not up to 90 days later.",
+  },
+  uploads: { what: 'copies of the files paired agents sent to upload' },
+};
+
 export interface Where {
   /** The person's home folder. */
   user: string;
@@ -85,7 +105,17 @@ export interface Where {
 export interface Part {
   path: string;
   what: string;
+  /** What the person may want to do before it is removed. */
+  first?: string;
 }
+
+/** The parts as `tabrika uninstall` lists them, before anything is removed. `said`: a line with its commands as this
+ * computer's terminal takes them. */
+export const listing = (parts: readonly Part[], said: (line: string) => string = (line) => line): string[] =>
+  parts.flatMap(({ what, path, first }) => [
+    `  ${what}: ${path}`,
+    ...(first === undefined ? [] : [`    ${said(first)}`]),
+  ]);
 
 const real = (path: string): string => {
   try {
@@ -147,7 +177,7 @@ export function installedParts(where: Where): Part[] {
       const path = join(state, name);
       // a name of the list that is the code folder, or holds it, stays
       if (lstatSync(path, { throwIfNoEntry: false }) !== undefined && !within(code, real(path))) {
-        parts.push({ path, what: "Tabrika's state (token, memory, settings)" });
+        parts.push({ path, ...(OF_THE_PERSON[name] ?? { what: "Tabrika's state (token, memory, settings)" }) });
       }
     }
   }
@@ -306,7 +336,8 @@ export function windowsParts(where: WindowsWhere, runner: WindowsRunner = window
     for (const name of [...STATE_FILES, ...copiesIn(state), ...leftoverLocks(state), ...WINDOWS_STATE_FILES]) {
       const path = join(state, name);
       if (lstatSync(path, { throwIfNoEntry: false }) !== undefined && !within(code, real(path))) {
-        parts.push({ path, what: "Tabrika's state (token, memory, settings, logs)", kind: 'file' });
+        const what = OF_THE_PERSON[name] ?? { what: "Tabrika's state (token, memory, settings, logs)" };
+        parts.push({ path, ...what, kind: 'file' });
       }
     }
   }

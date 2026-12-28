@@ -10,7 +10,10 @@ import { type Browser, clicks, FILE_ACCESS } from '../../installer/src/browsers.
 import { portProblem, portTaken } from '../../installer/src/checks.ts';
 import { spawnOptions } from '../platform/command.ts';
 import type { Config } from '../relay/config.ts';
+import type { BrowserStatus } from '../relay/relay.ts';
 import { relayAnswers } from '../relay/start.ts';
+import { storeAsk } from '../relay/store-copy.ts';
+import { trustedExtensions } from '../setup/files.ts';
 import { BLOCKED_INSTALL } from './agent-browser.ts';
 
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -82,23 +85,55 @@ export function openExtensionsPage(browser: Browser, profile?: string): void {
   console.log(`In ${app}:\n${steps(browser, false)}`);
 }
 
+/** Whether the store gave its copy of the extension an id (`store/id.txt`): only then can one reach this computer. */
+export function storeNamed(root: string = ROOT): boolean {
+  const trusted = trustedExtensions(root);
+  return Array.isArray(trusted) && trusted.length > 1;
+}
+
 /** How long `tabrika install` waits for the person to load the extension. */
 export const INSTALL_WAIT_MS = 10 * 60_000;
 const MINUTE = 60_000;
+
+/** The extension connected in a browser: its version ('' for one older than 0.2.0), and `store` for a copy from the
+ * store (0.29.0), which is taken by its protocol and not by its version. */
+export type Connected = Pick<BrowserStatus, 'version' | 'store'>;
+
+/** What an install says of the extension it finds connected (`now`), before it waits: nothing of one it can take as it
+ * is. With none, and an id of the store's (`store`, 0.29.0), a copy from there may be in the browser already: it reaches
+ * Tabrika only once setup has run, which was a moment ago, and tries again at least once a minute. `beside`: the browsers
+ * whose store copy was connected before an install in a profile that is named, which no name tells from theirs. */
+export function beforeWait(
+  app: string,
+  now: Connected | undefined,
+  { version, store, beside = [] }: { version: string; store: boolean; beside?: readonly string[] },
+): string | undefined {
+  if (now === undefined) {
+    if (!store) return undefined;
+    const there =
+      beside.length === 0
+        ? ''
+        : `Tabrika from the store is connected already in ${beside.join(' and ')}: if that is the profile you named, it needs nothing, and you can stop this now.\n`;
+    return `${there}If ${app} has Tabrika from the store already, click nothing: it connects by itself within about a minute, and this goes on. If not:`;
+  }
+  if (now.store !== undefined || now.version === version) return undefined;
+  return `${app} has Tabrika ${now.version || 'from before 0.2.0'}: it updates itself now.`;
+}
 
 export interface Wait {
   app: string;
   /** The version the wait is for: this folder's. */
   version: string;
-  /** The version of the extension connected in this browser now ('' for one older than 0.2.0); undefined for none. */
-  connected: () => Promise<string | undefined>;
+  /** The extension connected in this browser now; undefined for none. */
+  connected: () => Promise<Connected | undefined>;
   say: (line: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
 
 /** Waits until the browser's extension is connected at this version, and says so at the start and each minute, so the
- * person sees that it is their turn. How it ended: `ready`, or the version connected after 10 minutes, if any. */
+ * person sees that it is their turn. How it ended: `ready`, or what is connected after 10 minutes, if anything. A copy
+ * from the store is ready when the relay speaks its protocol, and else ends the wait: no minute here updates it. */
 export async function waitForExtension({
   app,
   version,
@@ -106,12 +141,13 @@ export async function waitForExtension({
   say,
   now = Date.now,
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
-}: Wait): Promise<{ ready: boolean; found: string | undefined }> {
+}: Wait): Promise<{ ready: boolean; found: Connected | undefined }> {
   const started = now();
   let told = 0;
   for (;;) {
     const found = await connected();
-    if (found === version) return { ready: true, found };
+    if (found?.store !== undefined) return { ready: found.store.update === undefined, found };
+    if (found?.version === version) return { ready: true, found };
     const waited = now() - started;
     if (waited >= INSTALL_WAIT_MS) return { ready: false, found };
     if (waited >= told * MINUTE) {
@@ -132,16 +168,26 @@ export async function waitForExtension({
 }
 
 /** What an install says when the extension did not connect in time: what is missing, the clicks, and the line that goes
- * on from here (`again`). `found`: the older version connected there, if any. */
+ * on from here (`again`). `found`: the older extension connected there, if any. `store`: the store gave its copy an id. */
 export function notLoaded(
   browser: Browser,
-  { windows, version, found, again }: { windows: boolean; version: string; found: string | undefined; again: string },
+  {
+    windows,
+    version,
+    found,
+    again,
+    store = false,
+  }: { windows: boolean; version: string; found: Connected | undefined; again: string; store?: boolean },
 ): string {
   const { app, page } = browser;
   const then = `Then run this again, and it goes on from here:\n  ${again}`;
+  if (found?.store?.update !== undefined) return `tabrika: ${storeAsk(app, found.store.update)} ${then}`;
   if (found !== undefined)
-    return `tabrika: ${app} still runs Tabrika ${found || 'from before 0.2.0'}, not ${version}. Type ${page} in its address bar, and click the round arrow on the Tabrika card. ${then}`;
-  return `tabrika: the Tabrika extension was not loaded in ${app} in 10 minutes, so agents cannot use this browser yet. These clicks are still to do:\n${clicks({ windows, app, page, folder: EXTENSION_FOLDER }).join('\n')}\n${then}`;
+    return `tabrika: ${app} still runs Tabrika ${found.version || 'from before 0.2.0'}, not ${version}. Type ${page} in its address bar, and click the round arrow on the Tabrika card. ${then}`;
+  const fromStore = store
+    ? `If ${app} has Tabrika from the store, load nothing: check on ${page} that it is on, and restart ${app}.\n`
+    : '';
+  return `tabrika: the Tabrika extension was not loaded in ${app} in 10 minutes, so agents cannot use this browser yet. These clicks are still to do:\n${clicks({ windows, app, page, folder: EXTENSION_FOLDER }).join('\n')}\n${fromStore}${then}`;
 }
 
 /** The end of an install: what works now, the click no program can see, a first page to open, and what to do when it
@@ -155,6 +201,7 @@ export function installed(
     several,
     line,
     advice,
+    store = false,
   }: {
     key: string;
     version: string;
@@ -165,10 +212,15 @@ export function installed(
     line: (args: readonly string[]) => string;
     /** The line for a terminal whose PATH has no `tabrika` command. */
     advice: string | undefined;
+    /** The extension is not the folder's copy (0.29.0). */
+    store?: boolean;
   },
 ): string {
   const { app } = browser;
-  const lines = [`✓ Tabrika ${version} is connected to ${app}.`, `If you have not yet: ${FILE_ACCESS}`];
+  const copy = store
+    ? " It came from the store, or from who manages this browser: there is nothing to load from Tabrika's folder, and the browser updates it."
+    : '';
+  const lines = [`✓ Tabrika ${version} is connected to ${app}.${copy}`, `If you have not yet: ${FILE_ACCESS}`];
   const restart = `If no web page loads, restart ${app} once`;
   lines.push(
     '',

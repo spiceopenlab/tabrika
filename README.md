@@ -53,7 +53,7 @@ brew install git node agent-browser
 1. **Install.** This line first checks the Mac and says at once all that is missing:
 
    ```sh
-   npx --yes tabrika@0.28.2 install chrome
+   npx --yes tabrika@0.29.0 install chrome
    ```
 
 2. **Make the clicks it shows** on the browser's extensions page: turn on **Developer mode**, and leave it on; click **Load
@@ -77,7 +77,7 @@ npm.cmd install --global agent-browser
 1. **Install.** This line first checks the PC and says at once all that is missing:
 
    ```powershell
-   npx.cmd --yes tabrika@0.28.2 install chrome
+   npx.cmd --yes tabrika@0.29.0 install chrome
    ```
 
 2. **Make the clicks it shows** in the browser: type `chrome://extensions` in the address bar; turn on **Developer mode**,
@@ -93,7 +93,7 @@ to remove it.
 
 Give this to a coding agent (Claude Code, Codex, any agent with a shell), on a Mac or on Windows:
 
-> Install Tabrika on this computer: run `npx --yes tabrika@0.28.2 guide` (`npx.cmd` for `npx` in PowerShell) and follow
+> Install Tabrika on this computer: run `npx --yes tabrika@0.29.0 guide` (`npx.cmd` for `npx` in PowerShell) and follow
 > what it prints. Ask me before you install anything else, tell me the clicks to make in the browser, and wait for them.
 
 The guide installs nothing: it prints the steps for this computer, with its own folders.
@@ -206,7 +206,8 @@ contact, and the relay serves nothing until you click Allow. A known agent prove
 does not say who holds it (SECURITY.md). The relay keeps K and its seat's secret in `~/.tabrika/pairings.json` (mode 600), as the agent keeps its side in its token file.
 
 **Updates** are signed releases only ([docs/updates.md](docs/updates.md)). **Report a security problem** privately, as
-[SECURITY.md](SECURITY.md) says.
+[SECURITY.md](SECURITY.md) says. **What the extension reads, and where it goes:** the
+[privacy policy](docs/privacy.md).
 
 **What you see:** while an agent works, the browser shows its "started debugging this browser" bar. It goes when no
 agent is attached to any tab.
@@ -265,6 +266,10 @@ refuses a pull request that ships code with its base's version, and gives each n
 differs, `tabrika status` says how it comes level: the relay restarts itself and the extension reloads itself once no agent
 works, and it asks you for something only where one cannot (a relay from before 0.2.0 needs `tabrika install
 chrome` again).
+
+**The browser's store.** `pnpm run store-package` builds the extension and makes the zip a store takes, the same bytes for
+the same sources, without the `key` that gives the folder's copy its id; it sends nothing. The page's words, a reason for
+each permission and the answers on data are in [store/](store/listing.md): a permission with no reason there stops it.
 
 The relay logs to `~/Library/Logs/tabrika-relay.log` on macOS, and to `logs` in Tabrika's folder on Windows.
 On macOS, `kill -USR1 <relay pid>` turns on logging of each command.

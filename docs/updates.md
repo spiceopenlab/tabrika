@@ -30,6 +30,16 @@ not enough, as a browser keeps running an extension's cached code). An extension
 each agent, and shows a notification on your computer (at most hourly) with the one click to make on the browser's extensions
 page. After that click it updates itself.
 
+## A copy from the browser's store
+
+There is no store page yet. A copy of the extension from the store (0.29.0) takes its updates there: the relay asks it for
+no reload, it answers one with no, and `tabrika status` does not compare its version with the folder's. What must agree is
+the number of the messages they exchange (`PROTOCOL` in `extension/src/protocol.ts`), which goes up only when a message is
+removed or changes shape. When the relay does not speak the copy's number, that browser takes no agent, and `tabrika
+status` names what to wait for: the browser's own update of the copy, which it may put in place only when it restarts,
+or `tabrika update` on the computer when the copy is the newer one. A copy that a policy or another program put in the
+browser goes by the same rules: only one loaded from the folder can reload itself from there.
+
 ## The skill
 
 Setup links `skills/tabrika` into the skills folder of each coding agent on the computer (`~/.claude/skills`,

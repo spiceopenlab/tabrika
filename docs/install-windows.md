@@ -30,7 +30,7 @@ load, and does not work around it: ask whoever manages the PC.
 In Windows PowerShell, opened from the Start menu with a plain click, never as administrator:
 
 ```powershell
-npx.cmd --yes tabrika@0.28.2 install chrome
+npx.cmd --yes tabrika@0.29.0 install chrome
 ```
 
 1. **It checks first, and changes nothing yet:** Node, git, agent-browser, the browser and its version, whether this is an
@@ -87,7 +87,7 @@ PC's) and says so. A terminal opened before has the old PATH: open a new one, or
 
 ## With an agent
 
-`npx.cmd --yes tabrika@0.28.2 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
+`npx.cmd --yes tabrika@0.29.0 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
 extension's folder to paste, the full path of `tabrika.cmd`) and the fingerprint of each release key the package carries.
 The install waits up to 10 minutes for your clicks, so the agent starts it in the background or with a longer timeout. An
 agent never runs the install as administrator, never turns off an antivirus or unblocks files, and never clicks in the
@@ -155,7 +155,8 @@ Each stop ends with the line to run again. Its exit code: 2, the command is not 
 
 `tabrika.cmd uninstall` lists what Tabrika put on the PC (the relay, the native host's registry entries, the `Run` entry,
 the PATH entry, the skill's links, the files it made) and what stays; `tabrika.cmd uninstall --yes` removes the first, and
-the MCP server `tabrika.cmd mcp add` gave Claude Code or Codex. While agents work, or while an
+the MCP server `tabrika.cmd mcp add` gave Claude Code or Codex. From 0.29.0 your lists of hubs and devices and the files
+paired agents sent to upload go too, and the list says what to do before. While agents work, or while an
 update runs, it removes nothing and stops with exit code 3: run it again once they are done, or with `--yes --now` to cut the
 agents off.
 

@@ -1,7 +1,8 @@
 // The two sides of Tabrika are not always of one version: the extension is updated by the browser, or by hand, on
 // another day than the relay. Each side of this release works with an old one of the other, and sends it no message it
 // does not know. The old sides speak as 0.17.0 did (messages-0.17.0.ts); 0.20.0, the last with no devices, is tried too,
-// and 0.21.0, whose devices allow nothing.
+// and 0.21.0, whose devices allow nothing. A copy of the extension from the store is always of another day than the relay:
+// it goes by its protocol (0.29.0).
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +11,8 @@ import { INVITE_MS } from '../extension/src/device-knock.ts';
 import { DEVICE_START, deviceView } from '../extension/src/device-view.ts';
 import type { HomeState } from '../extension/src/home.ts';
 import { HOME_START } from '../extension/src/home-view.ts';
-import type { DeviceChange, PairingItem } from '../extension/src/protocol.ts';
+import { type DeviceChange, type PairingItem, PROTOCOL } from '../extension/src/protocol.ts';
+import type { RelayStatus } from '../src/relay/relay.ts';
 import { randomSecret, seatHash } from '../src/relay/remote.ts';
 import { A, Rig } from './device-rig.ts';
 import { BrowserPart, Link, Phone, pairings } from './device-side.ts';
@@ -18,13 +20,18 @@ import { events, HOME, ID, OWN_TAB, pass, settled, startWorker, type Worker } fr
 import {
   answer,
   ask,
+  bearer,
   CRM,
   type Ctx,
+  call,
   claimState,
   connected,
+  FakeExtension,
   HOUR,
+  INSTALL,
   MAIL,
   opened,
+  startRelay,
   tabOf,
   taken,
   until,
@@ -37,6 +44,10 @@ import { EVENTS_0170, OS_CHECK_0170, PAIRING_0170, REQUESTS_0170, unknownIn } fr
  * every ask that names sites, whatever the extension's version. One of 0.17.0 reads a prompt by the parts it knows, so it
  * shows the same page, and its answer skips no second question. Nothing else may join this list unseen. */
 const HARMLESS = ['pairPrompt.writeNow'];
+
+/** The one part an extension of this release says that an older relay does not know, and reads past: its first message, sent
+ * before it can know which relay hears it, says the number of its protocol (0.29.0). */
+const FIRST = ['hello.protocol'];
 
 /** What a 0.21.0 relay writes of a room and of a device in it, in devices.json. */
 const HOME_0210 = ['devices', 'host', 'hub', 'key', 'owner', 'room', 'seat', 'secret'];
@@ -178,6 +189,32 @@ describe('a relay of this release with an extension that is older', () => {
   });
 });
 
+describe('a paired agent of a browser with a copy from the store', () => {
+  it('hears that it is one, so that nobody there is told it reloads itself', async () => {
+    const relay = await startRelay({ folderBuild: () => 'b2' });
+    const copy = await FakeExtension.connect(
+      relay.config.socketPath,
+      ...(['Google Chrome', '0.29.0', undefined, 'b1', INSTALL] as const),
+      { store: true, protocol: PROTOCOL },
+    );
+    try {
+      const link = await ask(relay, { agent: 'my-agent', sites: [CRM] });
+      await opened(copy, link);
+      answer(copy, link, { sites: [CRM], forMs: HOUR });
+      const { token } = await taken(relay, link);
+      const { body } = await call(relay, '/status?agent=my-agent', { headers: bearer(String(token)) });
+      const { browsers } = body as unknown as RelayStatus;
+      assert.deepEqual(
+        browsers.map(({ store }) => store),
+        [{}],
+      );
+    } finally {
+      copy.close();
+      await relay.stop();
+    }
+  });
+});
+
 describe('what an older relay kept', () => {
   it("of 0.21.0 is read as it is: its devices come back, and its pairings are nobody's from a device", async () => {
     const meeting = new MemoryMeetingPoint(A);
@@ -286,7 +323,44 @@ describe('an extension of this release with a relay that is older', () => {
     const { credential } = facts();
     for (const kind of ['deviceTrust', 'deviceNotHere', 'deviceRemove'])
       assert.equal(await worker.ask({ kind, hub: hub?.id, credential }, page), 'gone', kind);
-    assert.deepEqual(unknownIn(said(worker), EVENTS_0170, 'event'), []);
+    assert.deepEqual(unknownIn(said(worker), EVENTS_0170, 'event'), FIRST);
+  });
+
+  /** How the browser says it got the extension: `normal`, from a store; `admin`, by a policy; `sideload` and `other`, by
+   * another program; `development`, from a folder; nothing, when it does not say. */
+  const installed = (installType?: string) => ({
+    'management.getSelf': async () => {
+      if (installType === undefined) throw new Error('not here');
+      return { installType };
+    },
+  });
+  const reloads = (worker: Worker) => worker.calls.filter(({ name }) => name === 'runtime.reload').length;
+  const newer = { op: 'reload', version: '99.0.0+b2', build: 'b2' };
+
+  it('says no to every ask to reload unless it was loaded from a folder, which alone can change it', async () => {
+    for (const how of ['normal', 'admin', 'sideload', 'other']) {
+      const worker = await startWorker({}, installed(how));
+      const [hello] = events(worker, 'hello');
+      assert.deepEqual([hello?.store, hello?.protocol], [true, PROTOCOL], how);
+      for (const ask of [newer, newer, { op: 'reload', version: '99.0.0' }])
+        assert.equal(await worker.request(ask), false, how);
+      await pass(1_000);
+      assert.equal(reloads(worker), 0, how);
+      assert.ok(!('reloadedFor' in worker.stored.local), `${how}: nothing was started`);
+    }
+  });
+
+  it('reloads from its folder as before, once for each build, when it is the folder copy', async () => {
+    // a browser that fails to say how, or says nothing of it, leaves the folder copy as it was before 0.29.0
+    for (const how of [installed('development'), installed(), { 'management.getSelf': async () => ({}) }]) {
+      const worker = await startWorker({}, how);
+      const [hello] = events(worker, 'hello');
+      assert.deepEqual([hello !== undefined && 'store' in hello, hello?.protocol], [false, PROTOCOL]);
+      assert.equal(await worker.request(newer), true);
+      await pass(1_000);
+      assert.equal(reloads(worker), 1);
+      assert.equal(await worker.request(newer), 'stale');
+    }
   });
 
   it('of 0.20.0, which names its hubs and no version, is to be updated too, and loses no device kept here', async () => {

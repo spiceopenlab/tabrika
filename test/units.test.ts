@@ -385,7 +385,10 @@ describe('the wait for the clicks of an install', () => {
     const end = await waitForExtension({
       app: chrome.app,
       version: '1.2.3',
-      connected: async () => at((clock - start) / 1000),
+      connected: async () => {
+        const version = at((clock - start) / 1000);
+        return version === undefined ? undefined : { version };
+      },
       say: (line) => said.push({ line: line.trim(), at: (clock - start) / 1000 }),
       now: () => clock,
       sleep: async (ms) => {
@@ -417,7 +420,10 @@ describe('the wait for the clicks of an install', () => {
     const older = await waiting((seconds) => (seconds < 5 ? '1.2.2' : '1.2.3'));
     assert.equal(older.end.ready, true);
     assert.doesNotMatch(older.said[0]?.line ?? '', /for you/);
-    assert.deepEqual((await waiting(() => '1.2.2')).end, { ready: false, found: '1.2.2' });
+    assert.deepEqual((await waiting(() => '1.2.2')).end, {
+      ready: false,
+      found: { version: '1.2.2' },
+    });
   });
 
   it('says after 10 minutes that the extension was never loaded, with the clicks and the line that goes on', () => {
@@ -426,7 +432,7 @@ describe('the wait for the clicks of an install', () => {
     assert.match(never, /extension was not loaded in Google Chrome in 10 minutes/);
     assert.match(never, /1\. .*chrome:\/\/extensions[\s\S]*Developer mode[\s\S]*Load unpacked[\s\S]*file URLs/);
     assert.ok(never.endsWith(`\n  ${again}`), never);
-    const older = notLoaded(chrome, { windows: true, version: '1.2.3', found: '1.2.2', again });
+    const older = notLoaded(chrome, { windows: true, version: '1.2.3', found: { version: '1.2.2' }, again });
     assert.match(older, /still runs Tabrika 1\.2\.2, not 1\.2\.3/);
     assert.doesNotMatch(older, /was not loaded|Load unpacked/);
     assert.ok(older.endsWith(`\n  ${again}`), older);

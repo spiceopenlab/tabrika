@@ -94,20 +94,21 @@ import {
   vouchedPrompt,
 } from './pairing.js';
 import { leavesAgentsGroup, marksOpened, mayShowConsent, NO_GROUP } from './person-tabs.js';
-import type {
-  Command,
-  ExtensionMessage,
-  Hub,
-  Operations,
-  OsCheck,
-  PairingItem,
-  PairPrompt,
-  Request,
-  SavedFile,
-  SitePermissionChange,
-  SitePermissionSetting,
-  SitePermissionType,
-  Target,
+import {
+  type Command,
+  type ExtensionMessage,
+  type Hub,
+  type Operations,
+  type OsCheck,
+  type PairingItem,
+  type PairPrompt,
+  PROTOCOL,
+  type Request,
+  type SavedFile,
+  type SitePermissionChange,
+  type SitePermissionSetting,
+  type SitePermissionType,
+  type Target,
 } from './protocol.js';
 import { AgentDownloads, bubbleQuiet } from './quiet.js';
 import {
@@ -120,6 +121,7 @@ import {
   restoredPermissions,
   type SitePermission,
 } from './site-permissions.js';
+import { fromStore } from './store-copy.js';
 
 /** The native messaging host that pipes messages to the relay (installed by setup: src/setup/files.ts). */
 const HOST = 'dev.tabrika';
@@ -183,7 +185,7 @@ function connect(): void {
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   });
   const kept = locals.read().catch(() => NONE_KEPT);
-  void Promise.all([profileName(), installId(), kept]).then(([profile, install, { stopped }]) =>
+  void Promise.all([profileName(), installId(), kept, fromStore()]).then(([profile, install, { stopped }, store]) =>
     send({
       event: 'hello',
       browser: browserName(),
@@ -193,6 +195,8 @@ function connect(): void {
       profile,
       ...(install === '' ? {} : { install }),
       ...(stopped.length === 0 ? {} : { stopped }),
+      protocol: PROTOCOL,
+      ...(store ? { store } : {}),
     }),
   );
 }
@@ -345,9 +349,9 @@ async function perform(request: Request): Promise<unknown> {
 
 /** Reloads the extension from its folder when the relay runs newer code there, so an update needs no click: never while
  * a tab is debugged (its agent would lose it), and once per version, so a folder whose manifest still says an older
- * version cannot make it reload again and again. */
+ * version cannot make it reload again and again. A copy from the store never does: its updates are the store's. */
 async function reloadFor(version: string, build?: string): Promise<boolean | 'stale'> {
-  if (attached.size > 0) return false;
+  if (attached.size > 0 || (await fromStore())) return false;
   // A reload clears the session rules that hold a pairing's tabs: never while one is open.
   if (!mayReload(await inGrantsTurn(async () => grants.flatMap(({ tabIds }) => tabIds)))) return false;
   const { reloadedFor } = (await chrome.storage.local.get('reloadedFor')) as { reloadedFor?: string };

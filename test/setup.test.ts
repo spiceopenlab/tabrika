@@ -39,12 +39,13 @@ import {
 import type { AclPlace } from '../src/platform/acl.ts';
 import { type Env, windowsFolders } from '../src/platform/system.ts';
 import type { Run } from '../src/platform/windows.ts';
-import { extensionId, hostManifest, hostScript, launchAgent } from '../src/setup/files.ts';
+import { extensionId, hostManifest, hostScript, launchAgent, trustedExtensions } from '../src/setup/files.ts';
 import {
   codeFolders,
   installedParts,
   leftToPerson,
   leftToPersonOnWindows,
+  listing,
   removeParts,
   removeWindowsParts,
   stateProblem,
@@ -70,7 +71,7 @@ describe('setup files', () => {
   });
 
   it('lets only the extension start the host', () => {
-    const manifest = JSON.parse(hostManifest('/h/host', 'abc'));
+    const manifest = JSON.parse(hostManifest('/h/host', ['abc']));
     assert.deepEqual(manifest.allowed_origins, ['chrome-extension://abc/']);
     assert.equal(manifest.path, '/h/host');
   });
@@ -78,6 +79,62 @@ describe('setup files', () => {
   it('quotes paths in the host script and the LaunchAgent', () => {
     assert.match(hostScript("/a b/it's/node", '/x/main.ts'), /exec '\/a b\/it'\\''s\/node' '\/x\/main.ts'/);
     assert.match(launchAgent({ node: '/n', entry: '/a&b', folder: '/f', log: '/l' }), /<string>\/a&amp;b<\/string>/);
+  });
+});
+
+describe('the extensions that may start the host', () => {
+  /** The id of the copy loaded from the folder, and one a store may give. */
+  const FOLDER = 'kiccmdmdcjmpgmpephebbgcpliooogcp';
+  const STORE = 'abcdefghijklmnopabcdefghijklmnop';
+  const REPOSITORY = join(import.meta.dirname, '..');
+
+  /** What setup reads in a code folder whose `store/id.txt` holds this text; none for undefined. */
+  function trusted(id: string | undefined): string[] | string {
+    const root = mkdtempSync(join(tmpdir(), 'tabrika-ids-'));
+    try {
+      mkdirSync(join(root, 'extension'));
+      mkdirSync(join(root, 'store'));
+      writeFileSync(
+        join(root, 'extension/manifest.json'),
+        readFileSync(join(REPOSITORY, 'extension/manifest.json'), 'utf8'),
+      );
+      if (id !== undefined) writeFileSync(join(root, 'store/id.txt'), id);
+      return trustedExtensions(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("is the folder copy alone while store/id.txt is empty, and the store's too once it names one", () => {
+    for (const empty of ['', '\n', ' \r\n', undefined]) assert.deepEqual(trusted(empty), [FOLDER]);
+    for (const one of [STORE, `${STORE}\n`, `${STORE}\r\n`]) assert.deepEqual(trusted(one), [FOLDER, STORE]);
+    assert.deepEqual(trusted(FOLDER), [FOLDER], 'the same id twice is one');
+    assert.equal(trustedExtensions(REPOSITORY)[0], FOLDER, "this folder's own files are good");
+  });
+
+  it('is nobody, and setup stops, when store/id.txt holds anything but one id: 32 letters a to p', () => {
+    const wrong = [
+      ...['a', STORE.slice(1), `${STORE}a`, STORE.replace('a', 'q'), STORE.toUpperCase(), '*'],
+      ...[`chrome-extension://${STORE}/`, `${STORE}\n${STORE}`, `${STORE} ${FOLDER}`, '\ufeff'.concat(STORE, '!')],
+    ];
+    for (const text of wrong) {
+      const said = trusted(text);
+      assert.equal(typeof said, 'string', JSON.stringify(text));
+      assert.match(String(said), /^tabrika: store\/id\.txt .*32 letters, a to p/);
+      assert.ok(!String(said).includes('\n'), 'one line');
+    }
+  });
+
+  it('is written for the browsers on both systems, one origin each', () => {
+    const origins = [`chrome-extension://${FOLDER}/`, `chrome-extension://${STORE}/`];
+    assert.deepEqual(JSON.parse(hostManifest('/h/host', [FOLDER, STORE])).allowed_origins, origins);
+    const plan = setupFor('C:\\Users\\gabri', NODE, {}, [FOLDER, STORE]);
+    if (typeof plan === 'string') throw new Error(plan);
+    assert.deepEqual(JSON.parse(fileText(plan, 'dev.tabrika.json')).allowed_origins, origins);
+    assert.deepEqual(
+      JSON.parse(fileText(made('C:\\Users\\gabri'), 'dev.tabrika.json')).allowed_origins,
+      origins.slice(0, 1),
+    );
   });
 });
 
@@ -90,6 +147,22 @@ describe('agentName', () => {
     assert.equal(agentName({ TABRIKA_AGENT: 'x'.repeat(100) }, '/x').length, 64);
   });
 });
+
+/** The hubs, the devices and an upload as the relay keeps them, and beside each a file of the person's whose name only
+ * starts the same. */
+function lists(state: string): void {
+  writeFileSync(join(state, 'hubs.json'), '{"v":1,"hubs":[]}\n');
+  writeFileSync(join(state, 'devices.json'), '{"v":1,"homes":[]}\n');
+  mkdirSync(join(state, 'uploads/p1/a1'), { recursive: true });
+  writeFileSync(join(state, 'uploads/p1/a1/plan.pdf'), 'sent by an agent');
+  for (const own of ['hubs.json.txt', 'my-devices.json', 'uploads.txt']) writeFileSync(join(state, own), 'mine');
+}
+
+/** The three are gone, and the person's files beside them are not. */
+function listsGone(state: string): void {
+  for (const name of ['hubs.json', 'devices.json', 'uploads']) assert.ok(!existsSync(join(state, name)), name);
+  for (const own of ['hubs.json.txt', 'my-devices.json', 'uploads.txt']) assert.ok(existsSync(join(state, own)), own);
+}
 
 describe('tabrika uninstall', () => {
   /** A home folder with Tabrika installed from `<home>/.tabrika/app`, and things of other programs' and the person's. */
@@ -109,6 +182,7 @@ describe('tabrika uninstall', () => {
     writeFileSync(join(state, 'driver'), 'own\n');
     writeFileSync(join(state, 'agents/tabrika-a.driver.json'), '{}');
     writeFileSync(join(state, 'agents/tabrika-a.driver-tabs.json'), '{}');
+    lists(state);
     mkdirSync(join(state, 'update-pnpm-a1B2c3/bin'), { recursive: true }); // an update did not finish: its pnpm
     writeFileSync(join(state, 'update-unfinished'), '{}'); // and its mark
     writeFileSync(join(state, 'update.lock.taking'), ''); // an update died as it took a lock over
@@ -145,13 +219,16 @@ describe('tabrika uninstall', () => {
         '.claude/skills/tabrika',
         '.local/bin/tabrika',
         '.tabrika/agents',
+        '.tabrika/devices.json',
         '.tabrika/driver',
+        '.tabrika/hubs.json',
         '.tabrika/memory.json',
         '.tabrika/token',
         '.tabrika/update-pnpm-a1B2c3',
         '.tabrika/update-unfinished',
         '.tabrika/update.lock.4321',
         '.tabrika/update.lock.taking',
+        '.tabrika/uploads',
         'Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.tabrika.json',
         'Library/LaunchAgents/dev.tabrika.relay.plist',
         'Library/Logs/tabrika-relay.log',
@@ -175,6 +252,7 @@ describe('tabrika uninstall', () => {
       }
       assert.ok(existsSync(join(root, 'src/cli/main.ts')), 'the code folder stays');
       assert.ok(existsSync(join(state, 'notes.txt')), "the person's file in the state folder stays");
+      listsGone(state);
       assert.ok(existsSync(join(library, 'Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts')));
       assert.ok(existsSync(join(user, '.codex/skills/tabrika')), "the person's own folder stays");
       assert.ok(lstatSync(join(user, '.agents/skills/tabrika')).isSymbolicLink(), "another project's link stays");
@@ -187,6 +265,44 @@ describe('tabrika uninstall', () => {
       assert.doesNotMatch(left, /old-notes/);
       assert.match(left, /npm uninstall --global tabrika\b/);
       assert.match(left, /npm uninstall --global agent-browser/);
+    } finally {
+      rmSync(user, { recursive: true, force: true });
+    }
+  });
+
+  it('names the hubs, the devices and the files agents sent before it removes them, with what to do first', () => {
+    const { user, state, root } = mac();
+    try {
+      const lines = listing(installedParts({ user, state, root }));
+      const after = (name: string) => lines[lines.findIndex((line) => line.endsWith(`: ${join(state, name)}`)) + 1];
+      const line = (name: string) => lines.find((each) => each.endsWith(`: ${join(state, name)}`)) ?? '';
+      assert.match(line('hubs.json'), /^ {2}your list of hubs: /);
+      assert.match(after('hubs.json') ?? '', /^ {4}Note their addresses first \(`tabrika meeting-point` shows them\)/);
+      assert.match(line('devices.json'), /^ {2}the phones and other browsers you added: /);
+      assert.match(after('devices.json') ?? '', /^ {4}Remove each on Tabrika's page first/);
+      assert.match(line('uploads'), /^ {2}copies of the files paired agents sent to upload: /);
+      assert.equal(line('token'), `  Tabrika's state (token, memory, settings): ${join(state, 'token')}`, 'as before');
+      assert.doesNotMatch(after('token') ?? '', /^ {4}/, 'nothing to say of the rest');
+    } finally {
+      rmSync(user, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves what a link named uploads points at, and a code folder kept inside it', () => {
+    const { user, state, root } = mac();
+    try {
+      const theirs = join(user, 'photos');
+      mkdirSync(theirs);
+      writeFileSync(join(theirs, 'one.jpg'), 'x');
+      rmSync(join(state, 'uploads'), { recursive: true, force: true });
+      symlinkSync(theirs, join(state, 'uploads'));
+      removeParts(installedParts({ user, state, root }), { uid: 501, state, root }, () => ({ ok: true, out: '' }));
+      assert.equal(lstatSync(join(state, 'uploads'), { throwIfNoEntry: false }), undefined, 'the link goes');
+      assert.ok(existsSync(join(theirs, 'one.jpg')), 'never what it points at');
+      const odd = join(state, 'uploads/app');
+      mkdirSync(odd, { recursive: true });
+      const paths = installedParts({ user, state, root: odd }).map(({ path }) => path);
+      assert.ok(!paths.includes(join(state, 'uploads')), 'the code folder stays, wherever it is');
     } finally {
       rmSync(user, { recursive: true, force: true });
     }
@@ -236,7 +352,7 @@ describe("setup's files on macOS, byte for byte", () => {
       "#!/bin/sh\n# The Tabrika native messaging host, written by Tabrika's setup.\nexec '/usr/local/bin/node' '/Users/some one/it'\\''s/src/host/main.ts'\n",
     );
     assert.equal(
-      hostManifest('/Users/someone/.tabrika/host', 'kiccmdmdcjmpgmpephebbgcpliooogcp'),
+      hostManifest('/Users/someone/.tabrika/host', ['kiccmdmdcjmpgmpephebbgcpliooogcp']),
       `{
   "name": "dev.tabrika",
   "description": "Links the Tabrika extension to the Tabrika relay on this computer.",
@@ -287,7 +403,12 @@ function windowsEnv(profile: string): Env {
 }
 
 /** What setup makes on Windows for a person with this profile folder, Tabrika installed where the installer puts it. */
-function setupFor(profile: string, node = NODE, extra: Partial<Env> = {}): WindowsSetup | string {
+function setupFor(
+  profile: string,
+  node = NODE,
+  extra: Partial<Env> = {},
+  extensions: readonly string[] = ['kiccmdmdcjmpgmpephebbgcpliooogcp'],
+): WindowsSetup | string {
   const env = { ...windowsEnv(profile), ...extra };
   const folders = windowsFolders(env, profile);
   return windowsSetup({
@@ -297,7 +418,7 @@ function setupFor(profile: string, node = NODE, extra: Partial<Env> = {}): Windo
     profile,
     folders,
     home: folders.home,
-    extension: 'kiccmdmdcjmpgmpephebbgcpliooogcp',
+    extensions,
   });
 }
 
@@ -367,7 +488,7 @@ describe('setup on Windows', () => {
     assert.equal(manifest.path, 'C:\\Users\\gabri\\AppData\\Local\\Tabrika\\host.bat');
     assert.equal(manifest.path, plan.host);
     assert.deepEqual(manifest.allowed_origins, ['chrome-extension://kiccmdmdcjmpgmpephebbgcpliooogcp/']);
-    assert.equal(fileText(plan, 'dev.tabrika.json'), hostManifest(plan.host, 'kiccmdmdcjmpgmpephebbgcpliooogcp'));
+    assert.equal(fileText(plan, 'dev.tabrika.json'), hostManifest(plan.host, ['kiccmdmdcjmpgmpephebbgcpliooogcp']));
   });
 
   it("registers the host under HKCU for Chrome, Edge, Brave and Chromium, as reg's argument lists", () => {
@@ -458,7 +579,7 @@ describe('setup on Windows', () => {
       profile: 'C:\\Users\\gabri',
       folders,
       home: folders.home,
-      extension: 'x',
+      extensions: ['x'],
     });
     assert.match(String(clone), /the code folder C:\\src\\tabrika is outside your profile folder/);
     // the install gives the folder its list before the token: never one outside the profile, nothing made there
@@ -900,6 +1021,7 @@ describe('tabrika uninstall on Windows', () => {
     mkdirSync(join(state, 'agents'));
     writeFileSync(join(state, 'agents/tabrika-a.driver.json'), '{}');
     writeFileSync(join(state, 'agents/tabrika-a.driver-tabs.json'), '{}');
+    lists(state);
     writeFileSync(join(folders.bin, 'tabrika.cmd'), '@echo off\r\n');
     writeFileSync(join(folders.bin, 'tabrika'), '#!/bin/sh\n');
     writeFileSync(join(folders.logs, 'relay.log'), '');
@@ -943,8 +1065,10 @@ describe('tabrika uninstall on Windows', () => {
           'Tabrika/bin/tabrika',
           'Tabrika/bin/tabrika.cmd',
           'Tabrika/dev.tabrika.json',
+          'Tabrika/devices.json',
           'Tabrika/driver',
           'Tabrika/host.bat',
+          'Tabrika/hubs.json',
           'Tabrika/link-port',
           'Tabrika/logs',
           'Tabrika/port',
@@ -955,8 +1079,10 @@ describe('tabrika uninstall on Windows', () => {
           'Tabrika/update-unfinished',
           'Tabrika/update.lock.4321',
           'Tabrika/update.lock.taking',
+          'Tabrika/uploads',
         ],
       );
+      assert.match(listing(found).join('\n'), /your list of hubs: .*hubs\.json\n {4}Note their addresses first/);
       // the PATH entry as a PC names it, while the files stay this system's
       const bin = 'C:\\Users\\gabri\\AppData\\Local\\Tabrika\\bin';
       const parts = found.map((part) => (part.kind === 'path' ? { ...part, path: bin } : part));
@@ -986,6 +1112,7 @@ describe('tabrika uninstall on Windows', () => {
       assert.equal(lstatSync(join(user, '.claude/skills/tabrika'), { throwIfNoEntry: false }), undefined);
       assert.ok(existsSync(join(root, 'skills/tabrika')), "the junction's target stays");
       assert.ok(existsSync(join(state, 'notes.txt')), "the person's file stays");
+      listsGone(state);
       assert.ok(existsSync(join(user, '.codex/skills/tabrika')), "the person's own folder stays");
       assert.ok(existsSync(root), 'the code folder stays');
     } finally {

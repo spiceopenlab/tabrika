@@ -35,13 +35,13 @@ import { relayAnswers, startRelay, stopRelay } from '../relay/start.ts';
 import { SIGNERS } from '../update/update.ts';
 import {
   BROWSER_FOLDERS,
-  extensionId,
   HOST_NAME,
   hostManifest,
   hostScript,
   launchAgent,
   RELAY_LABEL,
   SKILL_FOLDERS,
+  trustedExtensions,
 } from './files.ts';
 import { agentsAtWork, relayAtWork, relayBusy } from './relay-busy.ts';
 import { isTabrikaSkill, linksTo, windowsSetup } from './windows.ts';
@@ -53,6 +53,12 @@ const { values } = parseArgs({
   options: { port: { type: 'string' }, 'keep-relay': { type: 'boolean' }, installing: { type: 'boolean' } },
 });
 if (requireSupported() === 'win32') process.exit(await setUpWindows());
+const trusted = trustedExtensions(ROOT);
+if (typeof trusted === 'string') {
+  console.error(trusted);
+  process.exit(1);
+}
+const [id] = trusted; // the folder's copy, which `tabrika install` loads
 if (values.port !== undefined) {
   mkdirSync(homeOf(), { recursive: true, mode: 0o700 });
   writeFileSync(join(homeOf(), 'port'), `${values.port}\n`);
@@ -69,15 +75,13 @@ writeFileSync(join(config.home, SIGNERS), readFileSync(join(ROOT, SIGNERS), 'utf
 const host = join(config.home, 'host');
 writeFileSync(host, hostScript(node, join(ROOT, 'src/host/main.ts')));
 chmodSync(host, 0o755);
-const { key } = JSON.parse(readFileSync(join(ROOT, 'extension/manifest.json'), 'utf8')) as { key: string };
-const id = extensionId(key);
 const browsers = Object.entries(BROWSER_FOLDERS).filter(([, folder]) =>
   existsSync(join(LIBRARY, 'Application Support', folder)),
 );
 for (const [, folder] of browsers) {
   const hosts = join(LIBRARY, 'Application Support', folder, 'NativeMessagingHosts');
   mkdirSync(hosts, { recursive: true });
-  writeFileSync(join(hosts, `${HOST_NAME}.json`), hostManifest(host, id));
+  writeFileSync(join(hosts, `${HOST_NAME}.json`), hostManifest(host, trusted));
 }
 
 // The relay, restarted so that it runs this code on this port: at once, or, with --keep-relay, an unchanged job and agents
@@ -162,8 +166,9 @@ async function setUpWindows(): Promise<number> {
   if (refusal !== undefined) return stop(refusal);
   const sid = currentSid();
   if (sid === undefined) return stop(NO_SID);
-  const { key } = JSON.parse(readFileSync(join(ROOT, 'extension/manifest.json'), 'utf8')) as { key: string };
-  const id = extensionId(key);
+  const extensions = trustedExtensions(ROOT);
+  if (typeof extensions === 'string') return stop(extensions);
+  const [id] = extensions; // the folder's copy, which `tabrika install` loads
   const home = homeOf(env, 'win32');
   const plan = windowsSetup({
     root: ROOT,
@@ -172,7 +177,7 @@ async function setUpWindows(): Promise<number> {
     profile,
     folders: windowsFolders(env, profile),
     home,
-    extension: id,
+    extensions,
   });
   if (typeof plan === 'string') return stop(plan);
   const unshared = makePrivateFolders(plan.folders, profile, sid);

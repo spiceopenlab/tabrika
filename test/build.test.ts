@@ -9,6 +9,7 @@ import {
   extensionBuild,
   fingerprint,
   folderBuild,
+  inOrder,
   relayCode,
   sourcesIn,
   writeBuildFile,
@@ -53,6 +54,22 @@ describe("the code's fingerprint", () => {
     write('x/one.ts', 'same');
     write('y/two.ts', 'same');
     assert.notEqual(fingerprint(root, ['x/one.ts']), fingerprint(root, ['y/two.ts']));
+  });
+
+  it('is the same on Windows, which splits a path by a backslash: the same names, in the same order', () => {
+    // on this system the first is a file whose name holds backslashes, read as Windows would read the second
+    write('w\\deep\\one.ts', 'same');
+    write('w/deep/one.ts', 'same');
+    assert.equal(fingerprint(root, ['w\\deep\\one.ts'], '\\'), fingerprint(root, ['w/deep/one.ts'], '/'));
+    // by their own characters, a backslash comes after a digit or a capital, and a slash before both
+    const files = ['src/driver/a.ts', 'src/driver.ts', 'src/driver2.ts', 'src/driverA.ts', 'src/driver_b.ts'];
+    const order = ['src/driver.ts', 'src/driver/a.ts', 'src/driver2.ts', 'src/driverA.ts', 'src/driver_b.ts'];
+    assert.deepEqual(inOrder(files, '/'), order);
+    const windows = (names: string[]) => names.map((name) => name.replaceAll('/', '\\'));
+    assert.deepEqual(inOrder(windows(files), '\\'), windows(order), 'each path as its system writes it');
+    assert.notDeepEqual(windows(files).sort(), windows(order), 'which a plain sort does not give');
+    // a system whose paths are split by a slash keeps a name as it is
+    assert.deepEqual(inOrder(['b\\c', 'b/a'], '/'), ['b/a', 'b\\c']);
   });
 
   it("changes with the extension's icons and how it compiles, never with a hidden file", () => {

@@ -102,13 +102,16 @@ export class Chrome {
     const child = spawn(file, args, { stdio: 'ignore', windowsHide: true });
     const portFile = join(profile, 'DevToolsActivePort');
     try {
-      const text = await until(
-        () => (existsSync(portFile) ? readFileSync(portFile, 'utf8') : undefined),
+      // Chrome makes the file, then writes it: a port, and a path on the next line
+      const url = await until(
+        () => {
+          const text = existsSync(portFile) ? readFileSync(portFile, 'utf8') : '';
+          const [, port, path] = /^(\d+)\r?\n(\/devtools\/browser\/[\w-]{36})/.exec(text) ?? [];
+          return port === undefined ? undefined : `ws://127.0.0.1:${port}${path}`;
+        },
         'Chrome to listen',
         20_000,
       );
-      const [port, path] = text.split(/\r?\n/);
-      const url = `ws://127.0.0.1:${port}${path}`;
       return new Chrome(url, await Cdp.connect(url), child, profile);
     } catch (error) {
       child.kill('SIGKILL');

@@ -9,8 +9,9 @@ export const VERSION: string = (
 
 export type Part = 'major' | 'minor' | 'patch';
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
-/** The files that ship (the code, the extension and the skill): a change to one needs a new version. */
-const SHIPPED = /^(src|extension|skills|installer)\//;
+/** The files that ship (the code, the extension and the skill, and the id of the store's copy, which setup trusts): a
+ * change to one needs a new version, and so reaches every computer. */
+const SHIPPED = /^((src|extension|skills|installer)\/|store\/id\.txt$)/;
 /** The pin of an install line, `npx --yes tabrika@<version>`; a tag such as `latest` is a pin that never matches. */
 const PIN = /(npx(?:\.cmd)? --yes tabrika@)([^\s`'"]+)/g;
 /** The skill's file, and the most bytes it may have: an agent reads all of it each time. Checked until SKILL_UNTIL. */

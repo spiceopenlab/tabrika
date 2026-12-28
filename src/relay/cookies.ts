@@ -311,8 +311,9 @@ const cookiesOf = (answer: unknown): Json[] =>
  * each partitioned one in one of their partitions. The value of a sign-in (HttpOnly) cookie comes to a pairing made on
  * 0.18.0 or later for a cookie it may change; else it is emptied and marked `valueWithheld`: on a Read site, before the
  * person allowed a Write site's first change, for a parent domain's cookie, for an earlier pairing, and for an agent
- * with the relay token (no `scope`). The network events every agent hears keep losing their cookie and sign-in headers
- * (policy.ts `eventWithoutCookies`, grant.ts `redactEvent`). Anything but a list answers an empty one. */
+ * with the relay token (no `scope`). The network events every agent hears keep losing their cookie headers (policy.ts
+ * `eventWithoutCookies`), and a pairing's their `Authorization` ones too (grant.ts `redactEvent`). Anything but a list
+ * answers an empty one. */
 export function heardCookies(answer: unknown, scope?: SiteDataScope): Json {
   const cookies = cookiesOf(answer)
     .filter(

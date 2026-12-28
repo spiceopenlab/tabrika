@@ -370,7 +370,8 @@ export class FakeExtension {
   }
 
   /** An extension of this version by default; `version: ''` stands for one older than 0.2.0, which sent none. A socket
-   * already linked (Windows' loopback link, after its proof) stands for the relay's socket path. */
+   * already linked (Windows' loopback link, after its proof) stands for the relay's socket path. `more`: what else its
+   * hello says, as a copy from the store does. */
   static async connect(
     socketPath: string | Socket,
     browser = 'Google Chrome',
@@ -378,6 +379,7 @@ export class FakeExtension {
     profile?: string,
     build?: string,
     install?: string,
+    more: Pick<Extract<Event, { event: 'hello' }>, 'protocol' | 'store'> = {},
   ): Promise<FakeExtension> {
     const socket = typeof socketPath === 'string' ? netConnect(socketPath) : socketPath;
     if (typeof socketPath === 'string') await new Promise((resolve) => socket.once('connect', resolve));
@@ -391,6 +393,7 @@ export class FakeExtension {
       ...(profile === undefined ? {} : { profile }),
       ...(build === undefined ? {} : { build }),
       ...(install === undefined ? {} : { install }),
+      ...more,
     });
     return extension;
   }

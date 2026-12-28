@@ -8,7 +8,10 @@ public issue for it.
 
 - **Only this computer.** The relay listens on 127.0.0.1 and answers only a client that holds the token in
   `~/.tabrika/token` (`%LOCALAPPDATA%\Tabrika\token` on Windows), readable by you alone. The extension talks to the
-  relay only through Chrome's native messaging, which starts the host that setup registered for the extension's own id.
+  relay only through Chrome's native messaging, which starts the host that setup registered for the extension's own id: the
+  folder copy's, which its key gives, and, once a release names one in `store/id.txt`, that of the copy in the browser's
+  store (0.29.0). While that file is empty, as it is now, the folder copy alone may start it; setup stops when it holds
+  anything but one id.
 - **Your tabs stay yours, by default.** The `tabrika` command and the MCP server give each agent only the tabs it
   opened, unless you start it with `TABRIKA_TABS=all`; it never brings the browser to the front, moves or closes your
   windows, or changes where files are saved.
@@ -90,8 +93,9 @@ public issue for it.
   a Write site, the agent reads the full value of that site's own sign-in (`HttpOnly`) cookies, its subdomains'
   included. The value stays withheld on a Read site, before the first change's Allow, for a parent domain's cookie
   (`.example.com` for `crm.example.com`), and for an agent with the relay token. The network events still lose their
-  cookie and sign-in headers for every agent. A sign-in cookie works away from this browser: see what that leaves,
-  below.
+  cookie headers for every agent. Only a paired agent's lose `Authorization` and `Proxy-Authorization` too: an agent with
+  the relay token gets those. No agent's lose another header that signs in (an API key), nor what a request sends, the
+  password of a sign-in form included. A sign-in cookie works away from this browser: see what that leaves, below.
 - **A paired agent copies and pastes, and sets its sites' permissions (0.18.0).** On its sites, Read or Write alike: in
   a tab there it uses the copy, cut and paste keys, and so reads and replaces your clipboard. It sets whether they may
   use your location, notifications, camera, microphone and clipboard, and no other permission: an address off its sites
@@ -261,8 +265,9 @@ agent's tabs; they are not a sandbox, and these are what they leave:
   site that changes something on a GET still changes. Some sites (a mail or chat app, a tracker) read through a POST or
   a socket and need Write.
 - _What a page shows, the agent reads._ On a kept site the agent reads the page, and what page script can read there
-  (local storage, a cookie not marked `HttpOnly`), and it can use that outside the browser. Chrome may fill a saved
-  password on a kept site's page, and the agent's page can read the field after a click: do not keep passwords of
+  (local storage, a cookie not marked `HttpOnly`), and it can use that outside the browser. It hears the requests its
+  tabs send too, and what a form posts in them, a password included. Chrome may fill a
+  saved password on a kept site's page, and the agent's page can read the field after a click: do not keep passwords of
   kept sites in Chrome. A service worker, a cookie or stored data an agent leaves on a Write site stays after the
   pairing ends.
 - _A kept site keeps the sign-ins it shares (0.16.0)._ A kept site gets the cookies of the parent domains it sits

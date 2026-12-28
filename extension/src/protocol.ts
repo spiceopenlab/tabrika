@@ -4,6 +4,12 @@
 // sends events: what Chrome DevTools Protocol says about the tabs it debugs, and tabs that open or close.
 import type { Assertion } from './webauthn.ts';
 
+/** The number of these messages (0.29.0). It goes up when a message is removed or changes shape, so that the other side
+ * would misread it, and never when one is added, or a part of one the other side may ignore. An extension from the store
+ * and the relay are of different days: each works with the other for as long as the relay speaks the extension's number
+ * (src/relay/store-copy.ts). test/protocol.test.ts holds a fingerprint of the messages beside it. */
+export const PROTOCOL = 1;
+
 /** A tab, as the relay sees it. */
 export interface Target {
   /** The Chrome DevTools Protocol id of the tab. */
@@ -48,7 +54,8 @@ export interface Operations {
   /** Reloads the extension from its folder, which holds `version` (`<version>+<build>` from 0.3.0) built as `build`:
    * true when it reloads, false while a tab is debugged or once it reloaded for that version already, and `'stale'` when
    * it reloaded for it and still runs another build (the browser kept its old code: only the person's Reload click
-   * helps). An extension older than 0.2.0 answers nothing useful. */
+   * helps). An extension older than 0.2.0 answers nothing useful, and a copy from the store always false (0.29.0): the
+   * folder's code is not its own. */
   reload: { request: { version: string; build?: string }; result: boolean | 'stale' };
   /** What a pairing link's page shows in tab `tabId` (0.7.0): sent when the extension reports the link, and again at
    * each change of its state. */
@@ -463,7 +470,9 @@ export type Event =
    * browser are two browsers to the relay. */
   /** `build`: the fingerprint of the code it runs (src/version/build.ts), none before 0.3.0. */
   /** `install`: a random id this profile's extension keeps, which a pairing binds to (0.7.0). `stopped`: the local
-   * agent names the person stopped here and has not allowed since (0.28.0), when there are any. */
+   * agent names the person stopped here and has not allowed since (0.28.0), when there are any. `protocol`: its
+   * `PROTOCOL` (0.29.0), none before. `store`: it is not the folder's copy but the store's, or one a policy or another
+   * program put there (0.29.0), which no reload updates. */
   | {
       event: 'hello';
       browser: string;
@@ -473,6 +482,8 @@ export type Event =
       build?: string;
       install?: string;
       stopped?: string[];
+      protocol?: number;
+      store?: true;
     }
   | ({ event: 'cdp' } & Command)
   /** The debugger left a tab: the tab closed, went to a page it cannot debug, the person clicked Cancel on the browser's

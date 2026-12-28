@@ -1,5 +1,7 @@
 // The files setup writes: the native messaging host the browsers start, its manifest, and the relay's LaunchAgent.
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { shellQuoted } from '../../installer/src/checks.ts';
 
 /** The native messaging host's name, as the extension calls it. */
@@ -36,14 +38,38 @@ export function hostScript(node: string, entry: string): string {
   return `#!/bin/sh\n# The Tabrika native messaging host, written by Tabrika's setup.\nexec ${shellQuoted(node)} ${shellQuoted(entry)}\n`;
 }
 
-/** Lets only the Tabrika extension start the host. */
-export function hostManifest(hostPath: string, extension: string): string {
+/** The id the store gave its copy of the extension, on one line; empty while it gave none. */
+const STORE_ID = 'store/id.txt';
+
+/** The extensions that may start the host (0.29.0): the copy loaded from this code folder, whose key gives its id, first;
+ * and the store's own, once `store/id.txt` holds its id. A line that says what is wrong when that file holds anything
+ * else, before setup changes anything: a browser reads each id as an extension to trust. */
+export function trustedExtensions(root: string): string[] | string {
+  const { key } = JSON.parse(readFileSync(join(root, 'extension/manifest.json'), 'utf8')) as { key: string };
+  const folder = extensionId(key);
+  const store = storeIdIn(root);
+  if (store === '' || store === folder) return [folder];
+  if (/^[a-p]{32}$/.test(store)) return [folder, store];
+  return `tabrika: ${STORE_ID} in ${root} holds no extension's id: that is 32 letters, a to p, or nothing at all. Nothing was set up.`;
+}
+
+function storeIdIn(root: string): string {
+  try {
+    return readFileSync(join(root, STORE_ID), 'utf8').trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+/** Lets only these extensions start the host: Tabrika's own (`trustedExtensions`). */
+export function hostManifest(hostPath: string, extensions: readonly string[]): string {
   const manifest = {
     name: HOST_NAME,
     description: 'Links the Tabrika extension to the Tabrika relay on this computer.',
     path: hostPath,
     type: 'stdio',
-    allowed_origins: [`chrome-extension://${extension}/`],
+    allowed_origins: extensions.map((id) => `chrome-extension://${id}/`),
   };
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }

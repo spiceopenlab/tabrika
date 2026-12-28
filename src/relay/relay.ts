@@ -73,7 +73,7 @@ import {
 import { localNetworkRefusal } from './policy.ts';
 import { RelayDevices } from './relay-devices.ts';
 import { RelayHubs } from './relay-hubs.ts';
-import { reloadAsk } from './reload-ask.ts';
+import { reloadAsk, updateAsk } from './reload-ask.ts';
 import {
   BrowserEnd,
   linkBrowserSeat,
@@ -83,6 +83,7 @@ import {
   meetingPointFrom,
   UNCONFIRMED,
 } from './remote.ts';
+import type { StoreCopy } from './store-copy.ts';
 
 /** Screenshots and PDFs of long pages are large. */
 const MAX_PAYLOAD = 512 * 1024 * 1024;
@@ -125,12 +126,27 @@ function isOlder(extension: string, relay: string): boolean {
   }
 }
 
+/** A connected browser, as `/status` shows it. `store` (0.29.0): its extension came from the store (store-copy.ts). */
+export interface BrowserStatus {
+  name: string;
+  version: string;
+  since?: string;
+  build?: string;
+  needsReload?: boolean;
+  store?: StoreCopy;
+}
+
+const shown = ({ name, version, since, build, store }: Browser): BrowserStatus => ({
+  ...{ name, version, since, build },
+  ...(store === undefined ? {} : { store }),
+});
+
 /** What `/status` answers. A relay older than 0.2.0 answered `{ browsers: string[] }`. */
 export interface RelayStatus {
   relay: string;
   /** When this relay started; with each browser's `since`, a command sees that its agent's connection is from before. */
   started?: string;
-  browsers: { name: string; version: string; since?: string; build?: string; needsReload?: boolean }[];
+  browsers: BrowserStatus[];
   /** Agents connected now (none from a relay older than 0.2.0). */
   agents?: number;
   /** The app Windows keeps apart that the relay was started inside, so that it looks for no update (0.24.2). A paired
@@ -529,12 +545,9 @@ export class Relay {
   /** The relay's version, each connected browser with its extension's version, and how many agents are connected. */
   status(agent?: string, browserName?: string, only?: Pairing): RelayStatus {
     if (only !== undefined) return this.pairedStatus(only);
-    const browsers = this.browsers.map(({ name, version, since, build, needsReload }) => ({
-      name,
-      version,
-      since,
-      build,
-      ...(needsReload ? { needsReload } : {}),
+    const browsers = this.browsers.map((each) => ({
+      ...shown(each),
+      ...(each.needsReload ? { needsReload: true } : {}),
     }));
     const { apart } = this.options;
     const status: RelayStatus = {
@@ -563,10 +576,7 @@ export class Relay {
    * pairing holds, with its end. */
   private pairedStatus(pairing: Pairing): RelayStatus {
     const browser = this.pairedBrowser(pairing);
-    const browsers =
-      browser === undefined
-        ? []
-        : [{ name: browser.name, version: browser.version, since: browser.since, build: browser.build }];
+    const browsers = browser === undefined ? [] : [shown(browser)];
     const status: RelayStatus = { relay: VERSION, started: this.started, browsers, agents: this.wss.clients.size };
     const writeAllowed = pairing.writeAllowed ?? [];
     return {
@@ -703,7 +713,7 @@ export class Relay {
 
   /** Whether the folder holds newer code for this browser's extension than it runs, which it can be asked to load. */
   private extensionStale(browser: Browser): boolean {
-    if (browser.version === '') return false;
+    if (browser.version === '' || browser.store !== undefined) return false;
     const build = this.options.folderBuild?.();
     return isOlder(browser.version, VERSION) || (build !== undefined && browser.build !== build);
   }
@@ -725,7 +735,7 @@ export class Relay {
       return found.length === 1 ? found[0] : found.find((browser) => browser.name === home);
     }
     // A new agent goes to a browser it can work in, when there is one.
-    if (home === undefined) return this.browsers.find((browser) => !browser.needsReload) ?? this.browsers[0];
+    if (home === undefined) return this.browsers.find((each) => updateAsk(each) === undefined) ?? this.browsers[0];
     const same = this.browsers.find((browser) => browser.name === home);
     if (same !== undefined) return same;
     // The home was named before its extension named its profile: the one profile of that browser is it.
@@ -744,7 +754,8 @@ export class Relay {
       return;
     }
     const browser = new Browser(link, this.memory, this.pacer, this.options.ownCommandMs);
-    browser.older = isOlder(browser.version, VERSION);
+    // every store copy reads a blank page's origin itself, and its version is the store's matter
+    browser.older = browser.store === undefined && isOlder(browser.version, VERSION);
     browser.onPairing = (event) => pairingEvent(this.allow, browser, event);
     // The key proof's events (0.12.0) and the first-write asks' (0.13.0) come to the relay before the browser's own
     // handling, which knows none of them.
@@ -852,8 +863,9 @@ export class Relay {
       socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\ntabrika: no browser is connected; is the extension on?\n');
       return;
     }
-    if (browser.needsReload) {
-      socket.end(`HTTP/1.1 409 Conflict\r\n\r\ntabrika: ${reloadAsk(browser.name)}\n`);
+    const update = updateAsk(browser);
+    if (update !== undefined) {
+      socket.end(`HTTP/1.1 409 Conflict\r\n\r\ntabrika: ${update}\n`);
       return;
     }
     if (this.updating) {
