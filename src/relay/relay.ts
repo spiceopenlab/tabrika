@@ -30,6 +30,7 @@ import {
   tabSurface,
 } from './allow-state.ts';
 import { Browser } from './browser.ts';
+import { ClosedTabs, type TabsClosed } from './closed-tabs.ts';
 import { type Config, proofOf, savedOsCheck } from './config.ts';
 import { takesDevices } from './device-visit.ts';
 import { DEVICE_REMOVED, isStoppedFrom } from './device-words.ts';
@@ -137,13 +138,14 @@ export interface RelayStatus {
   apart?: string;
   /** Asked for one agent: the browser it would work in now, or null while that browser is not connected (it may be
    * reconnecting after a restart: the agent waits for it). `word` (0.22.0): why that browser holds this agent back,
-   * while it does. */
+   * while it does. `closed` (0.28.2): its tabs that closed though neither it nor Tabrika closed them, when any did. */
   agent?: {
     browser: string | null;
     since?: string;
     several?: string[];
     notices?: string[];
     word?: LocalWords;
+    closed?: TabsClosed;
   };
   /** Asked by a paired agent whose pairing names its sites (0.11.0): the sites the person kept, and until when; and the
    * Write sites whose first change the person allowed (0.13.0): the others take reads only until the person allows. */
@@ -337,6 +339,8 @@ export class Relay {
   private readonly devices: RelayDevices;
   /** The person's word on the agents of this computer (local-asks.ts). */
   private readonly local: LocalAsks;
+  /** The agents' tabs that closed though nobody here closed them (closed-tabs.ts). */
+  private readonly closedTabs = new ClosedTabs();
   /** The meeting points of live remote pairings, by host. */
   private readonly meetingPoints = new Map<string, MeetingPoint>();
   /** The relay's end of each remote link whose card waits, and of each live remote pairing (remote.ts). */
@@ -580,6 +584,17 @@ export class Relay {
     };
   }
 
+  /** What `/status` answers: `status`, and the tabs of the agent that asks that closed though nobody here closed them. */
+  private async statusFor(agent?: string, browserName?: string, only?: Pairing): Promise<RelayStatus> {
+    const status = this.status(agent, browserName, only);
+    const name = only?.agent ?? agent;
+    const browser =
+      only !== undefined ? this.pairedBrowser(only) : name === undefined ? undefined : this.pick(browserName, name);
+    if (name === undefined || browser === undefined || status.agent === undefined) return status;
+    const closed = await this.closedTabs.told(browser, name, only?.id);
+    return closed === undefined ? status : { ...status, agent: { ...status.agent, closed } };
+  }
+
   /** Why a scoped pairing's agent may not work now: its browser's rules do not hold its sites; undefined while they do,
    * and for a pairing that names no sites. */
   private notHeld(pairing: Pairing): string | undefined {
@@ -779,7 +794,8 @@ export class Relay {
     this.browsers.push(browser);
     log(`${browser.name} connected, extension ${browser.version || 'older than 0.2.0'}`);
     this.askToReload(browser);
-    this.sendPairings(browser);
+    this.sendPairings(browser); // the first frame an extension hears after its hello
+    this.closedTabs.joined(browser);
     this.devices.visits.joined(browser);
     // whether the computer can ask Touch ID or Windows Hello: the menu shows the switch while it can (or while it is on),
     // and every connected profile hears a change
@@ -792,6 +808,7 @@ export class Relay {
     }
     link.onClose = () => {
       this.browsers.splice(this.browsers.indexOf(browser), 1);
+      this.closedTabs.left(browser);
       this.devices.gone(browser);
       browser.close();
       log(`${browser.name} disconnected`);
@@ -964,7 +981,7 @@ export class Relay {
             : this.pairings.proof(route.pairing, route.nonce);
         [status, body] = proof === undefined ? [404, { error: 'no such pairing' }] : [200, { proof }];
       } else if (route?.kind === 'status' && req.method === 'GET') {
-        body = this.status(route.agent, route.browser, only(route.auth));
+        body = await this.statusFor(route.agent, route.browser, only(route.auth));
       } else if (
         (route?.kind === 'done' && req.method === 'POST') ||
         (route?.kind === 'downloads' && req.method === 'GET')
@@ -981,6 +998,7 @@ export class Relay {
           const pairing = only(route.auth)?.id;
           body = { downloads: browsers.flatMap((browser) => browser.downloadsOf(route.agent, pairing)) };
         }
+        if (route.kind === 'done') this.closedTabs.forget(route.agent, only(route.auth)?.id);
       } else if (route?.kind === 'downloadFile' && req.method === 'GET') {
         // the bytes of a finished download: a pairing's own alone, the relay token's of the name; once in full each
         const browsers = await this.local.servedFor(route.agent, only(route.auth));
@@ -1206,12 +1224,14 @@ export class Relay {
   /** Closes an ended pairing's tabs: the browser is asked to (`closeTabs`, at most `CLOSE_TABS_MS`), then the relay
    * closes any left itself, as it does for an extension older than 0.11.0, which closes nothing. */
   private async closePairingTabs(browser: Browser, pairing: Pairing): Promise<void> {
-    await browser.link
-      .request('closeTabs', { pairing: pairing.id }, this.options.closeTabsMs ?? CLOSE_TABS_MS)
-      .catch((error: unknown) => log(`${pairing.agent}: ${browser.name} did not close the pairing's tabs:`, error));
-    await this.done(pairing.agent, [browser]).catch((error: unknown) =>
-      log(`${pairing.agent}: tabs not closed:`, error),
-    );
+    await browser.ending(pairing.agent, async () => {
+      await browser.link
+        .request('closeTabs', { pairing: pairing.id }, this.options.closeTabsMs ?? CLOSE_TABS_MS)
+        .catch((error: unknown) => log(`${pairing.agent}: ${browser.name} did not close the pairing's tabs:`, error));
+      await this.done(pairing.agent, [browser]).catch((error: unknown) =>
+        log(`${pairing.agent}: tabs not closed:`, error),
+      );
+    });
   }
 
   /** A remote link the relay had not seen opened in a browser: a new pairing waiting for the person, its card that

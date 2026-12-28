@@ -53,6 +53,7 @@ import { VERSION } from '../version/version.ts';
 import { atInstall } from './agent-browser.ts';
 import { agentName } from './agent-name.ts';
 import { askerOf, here } from './asker.ts';
+import { ClosedTabs } from './closed-tab.ts';
 import { type Driver, driverOf, useOwnDriver } from './drivers.ts';
 import { helpFor } from './help.ts';
 import {
@@ -216,8 +217,9 @@ class RelayClient {
     return status;
   }
 
-  /** Closes the agent's tabs: how many, and how many stay open because the relay refused (0.28.0). */
-  async done(agent: string): Promise<{ closed: number; open: number }> {
+  /** Closes the agent's tabs: how many, and how many stay open because the relay refused (0.28.0); `heard`, whether the
+   * relay itself answered, not the tunnel of one that is away. */
+  async done(agent: string): Promise<{ closed: number; open: number; heard: boolean }> {
     try {
       const response = await fetch(`${this.base}/done/${agent}`, {
         method: 'POST',
@@ -226,9 +228,9 @@ class RelayClient {
       });
       ended(response);
       const { closed = 0, open = 0 } = (await response.json()) as { closed?: number; open?: number };
-      return { closed, open };
+      return { closed, open, heard: response.ok || response.status === 403 };
     } catch {
-      return { closed: 0, open: 0 };
+      return { closed: 0, open: 0, heard: false };
     }
   }
 
@@ -826,9 +828,13 @@ async function main(args: string[]): Promise<number> {
       return 0;
     }
     case 'done': {
-      const { closed, open } = (await relay.withBrowser()) ? await relay.done(agent) : { closed: 0, open: 0 };
+      // a relay with no browser hears it too, so that it has nothing of this session left to tell the next one; `status`
+      // proves it is the relay before `done` sends it the token
+      const up = (await relay.withBrowser()) ?? (await relay.status());
+      const { closed, open, heard } = up === undefined ? { closed: 0, open: 0, heard: false } : await relay.done(agent);
       await browser.end();
-      rmSync(join(config.home, 'agents', `${agent}.connected`), { force: true });
+      for (const kept of heard ? ['connected', 'closed'] : ['connected'])
+        rmSync(join(config.home, 'agents', `${agent}.${kept}`), { force: true });
       if (open > 0) {
         return fail(
           4,
@@ -859,6 +865,11 @@ async function main(args: string[]): Promise<number> {
     }
     return 0;
   }
+  // A tab of the agent's that the person closed is said before anything connects: that would open an empty one.
+  const closedTabs = new ClosedTabs({ home: config.home, agent, pairing: paired?.pairing, argv });
+  const closedTab = await closedTabs.heard(status);
+  if (closedTab?.stops) return fail(3, closedTab.line);
+  if (closedTab !== undefined) console.error(said(closedTab.line));
   // What the person's Allow covers is told before anything connects, again whenever this command does, and never by a
   // paired agent, whose pairing says what it may do. `done` and `downloads`, above, go by what the last command told.
   const asker = paired === undefined ? askerOf(process.env, here()) : undefined;
@@ -898,6 +909,13 @@ async function main(args: string[]): Promise<number> {
   const result = await runResuming(argv, {
     run: (args) => browser.run(args),
     relayUp: async () => hasBrowser(await relay.ensure()),
+    tabClosed: async () => {
+      const now = await relay.status();
+      const closed = now === undefined ? undefined : await closedTabs.heard(now, true);
+      if (closed?.stops) return closed.line;
+      if (closed !== undefined) console.error(said(closed.line));
+      return undefined;
+    },
     reconnect: async () => {
       // a host of Tabrika's own driver whose connection dropped has ended by itself: the one there now may be another
       // command's, just begun

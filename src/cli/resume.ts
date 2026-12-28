@@ -34,6 +34,9 @@ export interface Connection {
   run(args: string[]): Result | Promise<Result>;
   /** Whether the relay answers with a browser connected, after asking launchd to start it. */
   relayUp(): Promise<boolean>;
+  /** What to say when the agent's last tab closed during the command (closed-tab.ts): it would run again on a new, empty
+   * one. */
+  tabClosed?(): Promise<string | undefined>;
   /** Drops the session's connection and opens a new one; the agent's tabs stay open. */
   reconnect(): void | Promise<void>;
   /** What to say when the connection waits for the person's word, which no other try gets past (not-allowed.ts); after
@@ -63,7 +66,7 @@ const lost = ({ status, stdout, stderr }: Result): boolean => status !== 0 && CO
 /** Runs the command, and on a lost connection reconnects and runs it again when that is safe: a command that only
  * reads or goes to an address, or one that never reached the page. A click or a key that may have reached it, and a
  * batch, is not repeated blindly: the agent gets its connection back and a word to check the page. A name the person
- * has not allowed is told so at once, and so is a page another extension holds. */
+ * has not allowed is told so at once, and so is a page another extension holds, or an agent whose last tab closed. */
 export async function runResuming(argv: string[], connection: Connection): Promise<Result> {
   const command = argv.find((arg) => !arg.startsWith('-')) ?? '';
   const own = (line: string): string => connection.own?.(line) ?? line;
@@ -77,6 +80,8 @@ export async function runResuming(argv: string[], connection: Connection): Promi
     if (held !== null && (again || held[1] === undefined)) return result;
     await connection.sleep(wait);
     if (!(await connection.relayUp())) continue; // the relay is restarting: wait longer
+    const closed = await connection.tabClosed?.();
+    if (closed !== undefined) return { status: 3, stdout: '', stderr: `${own(closed)}\n` };
     await connection.reconnect();
     if (!again) {
       return {

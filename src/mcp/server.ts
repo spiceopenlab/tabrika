@@ -9,6 +9,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { isBlank } from '../../extension/src/blank-address.ts';
 import { clientEnvironment } from '../cli/asker.ts';
+import { closedTabLine } from '../cli/closed-tab.ts';
 import { VERSION } from '../version/version.ts';
 
 export interface Result {
@@ -208,17 +209,22 @@ export function runRefusal(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-function text(value: string): CallToolResult {
-  return { content: [{ type: 'text', text: value }] };
-}
+const text = (value: string) => ({ type: 'text' as const, text: value });
 
 function refused(message: string): CallToolResult {
-  return { content: [{ type: 'text', text: message }], isError: true };
+  return { content: [text(message)], isError: true };
 }
 
-/** The command's stdout, or its stderr flagged as an error when it failed. */
+/** That a tab of the agent's closed, when the command says so beside its answer. */
+function closedTab(stderr: string) {
+  const line = closedTabLine(stderr);
+  return line === undefined ? [] : [text(line)];
+}
+
+/** The command's stdout, and that a tab of the agent's closed, when it says so; or its stderr flagged as an error when it
+ * failed. */
 function reply({ status, stdout, stderr }: Result): CallToolResult {
-  if (status === 0) return text(stdout);
+  if (status === 0) return { content: [text(stdout), ...closedTab(stderr)] };
   return refused(stderr.trim() || stdout.trim() || `tabrika exited with status ${status}`);
 }
 
@@ -341,10 +347,7 @@ export function createServer(deps: Deps): McpServer {
         if (result.status !== 0) return reply(result);
         const data = Buffer.from(await deps.readFile(path)).toString('base64');
         return {
-          content: [
-            { type: 'image', data, mimeType: 'image/png' },
-            { type: 'text', text: result.stdout },
-          ],
+          content: [{ type: 'image', data, mimeType: 'image/png' }, text(result.stdout), ...closedTab(result.stderr)],
         };
       } catch (error) {
         return refused(`tabrika: cannot read the screenshot: ${(error as Error).message}`);

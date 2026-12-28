@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash, createHmac, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
@@ -1515,6 +1516,49 @@ describe("the relay's end of a remote pairing", () => {
         assert.equal(await control.run, 0, 'untouched, the same pair pairs');
       } finally {
         control.cleanUp();
+      }
+    }));
+
+  /** `tabrika <args>` as an agent on another computer runs it, with its token file. */
+  const tabrika = (args: string[], home: string, tokenFile: string) =>
+    new Promise<{ code: unknown; stdout: string; stderr: string }>((resolve) => {
+      const own = Object.entries(process.env).filter(([name]) => !name.startsWith('TABRIKA_'));
+      const env = {
+        ...Object.fromEntries(own),
+        ...{ TABRIKA_HOME: home, TABRIKA_TOKEN_FILE: tokenFile, TABRIKA_DRIVER: 'own' },
+      };
+      const cli = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts');
+      execFile(process.execPath, [cli, ...args], { env, timeout: 60_000 }, (error, stdout, stderr) =>
+        resolve({ code: error?.code ?? 0, stdout, stderr }),
+      );
+    });
+
+  it("tells a command through the tunnel that its agent's tab was closed, before it runs", () =>
+    withRelay(async (meetingPoint, relay) => {
+      const extension = await browserFor(meetingPoint, relay, KEYED);
+      const known = await knownPair(extension);
+      const agentEnd = await keyedPairs(meetingPoint, extension, { home: known.home, skipKnownCode: true });
+      let tunnel: Tunnel | undefined;
+      try {
+        await agentEnd.prompt('known');
+        extension.send({ event: 'pairAnswer', id: agentEnd.id, code: agentEnd.code, allow: true, grant: KEPT });
+        assert.equal(await agentEnd.run, 0, agentEnd.errors.join('\n'));
+        tunnel = await startTunnel(agentEnd.tokenFile, { meetingPoint, home: known.home, idleMs: 60_000 });
+        const target = extension.addTab('https://example.com/', 'my-agent');
+        extension.send({ event: 'tabCreated', target });
+        extension.tabs.delete(target.tabId);
+        extension.send({ event: 'tabRemoved', tabId: target.tabId });
+        assert.deepEqual(await tabrika(['get', 'url'], known.home, agentEnd.tokenFile), {
+          code: 3,
+          stdout: '',
+          stderr:
+            'tabrika: your tab was closed in the browser, perhaps by the person. Nothing ran. `tabrika open <url>` opens a page again.\n',
+        });
+      } finally {
+        await tunnel?.close();
+        agentEnd.stop();
+        await agentEnd.run;
+        agentEnd.cleanUp();
       }
     }));
 

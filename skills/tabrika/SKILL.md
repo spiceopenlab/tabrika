@@ -40,7 +40,7 @@ tabrika open <url>           # opens it in a background tab of yours
   on, and never take another name to get past it.
 - **You cannot read `~/.tabrika`** (`%LOCALAPPDATA%\Tabrika` on Windows), or their browser is on another computer: you need
   a pairing. Read `tabrika --skill pairing` ([references/pairing.md](references/pairing.md)) first.
-- **No Tabrika here**, or they want it in another browser: ask them first, then run `npx --yes tabrika@0.28.1 guide` and
+- **No Tabrika here**, or they want it in another browser: ask them first, then run `npx --yes tabrika@0.28.2 guide` and
   follow what it prints. Run the install in the background, as it waits for their clicks, and never make those clicks.
   Ask before you install any other tool. On Windows never run it as administrator, turn off an antivirus or Smart App
   Control, unblock files or change the execution policy.
@@ -121,6 +121,7 @@ tabrika done                 # when the task ends: closes your tabs
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `no browser is connected`                                 | Ask the person to open it; a new browser needs `tabrika install <browser>` and their clicks |
 | `waiting for the page to start navigating`, on every page | Ask them to restart the browser once, then try again                                        |
+| `tab was closed in the browser`                           | Open the page again if the task still needs it; if the person closes it again, ask them why |
 | `did not come back after 10 tries`                        | `tabrika status`, then tell them what it says                                               |
 | An older extension or relay in `tabrika status`           | Nothing: it updates once no agent works; `tabrika update` forces it                         |
 | `runs old code that cannot update itself`                 | Tell them the one click it names; never click it yourself                                   |

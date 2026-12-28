@@ -5,6 +5,14 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.28.2 (2026-12-28)
+
+- **An agent is told when its tab was closed.** When you close an agent's tab, or a page closes itself, the agent's next
+  command says so once, and one that needs the page stops with exit code 3. Until now it went on in a new, empty tab, as
+  if that were the page.
+  `tabrika open <url>` opens a page again. While the agent has another tab, its command runs, with a line about it. It is
+  the same on this computer, for a paired agent and through `tabrika mcp`.
+
 ## 0.28.1 (2026-12-24)
 
 0.28.0 was never published: this is the first version out with what it says below.

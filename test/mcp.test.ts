@@ -42,6 +42,18 @@ function textOf(result: CallToolResult): string {
 }
 
 describe('mcp tools', () => {
+  it('gives the word of a closed tab beside the answer, and nothing else a command says there', async () => {
+    const line = 'tabrika: one of your tabs was closed in the browser, perhaps by the person. `tabrika tab list` shows';
+    const text = (value: string) => ({ type: 'text', text: value });
+    const { call, close } = await connect({ status: 0, stdout: 'ok\n', stderr: `another line\n${line}\n` });
+    assert.deepEqual((await call('browser_run', { args: ['get', 'url'] })).content, [text('ok\n'), text(line)]);
+    assert.deepEqual((await call('browser_screenshot')).content.slice(1), [text('ok\n'), text(line)]);
+    await close();
+    const other = await connect({ status: 0, stdout: 'ok\n', stderr: 'another line\n' });
+    assert.deepEqual((await other.call('browser_run', { args: ['get', 'url'] })).content, [text('ok\n')]);
+    await other.close();
+  });
+
   it('lists the sixteen tools', async () => {
     const { client, close } = await connect();
     const { tools } = await client.listTools();

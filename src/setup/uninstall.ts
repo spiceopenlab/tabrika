@@ -40,8 +40,8 @@ import { BROWSER_FOLDERS, HOST_NAME, RELAY_LABEL, SKILL_FOLDERS } from './files.
 /** The files Tabrika writes in its state folder (src/relay/config.ts, src/relay/memory.ts, src/setup/main.ts,
  * src/relay/pairing.ts, src/cli/main.ts, src/cli/drivers.ts, src/update), and nothing else of it but the copies of pnpm
  * an update that did not finish keeps and what an update that died left of its lock, whose names change (src/update).
- * `agents` holds each agent's files: `<agent>.connected`, and its own driver's `<agent>.driver.json` and
- * `<agent>.driver-tabs.json` (src/driver/info.ts); `driver` picks the own driver. Removing pairings.json with the relay
+ * `agents` holds each agent's files: `<agent>.connected`, `<agent>.closed`, and its own driver's `<agent>.driver.json`
+ * and `<agent>.driver-tabs.json` (src/driver/info.ts); `driver` picks the own driver. Removing pairings.json with the relay
  * ends every pairing. */
 export const STATE_FILES: readonly string[] = [
   'token',

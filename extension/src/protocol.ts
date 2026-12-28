@@ -487,7 +487,9 @@ export type Event =
   | { event: 'tabCreated'; target: Target }
   /** A tab went to another page, got a new title, or moved in or out of an agent's group. */
   | { event: 'tabUpdated'; target: Target }
-  | { event: 'tabRemoved'; tabId: number }
+  /** A tab closed. `ours` (0.28.2): this extension closed it itself, as with a pairing's end or a tab its rules could not
+   * hold, so its agent is not told that the person did; an older relay reads the tab alone. */
+  | { event: 'tabRemoved'; tabId: number; ours?: true }
   /** What the downloads bubble is as an agent's download begins or ends, for the relay's log (0.6.4). */
   | { event: 'downloadsBubble'; why: string; quiet: boolean; focus: string; agentDownloads: number }
   /** A tab that is not an agent's and not debugged went to one of the relay's pairing links (0.7.0), or to a remote

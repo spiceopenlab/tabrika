@@ -117,6 +117,10 @@ export class Browser {
   /** The tabs whose new debugger session is being given back the agents' settings: their commands wait for it. It
    * resolves to why the tab was left instead, when it could not be readied for its agent. */
   private readonly restoring = new Map<number, Promise<string | undefined>>();
+  /** The tabs the relay asked the browser to close, until each is gone. */
+  private readonly closing = new Set<number>();
+  /** The agents whose tabs are all being closed for them (`ending`). */
+  private readonly ended = new Set<string>();
   /** The downloads of the agents' tabs, by guid, oldest first, with when the relay heard each start. */
   private readonly downloads = new Map<string, { download: Download; started: number; saving: boolean }>();
 
@@ -181,6 +185,10 @@ export class Browser {
    * agent opens no local or private network address). */
   guardRefusal: (agent: string, url: string) => string | undefined = () => undefined;
 
+  /** Where the relay hears that a tab closed (closed-tabs.ts): the tab as last reported, if it was, and whether the relay
+   * asked for it (`closeTab`) or the extension closed it for a reason of its own. */
+  onGone: (tabId: number, tab: Target | undefined, asked: boolean) => void = () => {};
+
   /** Its extension runs old code and cannot reload itself: agents wait until the person reloads it once. */
   needsReload = false;
   /** The extension's version is older than the relay's. */
@@ -240,6 +248,24 @@ export class Browser {
     return (await this.allTargets()).filter((target) => target.agent === agent);
   }
 
+  /** The agents' tabs as last reported, with the agent of each, but those being closed for them. */
+  agentTabs(): { tab: Target; agent: string }[] {
+    return [...this.tabs.values()].flatMap((tab) =>
+      tab.agent === undefined || this.closing.has(tab.tabId) || this.isEnding(tab.agent)
+        ? []
+        : [{ tab, agent: tab.agent }],
+    );
+  }
+
+  /** Lists the browser's tabs as it connects, for the relay to know whose each is. The looks kept of tabs stay as they
+   * are: an agent's next command settles them (`allTargets`). */
+  async look(): Promise<Target[]> {
+    const targets = await this.link.request('listTargets', {});
+    // a tab heard of since is known better already
+    for (const target of targets) if (!this.tabs.has(target.tabId)) this.tabs.set(target.tabId, target);
+    return targets;
+  }
+
   info(target: Target) {
     return targetInfo(target, this.attachments.has(target.tabId));
   }
@@ -268,7 +294,28 @@ export class Browser {
   }
 
   async closeTab(tabId: number): Promise<void> {
-    await this.link.request('closeTab', { tabId });
+    this.closing.add(tabId);
+    try {
+      await this.link.request('closeTab', { tabId });
+    } catch (error) {
+      this.closing.delete(tabId); // it may still be open: whoever closes it next is someone else
+      throw error;
+    }
+  }
+
+  /** Runs `work`, in which every tab of the agent's is closed for it, by the relay or by the browser's extension. */
+  async ending(agent: string, work: () => Promise<void>): Promise<void> {
+    this.ended.add(agent);
+    try {
+      await work();
+    } finally {
+      this.ended.delete(agent);
+    }
+  }
+
+  /** Whether every tab of the agent's is being closed for it (`ending`). */
+  isEnding(agent: string): boolean {
+    return this.ended.has(agent);
   }
 
   /** Attaches an agent to a tab, and returns its new session id. As in Chrome, the agent hears of the session first. */
@@ -613,7 +660,7 @@ export class Browser {
         this.changed(event.target);
         break;
       case 'tabRemoved':
-        this.removed(event.tabId);
+        this.removed(event.tabId, event.ours === true);
         break;
       case 'downloadsBubble':
         log(
@@ -641,6 +688,8 @@ export class Browser {
     if (!attachment) return;
     // Chrome puts the person's cookies, HttpOnly ones included, in network events: never passed on to an agent
     const params = eventWithoutCookies(method, raw);
+    // the page asked whether to leave, and stays: the relay's ask to close the tab is over
+    if (method === 'Page.javascriptDialogClosed' && params.result === false) this.closing.delete(tabId);
     if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress')
       this.downloadEvent(tabId, method, params);
     if (method === 'Network.responseReceived' && params.type === 'Document') this.siteAnswered(params);
@@ -809,9 +858,12 @@ export class Browser {
     }
   }
 
-  private removed(tabId: number): void {
+  /** A tab closed; `ours`: the extension closed it itself. */
+  private removed(tabId: number, ours: boolean): void {
     for (const mine of this.notices.values()) mine.delete(tabId);
-    const targetId = this.tabs.get(tabId)?.targetId;
+    const tab = this.tabs.get(tabId);
+    const targetId = tab?.targetId;
+    this.onGone(tabId, tab, this.closing.delete(tabId) || ours);
     this.tabs.delete(tabId);
     this.memory.forgetTab(this.name, tabId);
     if (targetId === undefined) return;

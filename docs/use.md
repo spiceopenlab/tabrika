@@ -204,5 +204,7 @@ left to the other extension ([How it works](../README.md#how-it-works)), and a r
 command reconnects, up to ten times (about 30 s), to the browser it works in; the relay gives its tabs back the look
 it set (phone or desktop format, colours, user agent), kept in `~/.tabrika/memory.json`, and runs again a command that
 only reads or never reached the page. A click or a key that may have reached the page, and a `batch`, is
-never repeated: the agent is told to check the page. An update restarts the relay only once no agent is at work (none connected, or all silent for
-10 minutes).
+never repeated: the agent is told to check the page. When the agent's tab was closed in the browser, by the person or by
+the page itself, its next command says so once, and one that needs the page does not run on an empty tab (exit code 3):
+`tabrika open <url>` opens a page again. While the agent has another tab, the command runs, with a line about it on
+stderr. An update restarts the relay only once no agent is at work (none connected, or all silent for 10 minutes).

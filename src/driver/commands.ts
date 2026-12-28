@@ -154,6 +154,12 @@ function lookup(argv: readonly string[]): { name: string; key?: string; command?
   return { name };
 }
 
+/** A command's name and its words after it, each of its flags set aside, with the value of one that takes one. */
+export function wordsOf(argv: readonly string[]): { name: string; words: readonly string[] } {
+  const { name, command } = lookup(argv);
+  return { name, words: parse(argv, command?.flags).words };
+}
+
 /** Runs one command, as agent-browser would: what to print, and the exit status; with `--json`, as one line of JSON. */
 export async function dispatch(argv: readonly string[], given: Dispatch): Promise<Output> {
   const { name, command } = lookup(argv);

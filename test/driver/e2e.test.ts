@@ -157,6 +157,45 @@ describe('tabrika on its own driver', withChrome, () => {
     });
   });
 
+  it('says that the person closed its tab, before it reads an empty one, and goes on while it has another', async () => {
+    const agent = 'drv-closed';
+    const closed = 'was closed in the browser, perhaps by the person.';
+    const mine = () => rig.bridge.tabs().filter((tab) => tab.agent === `tabrika-${agent}`);
+    const closes = (targetId = '') => rig.chrome.cdp.send('Target.closeTarget', { targetId });
+    assert.equal((await rig.cli(['open', `${origin}/form`], agent)).code, 0);
+    await closes(mine()[0]?.targetId);
+    assert.deepEqual(await rig.cli(['get', 'url'], agent), {
+      code: 3,
+      stdout: '',
+      stderr: `tabrika: your tab ${closed} Nothing ran. \`tabrika open <url>\` opens a page again.\n`,
+    });
+    assert.deepEqual(mine(), [], 'no empty tab took its place');
+    assert.equal((await rig.cli(['open', `${origin}/form`], agent)).stderr, '');
+
+    // a second tab that closes itself, as a sign-in window does
+    assert.equal((await rig.cli(['tab', 'new', `${origin}/confirm`], agent)).code, 0);
+    await closes(mine().find(({ url }) => url.endsWith('/confirm'))?.targetId);
+    assert.deepEqual(await rig.cli(['get', 'url'], agent), {
+      code: 0,
+      stdout: `${origin}/form\n`,
+      stderr: `tabrika: one of your tabs ${closed} \`tabrika tab list\` shows the others.\n`,
+    });
+
+    // a command that needs no page says it, as it leaves an empty tab for the next: `read` takes the page apart in one,
+    // and a session that was stopped begins with one
+    const told = `tabrika: your tab ${closed} \`tabrika open <url>\` opens a page again.\n`;
+    await closes(mine()[0]?.targetId);
+    const read = await rig.cli(['read', `${origin}/form`], agent);
+    assert.deepEqual([read.code, read.stderr], [0, told]);
+    assert.deepEqual(await rig.cli(['get', 'url'], agent), { code: 0, stdout: 'about:blank\n', stderr: '' });
+    assert.equal((await rig.cli(['close'], agent)).stderr, '');
+    await closes(mine()[0]?.targetId);
+    const session = await rig.cli(['session'], agent);
+    assert.deepEqual([session.code, session.stderr], [0, told]);
+    assert.deepEqual(await rig.cli(['get', 'url'], agent), { code: 0, stdout: 'about:blank\n', stderr: '' });
+    assert.equal((await rig.cli(['done'], agent)).code, 0);
+  });
+
   it("lists the driver's commands at tabrika help, where agent-browser's own help cannot run", async () => {
     const help = await rig.cli(['help']);
     assert.equal(help.code, 0, help.stderr);

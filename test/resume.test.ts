@@ -52,6 +52,22 @@ describe('a command on a lost connection', () => {
     assert.deepEqual(log.waits, RECONNECT_WAITS_MS.slice(0, 2));
   });
 
+  it('neither runs again nor reconnects once the last tab of its agent closed, and goes on while one is left', async () => {
+    for (const command of [
+      ['get', 'url'],
+      ['click', '@e1'],
+    ]) {
+      const { fake, log } = connection([detached, ok], [false, true]);
+      const said = 'tabrika: your tab was closed';
+      const result = await runResuming(command, { ...fake, tabClosed: async () => said, own: (line) => `${line}!` });
+      assert.deepEqual(result, { status: 3, stdout: '', stderr: `${said}!\n` });
+      assert.deepEqual([log.runs, log.reconnects, log.waits.length], [1, 0, 2], 'asked once the relay is there');
+    }
+    const { fake, log } = connection([detached, ok]);
+    assert.deepEqual(await runResuming(['get', 'url'], { ...fake, tabClosed: async () => undefined }), ok);
+    assert.deepEqual([log.runs, log.reconnects], [2, 1]);
+  });
+
   it('runs a click again only when it never reached the page', async () => {
     const notSent = connection([refused, ok]);
     assert.deepEqual(await runResuming(['click', '@e1'], notSent.fake), ok);

@@ -136,6 +136,8 @@ let port: chrome.runtime.Port | undefined;
 let retryMs = RETRY_MIN_MS;
 /** The tabs this extension's debugger is attached to. */
 const attached = new Set<number>();
+/** The agents' tabs this extension is closing itself (`removeOwn`), until each is gone. */
+const closing = new Set<number>();
 /** What keeps every page an agent works in away from the extension's own origin (blank.ts). */
 const blanks = new BlankPages(
   (session, method, params) => chrome.debugger.sendCommand(session, method, params),
@@ -1072,7 +1074,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   drops.delete(tabId);
   givenUp.delete(tabId);
-  send({ event: 'tabRemoved', tabId });
+  send({ event: 'tabRemoved', tabId, ...(closing.delete(tabId) ? { ours: true as const } : {}) });
   void forget(() => [tabId]);
   tabEvent({ kind: 'closed', tabId });
 });
@@ -1570,7 +1572,7 @@ async function forgetStep(step: Exclude<ForgetStep, { remove: string }>): Promis
     send({ event: 'pairEnd', id: step.end });
   } else if ('closeTabs' in step) {
     await inGrantsTurn(() => applyGrantSteps(closePlan(step.closeTabs.pairing)));
-    await Promise.allSettled(step.closeTabs.tabIds.map((tabId) => chrome.tabs.remove(tabId)));
+    await Promise.allSettled(step.closeTabs.tabIds.map(removeOwn));
   } else if ('closeCard' in step) {
     const { tabId, link } = step.closeCard;
     const tab = pairTabs.get(tabId);
@@ -1919,7 +1921,7 @@ async function applyGrantStep(
     // the pairing ended, was removed, ran out or was lost: nothing it set outlasts that
     await undoSitePermissions(step.closeTabs);
     const tabIds = await pairingTabs(step.closeTabs);
-    const closed = await Promise.allSettled(tabIds.map((tabId) => chrome.tabs.remove(tabId)));
+    const closed = await Promise.allSettled(tabIds.map(removeOwn));
     for (const result of closed) {
       if (result.status === 'rejected') console.warn("tabrika: a pairing's tab did not close:", result.reason);
     }
@@ -2032,16 +2034,28 @@ async function runTabSteps(
       }
     }
   } catch (error) {
-    if (made !== undefined) await chrome.tabs.remove(made).catch(() => {});
+    if (made !== undefined) await removeOwn(made).catch(() => {});
     throw error;
   }
   return made;
 }
 
+/** Closes an agent's tab for a reason of the extension's own, which the relay hears with the tab's end (`ours`). A tab the
+ * relay asks to close (`closeTab`) is not one: the relay knows of it. */
+async function removeOwn(tabId: number): Promise<void> {
+  closing.add(tabId);
+  try {
+    await chrome.tabs.remove(tabId);
+  } catch (error) {
+    closing.delete(tabId);
+    throw error;
+  }
+}
+
 /** Closes a tab; one that stays open is said, and with `orLost` the relay hears this browser no longer holds that
  * pairing. */
 async function closeTab(tabId: number, orLost: string | undefined): Promise<void> {
-  const failed = await chrome.tabs.remove(tabId).then(
+  const failed = await removeOwn(tabId).then(
     () => undefined,
     (error: unknown) => error,
   );
