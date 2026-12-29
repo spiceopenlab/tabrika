@@ -1,9 +1,11 @@
 // What the home page says of the hubs (0.20.0): who may ask to use this browser, with each hub's switch, the list of the
-// hubs in the settings, and the dialogs that add, rename and remove one. No browser call here, so the tests run it in Node, and the page loads the
-// built file as it is (page/hub-dialog.ts and page/home-page.ts).
+// hubs in the settings, and the dialogs that add, rename and remove one. The first in both lists is This computer
+// (0.31.0), which this browser keeps itself: no dialog knows it. No browser call here, so the tests run it in Node, and
+// the page loads the built file as it is (page/hub-dialog.ts and page/home-page.ts).
 import type { HomeHub, HomeState, HubAction, HubResult } from './home.ts';
 import { cleanName, type HomeModel, hubKey, hubLabel, plain, SETTINGS, waiting } from './home-view.js';
-import { hubHost } from './hubs.js';
+import { hubHost, LOCAL_HUB } from './hubs.js';
+import { THIS_COMPUTER } from './pairing.js';
 
 const HOST_MAX = 253;
 const AGENT_MAX = 64;
@@ -29,16 +31,40 @@ const stateOf = ({ state }: HomeModel): HomeState | undefined => (typeof state =
 
 // ---- who may ask to use this browser -------------------------------------------------------------------------------
 
-/** One who may ask: this computer's own agents, or a saved hub's, with its switch; `text`: how many work now, and what
- * switching it off does to them. An older relay's one hub has no switch, and neither has this computer. */
+/** One who may ask: the agents of this computer, or of a saved hub, with its switch; `text`: how many work now, and what
+ * the switch does to them. An older relay's one hub has no switch. */
 export interface WhoView {
   key: string;
   name: string;
   text: string;
+  /** What its switch says it does. */
+  label: string;
   /** The hub's id, with its switch. */
   hub?: string;
   on: boolean;
   busy: boolean;
+}
+
+/** What This computer's switch does, on and off. */
+const ANY =
+  'Every agent here may use this browser, in any folder, without asking. One you stopped, or that wants your own tabs, ' +
+  'still asks';
+const EACH = 'Each new agent here asks you first';
+
+/** This computer, the first of the hubs: it is there with no hub saved and with no relay, whose word is not needed. */
+function localView(model: HomeModel, state: HomeState, now: number): WhoView {
+  const working = state.working.filter((each) => each.kind === 'local' || each.hub === undefined).length;
+  const on = state.every === true;
+  const count = state.link === 'up' ? `${working === 0 ? 'None' : working} working. ` : '';
+  return {
+    key: hubKey(LOCAL_HUB),
+    name: THIS_COMPUTER,
+    text: `${count}${on ? ANY : EACH}`,
+    label: 'Every agent on this computer may use this browser',
+    hub: LOCAL_HUB,
+    on,
+    busy: waiting(model, hubKey(LOCAL_HUB), now),
+  };
 }
 
 /** Who may ask to use this browser, on the page's first view. */
@@ -55,15 +81,16 @@ export function whoView(model: HomeModel, address: string, now: number): WhoView
     ];
     return `${working === 0 ? 'None' : working} working${does.length === 0 ? '' : `. Switching off ${does.join(' and ')}`}`;
   };
-  const here = state.working.filter((each) => each.kind === 'local' || each.hub === undefined).length;
   return [
-    { key: 'here', name: 'Agents on this computer', text: count(here), on: true, busy: false },
+    localView(model, state, now),
     ...state.hubs.map(({ id, on }): WhoView => {
       const working = state.working.filter((each) => each.kind === 'paired' && each.hub === id).length;
+      const name = hubLabel(state.hubs, id);
       return {
         key: hubKey(id),
-        name: hubLabel(state.hubs, id),
+        name,
         text: on ? count(working, id === '' ? undefined : id) : 'Off: its links are refused here',
+        label: `${name} may ask to use this browser`,
         ...(id === '' ? {} : { hub: id }),
         on,
         busy: waiting(model, hubKey(id), now),
@@ -74,27 +101,30 @@ export function whoView(model: HomeModel, address: string, now: number): WhoView
 
 // ---- the list of them ----------------------------------------------------------------------------------------------
 
-/** The hubs in the settings. `text`: what a hub is while none is saved, and how to update for a relay that cannot change
- * them; `changes`: the relay takes a change of them now. A list it cannot read is the page's notice (home-view.ts). */
+/** The hubs in the settings: This computer with its switch (`local`), then the saved ones, each with what changes it.
+ * `text`: what a hub is while none is saved, and how to update for a relay that cannot change them; `changes`: the relay
+ * takes a change of them now. A list it cannot read is the page's notice (home-view.ts). */
 export interface HubsView {
   text?: string;
+  local: WhoView;
   rows: { key: string; hub: string; name: string; text: string; about: string }[];
   changes: boolean;
 }
 
 const NONE =
-  'A hub is a Tabrika server of your own: agents on other computers send you their links through it. Without one, only ' +
-  'agents on this computer can use your browser.';
+  'Agents reach this browser through a hub. This computer is the first, for its own agents. For agents on other ' +
+  'computers, and to add your phone, add a hub of your own: a Tabrika server you deploy.';
 const OLDER = 'To add, rename or remove a hub here, update Tabrika on this computer: run in a terminal: tabrika update';
 
 /** The hubs in the settings; none on the page's first view. */
-export function hubsCard(model: HomeModel, address: string): HubsView | undefined {
+export function hubsCard(model: HomeModel, address: string, now: number): HubsView | undefined {
   const state = stateOf(model);
   if (state === undefined || address !== SETTINGS) return undefined;
   const none = state.hubs.length === 0 && state.unread !== true;
   const text = [...(none ? [NONE] : []), ...(state.older === true ? [OLDER] : [])].join(' ');
   return {
     ...(text === '' ? {} : { text }),
+    local: localView(model, state, now),
     rows: state.hubs.map((hub) => {
       const host = plain(hub.host, HOST_MAX);
       const name = plain(hub.name, 40) || host;

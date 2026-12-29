@@ -13,6 +13,7 @@ import {
   keptHubsIn,
   keyOf,
   keysPlan,
+  LOCAL_HUB,
   OWN_KEY,
   OWN_KEY_FOR,
   wholeList,
@@ -211,6 +212,37 @@ describe('the background with hubs', () => {
     ])
       assert.equal(await worker.ask(message, page), 'dropped');
     assert.equal(await worker.ask(turn(hub('E', 'Gone'), true)), 'gone');
+  });
+
+  it('This computer is no hub of the list: a message with its id moves its own switch, and nothing else (0.31.0)', async () => {
+    const worker = await startWorker();
+    await worker.list(AT_WORK, [A, B]);
+    const before = [worker.sent.length, structuredClone(worker.stored.local.hubs)] as const;
+    for (const message of [
+      { kind: 'hubRename', hub: LOCAL_HUB, name: 'Mine' },
+      { kind: 'hubRemove', hub: LOCAL_HUB },
+      { kind: 'deviceInvite', hub: LOCAL_HUB },
+      { kind: 'deviceNewAgents', hub: LOCAL_HUB, on: true },
+    ])
+      assert.equal(await worker.ask(message), 'gone', message.kind);
+    assert.deepEqual(
+      [worker.sent.length, worker.stored.local.hubs, worker.stored.local.localEvery],
+      [...before, undefined],
+    );
+    for (const on of [true, false]) {
+      assert.equal(await worker.ask({ kind: 'homeHub', hub: LOCAL_HUB, on }), 'done');
+      assert.deepEqual([worker.stored.local.localEvery, worker.stored.local.hubs], [on, before[1]]);
+      assert.deepEqual(await onHere(worker), { Work: true, Personal: false }, 'the others stay as they were');
+    }
+    // the relay hears the switch alone: no pairing ends with it, and its id is never sent
+    assert.deepEqual(
+      worker.sent.slice(before[0]).filter(({ event }) => event !== undefined),
+      [true, false].map((on) => ({ event: 'localEvery', on })),
+    );
+    // a relay that lists one under its id is not believed
+    await worker.request({ op: 'pairings', port: 9333, list: [], hubs: [A, { ...B, id: LOCAL_HUB }] });
+    const { hubs, unread } = await homeOf(worker);
+    assert.deepEqual([hubs, unread, worker.stored.local.localEvery], [[], true, false]);
   });
 
   it("switching a hub off ends its pairings here as Stop does, and leaves the other hubs' and this computer's", async () => {

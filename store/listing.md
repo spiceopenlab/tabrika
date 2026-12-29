@@ -29,8 +29,8 @@ Developer Tools. English.
 
 ## Single purpose
 
-It lets the AI agents a person allowed work in that person's own browser, in background tabs, and lets the person see and
-stop them.
+It lets the AI agents a person uses work in that person's own browser, in background tabs, and lets the person choose, see
+and stop them.
 
 ## Description
 
@@ -43,14 +43,17 @@ WHAT IT DOES
 
 - An agent on your computer, such as a coding agent in a terminal, works in tabs of its own. They stay in one collapsed
   group titled Tabrika, behind your work.
-- The first time, a page asks you: click Allow or Refuse. By default an agent gets the tabs it opened, not yours.
+- Once installed, every agent on your computer that uses Tabrika may use this browser, in tabs it opened, not yours. To be
+  asked about each one first, with Allow and Refuse, click the icon and switch off This computer.
+- An agent that wants your own tabs asks you for them first.
 - Click the icon to see who is at work and what each may do, and to stop one or all.
 - An agent on another computer asks by a link. You choose the sites, whether it may read or change each, and for how long.
 
 WHAT TO KNOW BEFORE YOU INSTALL IT
 
-- An agent you allow acts as you on the sites it opens, with your sign-ins. It can read what those pages show and act on
-  them. Allow only agents you trust.
+- An agent acts as you on the sites it opens, with your sign-ins. It can read what those pages show and act on them.
+  After the install no page asks you about the agents on your computer: any program that runs as you there and can read
+  Tabrika's key can use this browser. Switch off This computer if you run programs you do not trust.
 - What an agent reads goes to that agent, and to the AI service it works with. Tabrika does not decide what they do with
   it.
 - On those pages it can also get what signs you in: a token the page keeps, or the password a form sends.
@@ -65,8 +68,8 @@ WHAT TO KNOW BEFORE YOU INSTALL IT
 IF YOU HAVE TABRIKA'S FOLDER COPY ALREADY
 
 Remove it from this browser profile first, on the extensions page: with two copies in one profile, an agent may reach
-either. The store's copy starts empty: the agents you allowed, the hubs you switched on and the devices you added are all
-set up again, and an agent on another computer asks you again by a new link.
+either. The store's copy starts empty, with This computer on: the agents you allowed, the hubs you switched on and the
+devices you added are all set up again, and an agent on another computer asks you again by a new link.
 
 The code is open: https://github.com/spiceopenlab/tabrika
 

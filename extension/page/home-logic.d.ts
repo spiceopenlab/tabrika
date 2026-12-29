@@ -15,7 +15,7 @@ export type Action =
   | { kind: 'homeStopAll' }
   | { kind: 'homeHub'; hub: string; on: boolean }
   | { kind: 'homeForget'; what: 'key' | 'asker' | 'local'; which: string }
-  | { kind: 'homeEvery' | 'homeCheck'; on: boolean }
+  | { kind: 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
 
 /** A button: `off` for an Allow that showed a moment ago, `busy` once it was used. */
@@ -65,7 +65,6 @@ export interface View {
   settings?: {
     typed: string;
     own: string;
-    every: { on: boolean; busy: boolean; text: string };
     check?: { on: boolean; busy: boolean; text: string };
     version: string;
   };
@@ -88,6 +87,7 @@ export interface Who {
   key: string;
   name: string;
   text: string;
+  label: string;
   hub?: string;
   on: boolean;
   busy: boolean;
@@ -103,6 +103,7 @@ export interface Hub {
 
 export interface Hubs {
   text?: string;
+  local: Who;
   rows: Hub[];
   changes: boolean;
 }
@@ -126,7 +127,7 @@ export type HubResult = 'done' | 'gone' | 'down' | { why: string } | null | unde
 /** The parts of hub-view.ts the page runs. */
 export interface HubLogic {
   whoView(model: Model, address: string, now: number): Who[];
-  hubsCard(model: Model, address: string): Hubs | undefined;
+  hubsCard(model: Model, address: string, now: number): Hubs | undefined;
   hubDialog(model: Model, what: HubDialog['what'], id?: string): HubDialog | undefined;
   hubPress(
     model: Model,

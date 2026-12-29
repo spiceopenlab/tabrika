@@ -190,8 +190,8 @@ export function notLoaded(
   return `tabrika: the Tabrika extension was not loaded in ${app} in 10 minutes, so agents cannot use this browser yet. These clicks are still to do:\n${clicks({ windows, app, page, folder: EXTENSION_FOLDER }).join('\n')}\n${fromStore}${then}`;
 }
 
-/** The end of an install: what works now, the click no program can see, a first page to open, and what to do when it
- * does not load. `line` gives a command as this terminal runs it. */
+/** The end of an install: what works now, the click no program can see, who may use the browser since (0.31.0; the
+ * extension alone knows whether it was new there), a first page to open, and what to do when it does not load. `line` gives a command as this terminal runs it. */
 export function installed(
   browser: Browser,
   {
@@ -224,7 +224,9 @@ export function installed(
   const restart = `If no web page loads, restart ${app} once`;
   lines.push(
     '',
-    'Try it. The first time, a tab asks you to click Allow: click it, then run the first line again.',
+    'After a new install, every agent on this computer may use this browser without asking you. To be asked about each one first, click the Tabrika icon and switch off This computer.',
+    '',
+    'Try it. If a tab asks you to click Allow, click it, then run the first line again.',
     `  ${line(['open', 'https://example.com'])}`,
     `  ${line(['get', 'title'])}`,
     `${restart}, then try again.`,

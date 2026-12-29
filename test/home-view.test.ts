@@ -42,9 +42,20 @@ describe('the home page', () => {
     const page = view(shown(state()));
     assert.deepEqual(page.working?.rows, []);
     assert.equal(page.working?.none, 'Nobody is using your browser. When an agent sends you a link, open it here.');
+    // after a new install, that agents need no click, and where to change it
+    assert.equal(
+      view(shown(state({ every: true }))).working?.none,
+      'Nobody is using your browser. Agents on this computer may now use it without asking you: to change that, switch off ' +
+        'This computer below. When an agent sends you a link, open it here.',
+    );
     assert.deepEqual([page.asks, page.working?.stopAll, page.known, page.notice], [[], undefined, [], undefined]);
     const before = state({ local: { 'my-agent': { all: false } } });
-    assert.equal(view(shown(before)).working?.none, 'Nobody is using your browser.', 'and that alone later on');
+    for (const every of [true, false])
+      assert.equal(
+        view(shown({ ...before, ...(every ? { every } : {}) })).working?.none,
+        'Nobody is using your browser.',
+        'and that alone later on',
+      );
     const version = settings(shown(state())).settings?.version ?? '';
     assert.match(version, /^Tabrika 0\.20\.\d\b.*run in a terminal: tabrika update$/);
   });
@@ -74,8 +85,8 @@ describe('the home page', () => {
     assert.deepEqual(
       page.working?.rows.slice(1).map(({ name, lines, stop }) => [name, lines, stop?.action]),
       [
-        ['my-agent', ['On this computer, with all your tabs'], action],
-        ['not-kept', ['On this computer'], undefined],
+        ['my-agent', ['Through This computer, with all your tabs'], action],
+        ['not-kept', ['Through This computer'], undefined],
       ],
     );
     assert.deepEqual(
@@ -92,8 +103,8 @@ describe('the home page', () => {
     assert.deepEqual(
       view(after).known.map(({ name, text }) => [name, text]),
       [
-        ['idle-bot', 'On this computer'],
-        ['my-agent', 'On this computer. You stopped it, so it asks again'],
+        ['idle-bot', 'Through This computer'],
+        ['my-agent', 'Through This computer. You stopped it, so it asks again'],
       ],
     );
     assert.equal(homeRead(shown(given), now, NOW + 1).said, '', 'one that leaves by itself is no news');
@@ -112,7 +123,7 @@ describe('the home page', () => {
       page.working?.rows.map(({ name, lines, stop }) => [name, lines, stop?.action]),
       ['tabrika-a', 'tabrika-b'].map((agent) => [
         agent,
-        ['Claude Code in my-shop', 'On this computer'],
+        ['Claude Code in my-shop', 'Through This computer'],
         { kind: 'homeStopLocal', agent },
       ]),
     );
@@ -280,35 +291,6 @@ describe('the home page', () => {
     assert.match(kept.said, /stays on/, 'a no of the computer is said');
     assert.equal(settings(kept).settings?.check?.busy, false);
     assert.equal(settings(shown(state({ osCheck: undefined }))).settings?.check, undefined);
-  });
-
-  it('the switch for every agent of this computer is there with the relay or without it, and says what it gives', () => {
-    for (const link of ['up', 'down'] as const) {
-      const off = shown(state({ link }));
-      const given = settings(off).settings?.every;
-      assert.deepEqual([given?.on, given?.busy], [false, false], link);
-      assert.match(
-        given?.text ?? '',
-        /in any folder, without asking you again.*never covers your own tabs, and an agent you stopped still asks/,
-      );
-      const { model, send } = homePress(off, { kind: 'homeEvery', on: true }, NOW);
-      assert.deepEqual(send, { kind: 'homeEvery', on: true });
-      const waits = settings(model).settings?.every;
-      assert.deepEqual([waits?.on, waits?.busy], [false, true], 'it moves once the browser keeps it');
-      assert.equal(homePress(model, { kind: 'homeEvery', on: true }, NOW).send, undefined, 'one click');
-      const done = homePressed(
-        homeRead(model, state({ link, every: true }), NOW),
-        { kind: 'homeEvery', on: true },
-        'done',
-      );
-      const now = settings(done).settings?.every;
-      assert.deepEqual([now?.on, now?.busy], [true, false]);
-      assert.match(done.said, /Every agent on this computer is allowed\./);
-      assert.match(
-        homeRead(done, state({ link }), NOW).said,
-        /Every agent is no longer allowed\. Those you allowed by a folder or a name still are\./,
-      );
-    }
   });
 
   it('30 agents and 20 sites: each agent has its row and its own Stop, and each site is named', () => {

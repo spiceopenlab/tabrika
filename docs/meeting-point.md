@@ -125,6 +125,8 @@ tabrika meeting-point                              # lists them, name and addres
 tabrika meeting-point --off personal.example.net   # removes that one; with several saved, --off needs the address
 ```
 
+- On Tabrika's page they come after **This computer**, the hub of the agents on this computer, which is there from the
+  install, needs no server and is not in this list ([use.md](use.md#this-computer-the-first-hub)).
 - The first one you save is on in each browser profile. A later one saved by this command is off until you switch it
   on, in Tabrika's own page (click its icon) in each profile that should take its links.
 - An address is one hub, however you type it: save it again with another `--name` to rename it.

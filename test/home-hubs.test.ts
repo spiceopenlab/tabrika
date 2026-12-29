@@ -15,6 +15,7 @@ import {
   hubLabel,
   SETTINGS,
 } from '../extension/src/home-view.ts';
+import { isHubId, LOCAL_HUB, wholeList } from '../extension/src/hubs.ts';
 import { onAllow, onCancel, onHub, onRefuse, pageState, pageView, whenText } from '../extension/src/pairing.ts';
 import type { PairingItem } from '../extension/src/protocol.ts';
 import { loadExtensionSource } from './fake-chrome.ts';
@@ -53,16 +54,18 @@ const who = (model: HomeModel) => whoView(model, '', NOW).map(({ name, text, hub
 describe('who may ask to use this browser', () => {
   it('is this computer, then each hub with its switch, each saying how many agents work and what off does', () => {
     assert.deepEqual(who(shown(state(BUSY))), [
-      ['Agents on this computer', '1 working', undefined],
+      ['This computer', '1 working. Each new agent here asks you first', false],
       ['Work', '2 working. Switching off stops them', true],
       ['Personal', 'Off: its links are refused here', false],
     ]);
     const quiet = shown(state({ hubs: [A], atWork: ['shell-bot'] }));
     assert.deepEqual(who(quiet), [
-      ['Agents on this computer', '1 working', undefined],
+      ['This computer', '1 working. Each new agent here asks you first', false],
       ['Work', 'None working', true],
     ]);
-    assert.deepEqual(who(shown(state())), [['Agents on this computer', 'None working', undefined]]);
+    assert.deepEqual(who(shown(state())), [
+      ['This computer', 'None working. Each new agent here asks you first', false],
+    ]);
     assert.deepEqual(whoView(quiet, SETTINGS, NOW), []);
   });
 
@@ -99,15 +102,15 @@ describe('who may ask to use this browser', () => {
     const from = (model: HomeModel) => view(model).working?.rows.map(({ lines }) => lines.at(-1));
     const all = from(shown(state(given))) ?? [];
     assert.deepEqual(all.sort(), [
-      'On this computer',
-      'On this computer',
-      'On this computer',
       'Through Personal',
+      'Through This computer',
+      'Through This computer',
+      'Through This computer',
       'Through Work',
       'Through Work',
     ]);
     const one = from(shown(state({ hubs: [A], pairings: [{ ...INVOICE_BOT, hub: A.id }, LOCAL] })));
-    assert.deepEqual(one, ['On this computer', 'Changes bank.example.com']);
+    assert.deepEqual(one, ['Through This computer', 'Changes bank.example.com']);
     assert.deepEqual(from(shown(state({ pairings: [INVOICE_BOT] }))), ['Changes bank.example.com'], 'with no hub');
   });
 
@@ -115,7 +118,7 @@ describe('who may ask to use this browser', () => {
     const model = shown(state({ ...BUSY, grants: [...grants, asking(LOCAL.id, 'local-bot', 'bank.example.com')] }));
     for (const address of ['', SETTINGS]) {
       const texts = view(model, address).asks.map(({ text }) => text.split('.')[0]);
-      assert.deepEqual(texts.sort(), ['On this computer', 'Through Work'], address);
+      assert.deepEqual(texts.sort(), ['Through This computer', 'Through Work'], address);
     }
     const [alone] = view(shown(state({ ...BUSY, grants }))).asks;
     assert.equal(alone?.about, 'research-bot on crm.example.com, through Work');
@@ -151,11 +154,11 @@ describe('who may ask to use this browser', () => {
   it('while the relay is away the hubs keep their switches, with no count, and no hub can be changed', () => {
     const model = shown(state({ ...BUSY, link: 'down' }));
     assert.deepEqual(who(model), [
-      ['Agents on this computer', 'Not connected', undefined],
+      ['This computer', 'Each new agent here asks you first', false],
       ['Work', 'Not connected', true],
       ['Personal', 'Off: its links are refused here', false],
     ]);
-    assert.equal(hubsCard(model, SETTINGS)?.changes, false);
+    assert.equal(hubsCard(model, SETTINGS, NOW)?.changes, false);
   });
 
   it('20 hubs, and names that lie: each is text of one bounded line, and each part goes by its id', () => {
@@ -171,7 +174,7 @@ describe('who may ask to use this browser', () => {
       ...rows.flatMap(({ name, text }) => [name, text]),
       ...page.asks.flatMap(({ text, about }) => [text, about]),
       ...(page.working?.rows.flatMap(({ lines }) => lines) ?? []),
-      ...(hubsCard(model, SETTINGS)?.rows.flatMap(({ name, about }) => [name, about]) ?? []),
+      ...(hubsCard(model, SETTINGS, NOW)?.rows.flatMap(({ name, about }) => [name, about]) ?? []),
     ];
     for (const text of texts) {
       assert.ok(text.length < 400, text);
@@ -179,6 +182,62 @@ describe('who may ask to use this browser', () => {
     }
     assert.equal(rows[2]?.hub, many[1]?.id);
     assert.equal(hubLabel([{ ...A, name: '‮' }], A.id), A.host, 'a name of nothing shows the host');
+  });
+});
+
+describe('This computer, the first of the hubs (0.31.0)', () => {
+  const first = (model: HomeModel): Who | undefined => whoView(model, '', NOW)[0];
+  const inSettings = (model: HomeModel) => hubsCard(model, SETTINGS, NOW)?.local;
+  const turn = (on: boolean) => ({ kind: 'homeHub', hub: LOCAL_HUB, on }) as const;
+
+  it('is there first on both views: with no hub saved, several, an old relay, none, or a list it cannot read', () => {
+    const given: Partial<HomeParts>[] = [
+      {},
+      BUSY,
+      { link: 'down' },
+      { link: 'starting' },
+      { unread: true },
+      { older: true, hubs: [{ id: '', name: 'a.example.net', host: 'a.example.net', on: true }] },
+    ];
+    for (const each of given)
+      for (const every of [true, false]) {
+        const model = shown(state({ ...each, every }));
+        const row = first(model);
+        assert.deepEqual([row?.name, row?.hub, row?.on, row?.busy], ['This computer', LOCAL_HUB, every, false]);
+        assert.match(
+          row?.text ?? '',
+          every
+            ? /Every agent here may use this browser, in any folder, without asking\. One you stopped, or that wants your own tabs, still asks$/
+            : /Each new agent here asks you first$/,
+        );
+        assert.equal(row?.label, 'Every agent on this computer may use this browser');
+        assert.deepEqual(inSettings(model), row, 'the same row in the settings');
+        assert.ok(!hubsCard(model, SETTINGS, NOW)?.rows.some(({ hub: id }) => id === LOCAL_HUB), 'with no button');
+      }
+  });
+
+  it('has the switch of every other hub: it waits once used, and what came of it is said', () => {
+    const { model, send } = homePress(shown(state({ link: 'down' })), turn(true), NOW);
+    assert.deepEqual(send, turn(true));
+    for (const row of [first(model), inSettings(model)])
+      assert.deepEqual([row?.on, row?.busy], [false, true], 'it moves once the browser keeps it');
+    assert.equal(homePress(model, turn(true), NOW + 1).send, undefined, 'a second click sends nothing');
+    const on = homePressed(homeRead(model, state({ link: 'down', every: true }), NOW), turn(true), 'done');
+    assert.deepEqual([first(on)?.on, first(on)?.busy], [true, false]);
+    assert.equal(on.said, 'This computer is on in this browser: its agents no longer ask first.');
+    assert.equal(
+      homeRead(on, state({ link: 'down' }), NOW).said,
+      'This computer is off in this browser: its agents ask first, but for those you allowed by a folder or a name.',
+    );
+  });
+
+  it('opens no dialog, and no hub of the relay can have its id or pass for it by its name', () => {
+    const named = { ...A, name: 'This computer' };
+    const model = shown(state({ hubs: [named], every: true }));
+    for (const what of ['rename', 'remove'] as const) assert.equal(hubDialog(model, what, LOCAL_HUB), undefined);
+    assert.equal(isHubId(LOCAL_HUB), false);
+    assert.equal(wholeList([{ ...A, id: LOCAL_HUB, everyProfile: true }]), undefined);
+    assert.equal(whoView(model, '', NOW)[1]?.name, `This computer (${A.host})`);
   });
 });
 
@@ -214,10 +273,10 @@ describe("a hub's switch", () => {
     const old = { id: '', name: 'a.example.net', host: 'a.example.net', on: true };
     const model = shown(state({ hubs: [old], older: true }));
     assert.deepEqual(who(model)[1], ['a.example.net', 'None working', undefined]);
-    const card: Hubs | undefined = hubsCard(model, SETTINGS);
+    const card: Hubs | undefined = hubsCard(model, SETTINGS, NOW);
     assert.deepEqual([card?.rows.length, card?.changes], [1, false]);
     assert.match(card?.text ?? '', /tabrika update$/);
-    const none = hubsCard(shown(state({ older: true })), SETTINGS);
+    const none = hubsCard(shown(state({ older: true })), SETTINGS, NOW);
     assert.deepEqual([none?.changes, /tabrika update$/.test(none?.text ?? '')], [false, true]);
   });
 
@@ -225,7 +284,7 @@ describe("a hub's switch", () => {
     const model = shown(state({ unread: true }));
     for (const address of ['', SETTINGS])
       assert.match(view(model, address).notice?.text ?? '', /tabrika meeting-point$/);
-    const card = hubsCard(model, SETTINGS);
+    const card = hubsCard(model, SETTINGS, NOW);
     assert.deepEqual([card?.changes, card?.rows, card?.text], [false, [], undefined]);
     assert.equal(homeRead(shown(state({ hubs: [A] })), state({ unread: true }), NOW + 1).said, '', 'none is removed');
   });
@@ -233,11 +292,14 @@ describe("a hub's switch", () => {
 
 describe('the hubs in the settings', () => {
   it('with none, says in a sentence what one is for; with some, each by its name over its address', () => {
-    const none = hubsCard(shown(state()), SETTINGS);
+    const none = hubsCard(shown(state()), SETTINGS, NOW);
     assert.deepEqual([none?.rows, none?.changes], [[], true]);
-    assert.match(none?.text ?? '', /^A hub is a Tabrika server of your own/);
+    assert.match(
+      none?.text ?? '',
+      /^Agents reach this browser through a hub\. This computer is the first.*a Tabrika server you deploy/,
+    );
     const bare = { ...B, name: B.host };
-    const some = hubsCard(shown(state({ hubs: [A, bare] })), SETTINGS);
+    const some = hubsCard(shown(state({ hubs: [A, bare] })), SETTINGS, NOW);
     assert.deepEqual(
       some?.rows.map(({ name, text }) => [name, text]),
       [
@@ -246,7 +308,7 @@ describe('the hubs in the settings', () => {
       ],
     );
     assert.equal(some?.text, undefined);
-    assert.equal(hubsCard(shown(state({ hubs: [A] })), ''), undefined);
+    assert.equal(hubsCard(shown(state({ hubs: [A] })), '', NOW), undefined);
   });
 });
 

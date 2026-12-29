@@ -11,6 +11,10 @@ const HUB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** A hub's address: a DNS name, lower case, with no scheme, port or path, as the relay reads it (config.ts there). */
 const HUB_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
+/** The hub of this computer's own agents (0.31.0), "This computer" on every page, by an id no hub of the relay's can have.
+ * It is in no list of hubs: this browser keeps whether it is on (local-agents.ts), and the relay never hears of it. */
+export const LOCAL_HUB = 'this computer';
+
 export const isHubId = (id: unknown): id is string => typeof id === 'string' && HUB_ID.test(id);
 export const isHubHost = (host: unknown): host is string => typeof host === 'string' && HUB_HOST.test(host);
 

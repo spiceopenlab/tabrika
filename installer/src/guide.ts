@@ -123,9 +123,11 @@ ${tools}
 ${indented(steps.join('\n'), 3)}
    The command then prints "✓ Tabrika <version> is connected to Google Chrome.", ${version} or newer.
 
-4. Open a page. Tell the person first: a tab asks them to click Allow, once, within 2 minutes. Then run it again:
+4. Tell the person, in one sentence: after a new install every agent on this computer may use that browser without asking
+   them, and to be asked about each one first they click the Tabrika icon and switch off This computer. Then open a page:
      ${npx('open', 'https://example.com')}
      ${npx('get', 'title')}
+   A browser that had Tabrika before may still ask, in a tab: they click Allow, once, within 2 minutes. Then run it again.
    If no web page loads, ask the person to restart the browser once, then run it again.
    ${oldPath}
 

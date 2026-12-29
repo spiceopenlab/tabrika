@@ -898,6 +898,7 @@ describe('the grant page', () => {
       assert.equal(view.every?.press, 'Allow every agent on this computer');
       const text = view.every?.text ?? '';
       for (const said of [
+        /switches on This computer on Tabrika's page/,
         /every program on this computer/,
         /in any folder/,
         /without asking/,
@@ -912,11 +913,8 @@ describe('the grant page', () => {
       assert.equal(pageView(model, later()).locked, true);
       const done = pageView(pageState({ ...local, ...by, state: 'allowed', every: 'given' }), later());
       assert.equal(done.title, 'Every agent on this computer can now use Chrome');
-      assert.match(done.detail, /never your own tabs\. An agent you stopped still asks\./);
-      assert.match(
-        done.detail,
-        /open Settings, or right-click the icon and choose Stop allowing every agent on this computer\./,
-      );
+      assert.match(done.detail, /^This computer is on: .*never in your own tabs\. An agent you stopped still asks\./);
+      assert.match(done.detail, /right-click it and choose "Switch off This computer: each agent asks first"\./);
       assert.deepEqual([done.allow, done.every, done.path], [undefined, undefined, undefined]);
     }
     for (const other of [{ state: 'local' }, { state: 'local-all' }, { state: 'ask' }] as const) {
@@ -933,7 +931,7 @@ describe('the grant page', () => {
     const local = { 'claude-1': { all: false } };
     const titles = (every: boolean) => menuItems([], local, now, { askers, every }).map(({ title }) => title);
     assert.deepEqual(titles(true).slice(1), [
-      'Stop allowing every agent on this computer',
+      'Switch off This computer: each agent asks first',
       'Forget Codex in app',
       'Forget claude-1: it asks again before it uses this browser',
     ]);

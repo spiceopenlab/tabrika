@@ -5,6 +5,22 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.31.0 (2026-12-29)
+
+- **This computer is the first hub, and a new install starts with it on.** Agents reach your browser through a hub: This
+  computer for every agent on it, and the ones you deploy for other computers and your phones. Tabrika's page lists them
+  together, each with its switch. While This computer is on, every program on this computer that uses Tabrika may use the
+  browser, in tabs of its own, in any folder, and nothing asks you. Your own tabs, and an agent you stopped, still ask.
+- **An existing install keeps its setting.** An update changes nothing: a browser where you had not allowed every agent on
+  this computer has This computer off, and each new agent asks you first, as before.
+- **You are told.** `tabrika install`, the steps it gives an AI agent, and Tabrika's page say that agents on this computer may
+  use the browser now, and where to switch that off.
+- **The switch moved.** It was a card of its own in Settings; it is now This computer, first under **Who may ask to use this
+  browser** and in Settings under **Hubs**. The icon's menu says **Switch off This computer: each agent asks first**. This
+  computer cannot be renamed or removed.
+- **Know what it gives up:** after a new install, any program running as you that can read Tabrika's token uses the browser with
+  no click of yours, until you switch This computer off ([SECURITY.md](SECURITY.md#what-it-does-not-promise)).
+
 ## 0.30.0 (2026-12-29)
 
 - **One Allow for every agent on this computer.** If you work in many folders, click **Allow every agent on this computer** on

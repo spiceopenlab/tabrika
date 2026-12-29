@@ -3,7 +3,7 @@
 One reason for each permission of the extension's manifest, as the store asks for it. `scripts/store-package.ts` reads the
 headings: a permission with no reason here, or a reason for one the extension does not ask, stops the package.
 
-The single purpose they all serve: the AI agents a person allowed work in their browser, in background tabs of their
+The single purpose they all serve: the AI agents a person uses work in their browser, in background tabs of their
 own.
 
 ## `debugger`
@@ -28,8 +28,9 @@ agents' and can take one back by dragging it out.
 ## `storage`
 
 It keeps what the person decided in this browser profile: the agents, the tools in a folder and the agent keys they
-allowed, the hubs switched on, the name they gave the browser, and the rules of each pairing that is live. It keeps the
-downloads and the tabs it gave to agents until the browser closes.
+allowed, whether every agent of this computer is let in (yes after a new install), the hubs switched on, the name they
+gave the browser, and the rules of each pairing that is live. It keeps the downloads and the tabs it gave to agents
+until the browser closes.
 
 ## `alarms`
 
@@ -74,8 +75,9 @@ Tabrika's program on the same computer, which shows it to the agents. With no ac
 
 ## `contextMenus`
 
-A right click on the extension's icon opens its menu: the agents at work, each with what ends it, and the agents allowed
-before, each with Forget. It adds nothing to the menu of a page.
+A right click on the extension's icon opens its menu: the agents at work, each with what ends it, what switches off the
+Allow for every agent of this computer, and the agents allowed before, each with Forget. It adds nothing to the menu of
+a page.
 
 ## `declarativeNetRequestWithHostAccess`
 

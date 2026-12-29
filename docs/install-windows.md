@@ -30,7 +30,7 @@ load, and does not work around it: ask whoever manages the PC.
 In Windows PowerShell, opened from the Start menu with a plain click, never as administrator:
 
 ```powershell
-npx.cmd --yes tabrika@0.30.0 install chrome
+npx.cmd --yes tabrika@0.31.0 install chrome
 ```
 
 1. **It checks first, and changes nothing yet:** Node, git, agent-browser, the browser and its version, whether this is an
@@ -71,8 +71,11 @@ tabrika.cmd open https://example.com
 tabrika.cmd get title
 ```
 
-Your browser asks once, in a tab of its own: click **Allow**, then run the first line again. If no web page loads,
-restart the browser once, then try again. `tabrika.cmd status` lists the connected browsers.
+After a new install nothing asks you: every agent on this computer may use this browser, in tabs of its own. To be asked
+about each one first, click the Tabrika icon and switch off **This computer**
+([what it gives](use.md#this-computer-the-first-hub)). A browser that had Tabrika before 0.31.0 keeps its setting, and may ask
+in a tab of its own: click **Allow**, then run the first line again. If no web page loads, restart the browser once, then try
+again. `tabrika.cmd status` lists the connected browsers.
 
 Agents see the `tabrika` skill from their next session: one already running loads skills only when it starts.
 
@@ -87,7 +90,7 @@ PC's) and says so. A terminal opened before has the old PATH: open a new one, or
 
 ## With an agent
 
-`npx.cmd --yes tabrika@0.30.0 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
+`npx.cmd --yes tabrika@0.31.0 guide` installs nothing: it prints the agent's steps for this PC, with its own folders (the
 extension's folder to paste, the full path of `tabrika.cmd`) and the fingerprint of each release key the package carries.
 The install waits up to 10 minutes for your clicks, so the agent starts it in the background or with a longer timeout. An
 agent never runs the install as administrator, never turns off an antivirus or unblocks files, and never clicks in the

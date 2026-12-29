@@ -53,6 +53,8 @@ const HOME = homeState(
     standing: () => undefined,
     atWork: ['notes-writer'],
     local: { 'notes-writer': { all: false }, 'test-runner': { all: false } },
+    // as a new install has it, and as the store's page says (0.31.0)
+    every: true,
     saved: [{ fingerprint: 'f'.repeat(64), name: 'Price watcher', since: '2026-11-03T10:00:00Z', hub: HUB.id }],
     hubs: [HUB],
     devices: { list: [] },

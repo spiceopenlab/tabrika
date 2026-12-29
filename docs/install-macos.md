@@ -17,7 +17,7 @@ No Homebrew? Get it at [brew.sh](https://brew.sh) first.
 ## What the install does
 
 ```sh
-npx --yes tabrika@0.30.0 install chrome
+npx --yes tabrika@0.31.0 install chrome
 ```
 
 1. **It checks first, and changes nothing yet:** Node, git, agent-browser, the browser and its version, and the port
@@ -66,14 +66,17 @@ tabrika open https://example.com
 tabrika get title
 ```
 
-Your browser asks once, in a tab of its own: click **Allow**, then run the first line again. If no web page loads,
-restart the browser once, then try again. `tabrika status` lists the connected browsers.
+After a new install nothing asks you: every agent on this computer may use this browser, in tabs of its own. To be asked
+about each one first, click the Tabrika icon and switch off **This computer**
+([what it gives](use.md#this-computer-the-first-hub)). A browser that had Tabrika before 0.31.0 keeps its setting, and may ask
+in a tab of its own: click **Allow**, then run the first line again. If no web page loads, restart the browser once, then try
+again. `tabrika status` lists the connected browsers.
 
 Agents see the `tabrika` skill from their next session: one already running loads skills only when it starts.
 
 ## With an agent
 
-`npx --yes tabrika@0.30.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders and
+`npx --yes tabrika@0.31.0 guide` installs nothing: it prints the agent's steps for this computer, with its own folders and
 the fingerprint of each release key the package carries (the npm page says the same). The install waits up to 10 minutes
 for your clicks, so the agent starts it in the background or with a longer timeout. It never clicks in the browser for
 you.

@@ -450,6 +450,11 @@ describe('the wait for the clicks of an install', () => {
       /click Allow[\s\S]*\n {2}tabrika\.cmd open https:\/\/example\.com\n {2}tabrika\.cmd get title\n/,
     );
     assert.match(text, /If no web page loads, restart Google Chrome once/);
+    // who may use the browser from now on, and where to change it, before the first page
+    assert.match(
+      text,
+      /every agent on this computer may use this browser without asking you\..* switch off This computer\.\n\nTry it\./,
+    );
     assert.match(text, /next session/);
     assert.doesNotMatch(text, /TABRIKA_BROWSER/);
     assert.match(installed(chrome, { ...end, several: true }), /TABRIKA_BROWSER set to chrome/);

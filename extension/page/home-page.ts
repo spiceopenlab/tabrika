@@ -1,7 +1,7 @@
 // The home page, in the side panel or in a tab: what waits for the person, the agents at work with Stop, who may ask to
 // use this browser with a switch for each hub, and the agents allowed before with Forget; and, behind Settings, the
-// browser's name, the switch for every agent of this computer, the check at Allow and the hubs. What it shows comes from
-// the extension's background, and what it sends back is only the person's own click: the background reads how things
+// browser's name, the check at Allow and the hubs, of which this computer is the first. What it shows comes from the
+// extension's background, and what it sends back is only the person's own click: the background reads how things
 // stand again, and does what the icon's menu or a first change's card does. Its words and states are pure functions
 // (src/home-view.ts and hub-view.ts, built beside this file and tested in Node); this file draws them and passes the
 // clicks on. The phones and other browsers of a hub are device-parts.ts's. Everything goes in as text.
@@ -50,7 +50,6 @@ const known = byId('known');
 const turn = byId('turn') as HTMLAnchorElement;
 const settings = byId('settings-view'); // not named as its address is: the browser would take the focus there
 const nameInput = byId('name') as HTMLInputElement;
-const every = byId('every') as HTMLInputElement;
 const checkPart = byId('check-part');
 const check = byId('check') as HTMLInputElement;
 const hubAdd = byId('hub-add') as HTMLButtonElement;
@@ -133,7 +132,7 @@ function agentRow(first: Agent): Part<Agent> {
   };
 }
 
-/** Who may ask to use this browser: a hub with its switch, or one that always may. */
+/** Who may ask to use this browser: a hub with its switch, this computer the first of them, or one that always may. */
 function whoRow({ hub }: Who): Part<Who> {
   const name = element('b');
   const text = element('span', 'sp-hint');
@@ -155,7 +154,7 @@ function whoRow({ hub }: Who): Part<Who> {
     follow(view) {
       words(view);
       on.checked = view.on;
-      on.setAttribute('aria-label', `${view.name} may ask to use this browser`);
+      on.setAttribute('aria-label', view.label);
       on.setAttribute('aria-disabled', String(view.busy));
     },
   };
@@ -224,7 +223,8 @@ const askParts = new List(asks, askPart);
 const agentRows = new List(byId('working-list'), agentRow);
 const knownRows = new List(byId('known-list'), knownRow);
 const whoRows = new List(byId('who-list'), whoRow);
-const hubRows = new List(byId('hubs-list'), hubRow);
+/** In the settings too this computer has its switch, and nothing to change it by. */
+const hubRows = new List<Who | Hub>(byId('hubs-list'), (first) => ('about' in first ? hubRow(first) : whoRow(first)));
 /** Whether the relay takes a change of the hubs now, as last drawn. */
 let hubsChange = false;
 /** Asks the background for what a dialog or a device's button asks, and reads how things stand after its answer. */
@@ -282,7 +282,7 @@ function draw(): void {
   const devicesAt = devices.draw(now, view.settings !== undefined);
   known.hidden = view.known.length === 0;
   knownRows.draw(view.known);
-  drawSettings(view.settings);
+  drawSettings(view.settings, now);
   dialog.draw();
   keepFocus(place);
   arrive(whoViews);
@@ -312,28 +312,25 @@ function drawWorking(shown: View['working']): void {
   setButton(stopAll, shown.stopAll, shown.stopAll.busy ? 'Stopping…' : 'Stop all', agents);
 }
 
-function drawSettings(shown: View['settings']): void {
+function drawSettings(shown: View['settings'], now: number): void {
   settings.hidden = shown === undefined;
   if (shown === undefined) return;
   savedName = shown.typed;
   if (saving === 0 && document.activeElement !== nameInput) nameInput.value = savedName;
   nameInput.placeholder = shown.own;
-  // each switch shows what the browser or the relay holds, and moves only once that took the click
-  every.checked = shown.every.on;
-  every.setAttribute('aria-disabled', String(shown.every.busy));
-  say(byId('every-text'), shown.every.text);
   checkPart.hidden = shown.check === undefined;
   if (shown.check !== undefined) {
+    // the switch shows what the relay holds, and moves only once that took the click
     check.checked = shown.check.on;
     check.setAttribute('aria-disabled', String(shown.check.busy));
     say(byId('check-label'), CHECK);
     say(byId('check-text'), shown.check.text);
   }
-  const hubs = hubLogic.hubsCard(model, location.hash);
+  const hubs = hubLogic.hubsCard(model, location.hash, now);
   hubsChange = hubs?.changes === true;
   hubAdd.hidden = !hubsChange;
   sayOrHide(byId('hubs-text'), hubs?.text);
-  hubRows.draw(hubs?.rows ?? []);
+  hubRows.draw(hubs === undefined ? [] : [hubs.local, ...hubs.rows]);
   say(byId('version'), shown.version);
 }
 
@@ -427,16 +424,11 @@ async function rename(event: Event): Promise<void> {
 
 stopAll.addEventListener('click', (event) => void press(event, { kind: 'homeStopAll' }));
 hubAdd.addEventListener('click', (event) => dialog.open(event, 'add'));
-for (const [box, kind] of [
-  [every, 'homeEvery'],
-  [check, 'homeCheck'],
-] as const) {
-  box.addEventListener('click', (event) => {
-    const on = box.checked; // as the click left it: it goes back until what holds it says so
-    event.preventDefault();
-    void press(event, { kind, on });
-  });
-}
+check.addEventListener('click', (event) => {
+  const on = check.checked; // as the click left it: it goes back until the relay says so
+  event.preventDefault();
+  void press(event, { kind: 'homeCheck', on });
+});
 nameInput.addEventListener('change', (event) => void rename(event));
 chrome.storage.session.onChanged.addListener((changes) => {
   if (logic.HOME_AT in changes) void read();

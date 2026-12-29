@@ -11,7 +11,8 @@ import {
   type HomeState,
   whichOf,
 } from './home.ts';
-import { askerName, shortPath, shownPath } from './pairing.ts';
+import { LOCAL_HUB } from './hubs.ts';
+import { askerName, shortPath, shownPath, THIS_COMPUTER } from './pairing.ts';
 import type { OsCheck, Site } from './protocol.ts';
 
 // ---- names ---------------------------------------------------------------------------------------------------------
@@ -37,12 +38,13 @@ export const cleanName = (typed: string): string =>
 /** The longest name of a hub the page shows, as the relay keeps it. */
 const HUB_NAME_MAX = 40;
 
-/** How the page names a saved hub: by its name, with its host beside it where another hub has the same name. */
+/** How the page names a saved hub: by its name, with its host beside it where another hub has the same name, This
+ * computer among them. */
 export function hubLabel(hubs: readonly HomeHub[], id: string): string {
   const named = ({ name, host }: HomeHub): string => plain(name, HUB_NAME_MAX) || plain(host, HOST_MAX);
   const hub = hubs.find((each) => each.id === id);
   if (hub === undefined) return 'a hub';
-  const twice = hubs.filter((each) => named(each) === named(hub)).length > 1;
+  const twice = named(hub) === THIS_COMPUTER || hubs.filter((each) => named(each) === named(hub)).length > 1;
   return twice && named(hub) !== hub.host ? `${named(hub)} (${plain(hub.host, HOST_MAX)})` : named(hub);
 }
 
@@ -98,7 +100,6 @@ const askKey = ({ pairing, site, until }: { pairing: string; site: string; until
 const stopKey = (pairing: string): string => `stop ${pairing}`;
 const stopLocalKey = (agent: string): string => `stop-local ${agent}`;
 const forgetKeyOf = (each: HomeKnown): string => `forget ${each.kind} ${whichOf(each)}`;
-const EVERY_KEY = 'every';
 export const hubKey = (id: string): string => `hub ${id}`;
 
 /** What Stop on an agent uses: its pairing, or for one of this computer its name. None for one the person allowed
@@ -126,8 +127,6 @@ function keysOf(action: HomeAction, state: HomeState): string[] {
       return [hubKey(action.hub)];
     case 'homeForget':
       return [`forget ${action.what} ${action.which}`];
-    case 'homeEvery':
-      return [EVERY_KEY];
     case 'homeCheck':
       return ['check'];
     default:
@@ -144,8 +143,7 @@ export function homeRead(model: HomeModel, given: HomeState | null | undefined, 
     ...given.asks.filter(({ standing }) => standing === 'open').map(askKey),
     ...stopsOf(given.working),
     ...given.known.map(forgetKeyOf),
-    ...given.hubs.map(({ id }) => hubKey(id)),
-    EVERY_KEY,
+    ...[LOCAL_HUB, ...given.hubs.map(({ id }) => id)].map(hubKey),
     'check',
     'name',
   ]);
@@ -180,7 +178,7 @@ export function homePress(model: HomeModel, action: HomeAction, now: number): { 
 export function homePressed(model: HomeModel, action: HomeAction, result: unknown): HomeModel {
   const { state } = model;
   if (typeof state === 'string') return model;
-  const atOnce: HomeAction['kind'][] = ['homeName', 'homeEvery', 'homeCheck', 'homeHub'];
+  const atOnce: HomeAction['kind'][] = ['homeName', 'homeCheck', 'homeHub'];
   if (result === 'done' && !atOnce.includes(action.kind)) return model;
   const free = new Set(keysOf(action, state));
   const busy = Object.fromEntries(Object.entries(model.busy).filter(([key]) => !free.has(key)));
@@ -206,10 +204,10 @@ export const waiting = (model: HomeModel, key: string, now: number): boolean => 
 const armed = (model: HomeModel, key: string, now: number): boolean => now >= (model.since[key] ?? now) + HOME_ARM_MS;
 
 /** What changed between two states, in a line for the person: how an ask ended, an agent that stopped or started, one
- * forgotten, every agent of this computer allowed or not, the check switched, a hub added, renamed, removed or switched.
- * An ask that opened is said by its own words on the page. Empty when nothing did, or when the relay came or went, which
- * the page says itself. `used`: the buttons that waited for it, as an agent of this computer that leaves by itself is no
- * news, and one that was stopped is. */
+ * forgotten, the check switched, a hub added, renamed, removed or switched, This computer among them. An ask that opened
+ * is said by its own words on the page. Empty when nothing did, or when the relay came or went, which the page says
+ * itself. `used`: the buttons that waited for it, as an agent of this computer that leaves by itself is no news, and one
+ * that was stopped is. */
 function changeText(before: HomeState, after: HomeState, used: HomeModel['busy']): string {
   const said: string[] = [];
   if (before.link === 'up' && after.link === 'up') {
@@ -244,8 +242,8 @@ function changeText(before: HomeState, after: HomeState, used: HomeModel['busy']
   if (before.every !== after.every)
     said.push(
       after.every === true
-        ? 'Every agent on this computer is allowed.'
-        : 'Every agent is no longer allowed. Those you allowed by a folder or a name still are.',
+        ? `${THIS_COMPUTER} is on in this browser: its agents no longer ask first.`
+        : `${THIS_COMPUTER} is off in this browser: its agents ask first, but for those you allowed by a folder or a name.`,
     );
   said.push(...hubsChanged(before, after), ...devicesChanged(before, after));
   const kept = new Set(after.known.map(forgetKeyOf));
@@ -358,8 +356,6 @@ export interface HomeView {
     typed: string;
     /** The browser's own name, which shows while the person gave none. */
     own: string;
-    /** The switch that allows every agent of this computer (0.30.0). */
-    every: { on: boolean; busy: boolean; text: string };
     check?: { on: boolean; busy: boolean; text: string };
     version: string;
   };
@@ -369,6 +365,9 @@ export interface HomeView {
 /** While the relay's first list is on its way. */
 const LOOKING: NonNullable<HomeView['working']> = { rows: [], none: 'Looking for agents at work…' };
 const NOBODY = 'Nobody is using your browser.';
+/** What a page with nothing on it yet says, as it is after a new install, whose agents need no click (0.31.0). */
+const LET_IN = `Agents on this computer may now use it without asking you: to change that, switch off ${THIS_COMPUTER} below.`;
+const BY_LINK = 'When an agent sends you a link, open it here.';
 const CONFIRM = 'Confirm on your computer with Touch ID, your password or Windows Hello.';
 const DOWN = {
   title: 'Tabrika is not connected',
@@ -436,12 +435,13 @@ function workingView(
   const stops = stopsOf(live).map(button);
   return {
     rows: live.map((each) => agentView(each, state.hubs, at, button)),
-    ...(live.length > 0
-      ? {}
-      : { none: state.known.length > 0 ? NOBODY : `${NOBODY} When an agent sends you a link, open it here.` }),
+    ...(live.length > 0 ? {} : { none: nobodyText(state) }),
     ...(stops.length < 2 ? {} : { stopAll: { off: false, busy: stops.every(({ busy }) => busy) } }),
   };
 }
+
+const nobodyText = ({ known, every }: HomeState): string =>
+  known.length > 0 ? NOBODY : [NOBODY, ...(every === true ? [LET_IN] : []), BY_LINK].join(' ');
 
 /** The agents allowed before, but for a name of this computer at work now, which has a Stop. A tool in a folder is there
  * all the same: its Forget is for every agent of it. */
@@ -459,16 +459,10 @@ function knownView(state: HomeState, now: number, button: (key: string) => HomeB
     });
 }
 
-/** What the switch for every agent of this computer gives (0.30.0). */
-const EVERY =
-  'Any program here that uses Tabrika may then use this browser, in any folder, without asking you again. It never ' +
-  'covers your own tabs, and an agent you stopped still asks.';
-
 function settingsView(state: HomeState, used: (key: string) => boolean): NonNullable<HomeView['settings']> {
   return {
     typed: state.browser.typed ?? '',
     own: plain(state.browser.own, OWN_MAX),
-    every: { on: state.every === true, busy: used(EVERY_KEY), text: EVERY },
     ...(state.check === undefined ? {} : { check: checkView(state.check, used('check') || state.check.asking) }),
     version: `Tabrika ${state.version}. To update it now, run in a terminal: tabrika update`,
   };
@@ -476,7 +470,7 @@ function settingsView(state: HomeState, used: (key: string) => boolean): NonNull
 
 /** Where an agent works from, where that is not plain: this computer, or one hub of several. */
 function fromText(hubs: readonly HomeHub[], hub: string | undefined): string {
-  if (hub === undefined) return hubs.length === 0 ? '' : 'On this computer';
+  if (hub === undefined) return hubs.length === 0 ? '' : HERE;
   return hubs.length < 2 ? '' : `Through ${hubLabel(hubs, hub)}`;
 }
 
@@ -552,8 +546,10 @@ function sitesLines(sites: readonly Site[]): string[] {
   });
 }
 
-const localText = (all: boolean): string => (all ? 'On this computer, with all your tabs' : 'On this computer');
-const STOPPED = 'On this computer. You stopped it, so it asks again';
+/** An agent of this computer names its hub as every other one does. */
+const HERE = `Through ${THIS_COMPUTER}`;
+const localText = (all: boolean): string => (all ? `${HERE}, with all your tabs` : HERE);
+const STOPPED = `${HERE}. You stopped it, so it asks again`;
 
 function checkView(check: OsCheck, busy: boolean): NonNullable<NonNullable<HomeView['settings']>['check']> {
   const text = busy

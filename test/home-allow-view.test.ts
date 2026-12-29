@@ -258,7 +258,7 @@ describe('an agent a device allowed', () => {
       const page = new Page({ pairings });
       return homeView(page.model, NOW, whenText).working?.rows.map(({ lines }) => lines.at(-1));
     };
-    assert.deepEqual(rows([...BY_PHONE.slice(0, 1), TWO]), ['Allowed from iPhone', 'On this computer']);
+    assert.deepEqual(rows([...BY_PHONE.slice(0, 1), TWO]), ['Allowed from iPhone', 'Through This computer']);
     const hostile = { ...from, name: `a‮b\n${'x'.repeat(400)}` };
     const [line = ''] = rows([{ ...ONE, device: hostile }]) ?? [];
     assert.match(line, /^Allowed from ab x+…$/);

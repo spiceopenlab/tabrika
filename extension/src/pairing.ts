@@ -254,10 +254,12 @@ const FORGET_PARENT = 'tabrika-forget-all';
 export const ASKER_ITEM = 'tabrika-forget-asker:';
 /** The menu id of a known agent's Forget item (0.12.0): this, then its key's fingerprint. */
 export const KNOWN_ITEM = 'tabrika-forget-key:';
-/** The menu id of the item that takes back the Allow for every agent of this computer (0.30.0), there while it stands. */
+/** What the menu and every page call the hub of this computer's own agents (0.31.0; hubs.ts, `LOCAL_HUB`). */
+export const THIS_COMPUTER = 'This computer';
+/** The menu id of the item that switches that hub off (0.30.0), there while it is on. */
 export const EVERY_ITEM = 'tabrika-forget-every';
-/** Its words, which the consent page names once the person gave it. */
-const EVERY_BACK = 'Stop allowing every agent on this computer';
+/** Its words, which the consent page names once the person switched it on there. */
+const EVERY_BACK = `Switch off ${THIS_COMPUTER}: each agent asks first`;
 
 /** The local agent names the person allowed in this profile, each with whether it may see every tab (`tabs=all`). */
 export type LocalAgents = Record<string, { all: boolean }>;
@@ -366,10 +368,10 @@ export function shortPath(folder: string, max: number): string {
 export const askerName = ({ tool, folder }: Asker): string => `${tool} in ${folderName(folder)}`;
 
 /** The icon menu's items: the home page's (0.19.0), the site access item while the extension lacks it, one End per
- * pairing, soonest end first, or a greyed "No agent is paired", then the one that takes back the Allow for every
- * agent of this computer while it stands (0.30.0), one Forget per tool and folder they allowed (0.28.0), one per
- * local agent they allowed, by name, and one per known agent, by name (0.12.0), and last the check at Allow's tick box
- * while it shows (0.13.1). Past Chrome's limit of 6 at the top, a kind goes under one parent item. */
+ * pairing, soonest end first, or a greyed "No agent is paired", then the one that switches This computer off while it
+ * is on (0.30.0), one Forget per tool and folder they allowed (0.28.0), one per local agent they allowed, by name, and
+ * one per known agent, by name (0.12.0), and last the check at Allow's tick box while it shows (0.13.1). Past Chrome's
+ * limit of 6 at the top, a kind goes under one parent item. */
 export function menuItems(
   list: readonly PairingItem[],
   local: LocalAgents,
@@ -1701,22 +1703,24 @@ function askerView(shown: PageShown, asker: Asker, browser: string): PageView | 
   }
 }
 
-/** The words of the one Allow for every agent of this computer (0.30.0): its button, and all that it gives. */
+/** The words of the one Allow for every agent of this computer (0.30.0): its button, and all that it gives. It switches
+ * on their hub, which the page names. */
 const EVERY_PRESS = 'Allow every agent on this computer';
 const EVERY = {
   press: EVERY_PRESS,
   text:
-    `"${EVERY_PRESS}" lets in every program on this computer that uses Tabrika, now and later, in any folder, without ` +
-    'asking you again. It never covers your own tabs, and an agent you stopped still asks.',
+    `"${EVERY_PRESS}" switches on ${THIS_COMPUTER} on Tabrika's page. It lets in every program on this computer that ` +
+    'uses Tabrika, now and later, in any folder, without asking you again. It never covers your own tabs, and an agent ' +
+    'you stopped still asks.',
 };
 
 /** The page of a local agent let in by it. */
 function everyView(browser: string): PageView {
   return said(
     `Every agent on this computer can now use ${browser}`,
-    'In any folder, without asking you again, but never your own tabs. An agent you stopped still asks. To turn this ' +
-      `off, click the Tabrika icon and open Settings, or right-click the icon and choose ${EVERY_BACK}. You can close ` +
-      'this tab.',
+    `${THIS_COMPUTER} is on: its agents work in any folder, without asking you again, but never in your own tabs. An ` +
+      'agent you stopped still asks. To switch it off, click the Tabrika icon, or right-click it and choose ' +
+      `"${EVERY_BACK}". You can close this tab.`,
   );
 }
 

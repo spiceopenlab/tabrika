@@ -70,6 +70,11 @@ describe('the install guide an agent reads from npx tabrika', () => {
     ] as const) {
       const guide = installGuide(places);
       assert.match(guide, /click Allow, once, within 2 minutes/);
+      // the person hears who may use the browser now, and where to change it, before the first page
+      assert.match(
+        guide,
+        /4\. Tell the person, in one sentence: [\s\S]*every agent on this computer may use that browser without asking\s+them[\s\S]*switch off This computer\. Then open a page:/,
+      );
       for (const line of ['open https://example.com', 'get title'])
         assert.ok(guide.includes(`\n     ${npx} --yes tabrika@${VERSION} ${line}\n`), line);
       assert.match(guide, /If no web page loads, ask the person to restart the browser once/);

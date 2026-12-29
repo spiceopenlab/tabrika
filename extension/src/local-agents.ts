@@ -2,8 +2,9 @@
 // A program on this computer that holds the relay token connects under a name. The person allows it here, on the
 // extension's own page in a tab of its own, once for the tool and the folder it works in (0.28.0): every session of
 // that tool there is then served. They are asked about the name itself when the program tells no tool or folder, wants
-// every tab, or was stopped by them. Or they allow every agent of this computer at once (0.30.0), and only the last two
-// still ask. What they allowed stays in this profile's storage, each with Forget in the icon's menu and on the home page.
+// every tab, or was stopped by them. Or every agent of this computer is allowed at once (0.30.0), and only the last two
+// still ask: "This computer" is then on among the hubs, as it is from a new install on (0.31.0). What they allowed stays
+// in this profile's storage, each with Forget in the icon's menu and on the home page.
 import { type LocalAnswer, localTabs, PAIR_PAGE, tellPage } from './allow-tabs.js';
 import {
   askerId,
@@ -24,8 +25,10 @@ const LOCAL_KEY = 'localAgents';
 const ASKERS_KEY = 'localAskers';
 /** chrome.storage.local key: the names they stopped, or forgot, and have not allowed since (0.28.0). */
 const STOPPED_KEY = 'localStopped';
-/** chrome.storage.local key: `true` once they allowed every agent of this computer (0.30.0); anything else is no. */
+/** chrome.storage.local key: `true` while every agent of this computer is allowed (0.30.0); anything else is no. */
 const EVERY_KEY = 'localEvery';
+/** All that is kept of this computer's agents. */
+const KEYS = [LOCAL_KEY, ASKERS_KEY, STOPPED_KEY, EVERY_KEY];
 /** How many tools and folders are kept: past it the one unused longest goes, and asks again. */
 const MOST_ASKERS = 200;
 /** How long the person has to answer: no answer refuses. */
@@ -70,8 +73,7 @@ export class LocalNames {
   }
 
   async read(): Promise<LocalKept> {
-    const keys = [LOCAL_KEY, ASKERS_KEY, STOPPED_KEY, EVERY_KEY];
-    const stored: Record<string, unknown> = await chrome.storage.local.get(keys);
+    const stored: Record<string, unknown> = await chrome.storage.local.get(KEYS);
     const stopped = stored[STOPPED_KEY];
     // whom they stopped cannot be read: everyone is asked again
     if (stopped !== undefined && !Array.isArray(stopped)) return { ...NONE_KEPT, unreadable: true };
@@ -88,6 +90,18 @@ export class LocalNames {
     return this.told.get(agent);
   }
 
+  /** The browser installed the extension now, and nothing of this computer's agents is kept yet: every one of them is
+   * allowed from here on (0.31.0), until the person switches This computer off. An ask that came first is answered. */
+  async installed(): Promise<void> {
+    const kept = await this.inTurn(async () => {
+      const stored: Record<string, unknown> = await chrome.storage.local.get(KEYS);
+      return Object.keys(stored).length > 0 ? undefined : this.keep({ ...NONE_KEPT, every: true });
+    });
+    if (kept === undefined) return;
+    this.host.changed();
+    pagesFollow(kept);
+  }
+
   /** Whether the person allows a local agent: at once when they did before, by its name, or for its own tabs alone by its
    * tool and folder (`given`) or with every agent of this computer, and have not stopped it since; else once they click
    * on the page this opens in a new tab. Never asked (`ask` false), one they did not allow before is a no, and so is one
@@ -97,6 +111,7 @@ export class LocalNames {
     const asker = askerIn(given);
     if (asker === undefined) this.told.delete(agent);
     else this.told.set(agent, asker);
+    await this.turn; // what is being kept counts, the first of a new install too
     const kept = await this.read();
     const stopped = kept.stopped.includes(agent);
     if (!stopped || (ending && !ask)) {

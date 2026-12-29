@@ -1,11 +1,13 @@
 // Who is asked again (0.28.0): the relay's rule (src/relay/local-asks.ts) and the extension's (extension/src/
 // local-agents.ts) together, the extension's own worker on the relay's own socket. One Allow serves every agent of a tool
 // in a folder, and nothing else: each way round it opens the person's browser without a click, so each is a case here.
-// So is each way round the one Allow for every agent of this computer (0.30.0): on by the person's own click alone.
+// So is each way round the one Allow for every agent of this computer (0.30.0): on by the person's own click, or with a
+// new install (0.31.0), and by nothing else.
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { LOCAL_HUB } from '../extension/src/hubs.ts';
 import type { PagePrompt } from '../extension/src/pairing.ts';
 import type { Asker } from '../extension/src/protocol.ts';
 import { encodeFrame, FrameReader } from '../src/relay/frames.ts';
@@ -30,6 +32,8 @@ const CLAUDE: Asker = { tool: 'Claude Code', folder: '/w/app' };
 const OTHER: Asker = { tool: 'Claude Code', folder: '/w/other' };
 const CODEX: Asker = { tool: 'Codex', folder: '/w/app' };
 const MINUTE = 60_000;
+/** A click on the switch of This computer, the hub of this computer's own agents. */
+const turn = (on: boolean) => ({ kind: 'homeHub', hub: LOCAL_HUB, on }) as const;
 
 /** A browser profile with Tabrika, joined to a relay. */
 class Profile {
@@ -464,8 +468,8 @@ describe('once per tool and folder, the relay and the extension together', () =>
 
   describe('every agent on this computer (0.30.0)', () => {
     const HOME_FOLDER: Asker = { tool: 'Codex', folder: '/Users/someone' };
-    const BACK = /^Stop allowing every agent on this computer$/;
-    const home = (on: boolean): Promise<unknown> => profile.worker.ask({ kind: 'homeEvery', on });
+    const BACK = /^Switch off This computer: each agent asks first$/;
+    const home = (on: boolean): Promise<unknown> => profile.worker.ask(turn(on));
 
     it('serves any tool, folder and name, or none, from the click on, with no page', async () => {
       await start({}, '0.30.0');
@@ -638,8 +642,8 @@ describe('once per tool and folder, the relay and the extension together', () =>
       for (const sender of forged)
         assert.equal(await worker.ask({ kind: 'pairEvery' }, sender), 'dropped', JSON.stringify(sender));
       for (const sender of [...forged.slice(0, 3), { id: ID, url: PAIR, frameId: 0, tab }])
-        assert.equal(await worker.ask({ kind: 'homeEvery', on: true }, sender), 'dropped', JSON.stringify(sender));
-      for (const on of ['true', 1, undefined]) assert.equal(await worker.ask({ kind: 'homeEvery', on }), 'dropped');
+        assert.equal(await worker.ask(turn(true), sender), 'dropped', JSON.stringify(sender));
+      for (const on of ['true', 1, undefined]) assert.equal(await worker.ask({ ...turn(true), on }), 'dropped');
       // the tab of the ask's own page, and one of the home page's, once an agent holds them or a debugger is on them
       const own = worker.tabs.find(({ id }) => id === page);
       assert.ok(own);
@@ -647,7 +651,7 @@ describe('once per tool and folder, the relay and the extension together', () =>
       const inTab = { id: ID, url: homePage, frameId: 0, tab: { id: 90 } };
       const tried = async (how: string): Promise<void> => {
         assert.equal(await profile.clicksEvery(page), false, how);
-        assert.notEqual(await worker.ask({ kind: 'homeEvery', on: true }, inTab), 'done', how);
+        assert.notEqual(await worker.ask(turn(true), inTab), 'done', how);
       };
       const { owners } = worker.stored.local;
       const agent = { agent: 'tabrika-a', groupId: AGENT_TAB.groupId };
@@ -680,6 +684,26 @@ describe('once per tool and folder, the relay and the extension together', () =>
       local.localStopped = 'halted';
       assert.equal(await works('tabrika-a', CLAUDE), 503);
       assert.equal(profile.pages.length, 1);
+    });
+
+    it('is on from a new install, for one that asked before too, and turned off asks each one (0.31.0)', async () => {
+      await start({}, '0.31.0');
+      const waits = knock(relay, 'some-script');
+      await until(() => profile.pages.length === 1 || undefined, 'its page');
+      profile.worker.event('runtime.onInstalled').fire({ reason: 'install' });
+      const first = await waits;
+      assert.ok(typeof first !== 'number', 'the ask that came first is answered');
+      clients.push(first);
+      const other = await served('tabrika-a', CLAUDE);
+      await served('codex-a', HOME_FOLDER);
+      assert.equal(profile.pages.length, 1);
+      assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 503, "the person's own tabs still ask");
+      await profile.clicks(false);
+      await settled();
+      const closed = ended(other);
+      assert.equal(await home(false), 'done');
+      await closed;
+      assert.equal(await works('tabrika-b', OTHER), 503);
     });
 
     it('leaves an extension older than 0.30.0 as it was: a name the person refused is held back, unasked', async () => {

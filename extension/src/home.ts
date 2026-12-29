@@ -4,6 +4,7 @@
 // of a first change's card: the page can do nothing they cannot. Its words are home-view.ts's.
 import type { InviteEnd } from './device-invite.ts';
 import type { HeldGrant } from './grant-rules.ts';
+import { LOCAL_HUB } from './hubs.ts';
 import type { KnownAgent } from './known-agents.ts';
 import { askerId, askerName, type LocalAgents, type MessageSender, sameAsker } from './pairing.ts';
 import type { Asker, ExtensionMessage, HubChange, OsCheck, PairingItem, Site } from './protocol.ts';
@@ -125,7 +126,8 @@ export interface HomeState {
   asks: HomeAsk[];
   working: HomeAgent[];
   known: HomeKnown[];
-  /** The person allowed every agent of this computer (0.30.0); absent while they did not. */
+  /** "This computer" is on (hubs.ts, `LOCAL_HUB`): every agent of it is allowed (0.30.0). Absent while it is off, and
+   * never a hub of `hubs`. */
   every?: true;
   /** Absent while no hub is saved. */
   devices?: HomeDevices;
@@ -154,7 +156,7 @@ export interface HomeParts {
   askers?: readonly Asker[];
   stopped?: readonly string[];
   askerOf?: (agent: string) => Asker | undefined;
-  /** They allowed every agent of this computer (0.30.0). */
+  /** Every agent of this computer is allowed (0.30.0): its hub is on. */
   every?: boolean;
   saved: readonly Pick<KnownAgent, 'fingerprint' | 'name' | 'since' | 'hub'>[];
   hubs: HomeHub[];
@@ -310,12 +312,11 @@ export type HomeAction =
   | { kind: 'homeStopLocal'; agent: string }
   /** Every agent at work in this profile, those of this computer too. */
   | { kind: 'homeStopAll' }
-  /** Switches a hub on or off in this profile (0.20.0). */
+  /** Switches a hub on or off in this profile (0.20.0), this computer's own too (0.31.0): that allows every agent of it,
+   * or takes that back. */
   | { kind: 'homeHub'; hub: string; on: boolean }
   /** `which`: a known agent's key's fingerprint, a tool and folder's `askerId` (pairing.ts), or a name. */
   | { kind: 'homeForget'; what: HomeKnown['kind']; which: string }
-  /** Allows every agent of this computer, or takes that back (0.30.0). */
-  | { kind: 'homeEvery'; on: boolean }
   | { kind: 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
 
@@ -391,7 +392,6 @@ export function homeMessage(message: unknown): HomeMessage | undefined {
       return (what === 'key' || what === 'asker' || what === 'local') && typeof which === 'string'
         ? { kind, what, which }
         : undefined;
-    case 'homeEvery':
     case 'homeCheck':
       return typeof on === 'boolean' ? { kind, on } : undefined;
     case 'homeName':
@@ -437,10 +437,10 @@ export function homePlan(action: HomeAction, state: HomeState): HomeStep[] | Exc
     if (what === 'asker') return [{ forgetAsker: which }];
     return [what === 'key' ? { forgetKey: which } : { forgetLocal: which }];
   }
-  // this browser keeps it itself, whether the relay is there or not
-  if (action.kind === 'homeEvery') return (state.every === true) === action.on ? 'gone' : [{ every: action.on }];
+  // this browser keeps which hubs are on itself, whether the relay is there or not
   if (action.kind === 'homeHub') {
     const { hub, on } = action;
+    if (hub === LOCAL_HUB) return (state.every === true) === on ? 'gone' : [{ every: on }];
     if (!state.hubs.some((each) => each.id === hub && hub !== '' && each.on !== on)) return 'gone';
     // off here first, so that no link of it is taken any more; then each of its pairings ends, as at its Stop
     return [{ hub, on }, ...(on ? [] : stopSteps(pairingsOf(state).filter((each) => each.hub === hub)))];

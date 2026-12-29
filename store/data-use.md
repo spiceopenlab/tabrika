@@ -41,9 +41,11 @@ most 7 days. It never changes one the person chose.
 
 ## The three statements
 
-- **Data is not sold, nor given to others beyond what the store allows:** true of the extension and its program, which send
-  the makers nothing. The person's agent gets what it reads, on the person's Allow.
-- **Data is not used for anything but the single purpose:** true. All of it serves an agent the person allowed.
+- **Data is not sold, nor given to others beyond what the store allows:** true of the extension and its program, which
+  send the makers nothing. The person's agent gets what it reads: one on their computer while This computer is on in
+  Tabrika, as it is after a new install and as the store page says, or on their Allow; one elsewhere on their Allow
+  alone.
+- **Data is not used for anything but the single purpose:** true. All of it serves an agent the person let in.
 - **Data is not used to judge credit or to lend:** true.
 
 ## Privacy policy

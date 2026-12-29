@@ -1635,10 +1635,10 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
 }
 
 /** Rebuilds the icon's menu: Open Tabrika on top (0.19.0), the site access item while Tabrika lacks it, an End item per
- * live pairing with its sites and how many tabs it closes (else a greyed "No agent is paired"), the item that takes
- * back the Allow for every agent of this computer while it stands (0.30.0), a Forget item per tool and folder (0.28.0)
- * and per local agent the person allowed, one per known agent (0.12.0), and the check at Allow's tick box while it shows
- * (0.13.1), as the relay last said it. */
+ * live pairing with its sites and how many tabs it closes (else a greyed "No agent is paired"), the item that switches
+ * This computer off while it is on (0.30.0), a Forget item per tool and folder (0.28.0) and per local agent the person
+ * allowed, one per known agent (0.12.0), and the check at Allow's tick box while it shows (0.13.1), as the relay last
+ * said it. */
 function showMenu(): Promise<void> {
   home.moved(); // the home page and the badge show the same agents
   menuTurn = menuTurn.then(async () => {
@@ -2237,6 +2237,13 @@ async function applyPermissionSteps({ clear, set }: PermissionSteps): Promise<vo
 // ---- the agents on this computer: local-agents.ts ------------------------------------------------------------------
 
 const locals = new LocalNames({ openCard, ownName, mayAnswerIn, send, changed: () => void showMenu() });
+// only a new install: an update or a reload keeps what the person chose, or never did
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason !== 'install') return;
+  locals
+    .installed()
+    .catch((error: unknown) => console.warn('tabrika: a new install keeps asking about agents:', error));
+});
 
 // ---- the first change on each Write site (0.13.0): first-write.ts ----------------------------------------------------
 

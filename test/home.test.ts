@@ -9,11 +9,16 @@ import {
   homeMessage,
   homePlan,
   homeSender,
+  hubChangeOf,
   whichOf,
 } from '../extension/src/home.ts';
-import { askerId, HOME_ITEM, menuItems, type PagePrompt } from '../extension/src/pairing.ts';
+import { LOCAL_HUB } from '../extension/src/hubs.ts';
+import { askerId, EVERY_ITEM, HOME_ITEM, menuItems, type PagePrompt } from '../extension/src/pairing.ts';
 import { AGENT_TAB, events, HOME, ID, OWN_TAB, PAIR, pass, settled, startWorker, type Worker } from './fake-worker.ts';
 import { asking, type Grants, INVOICE, inMinutes, MINUTE, NOW, PAIRINGS, RESEARCH, site, state } from './home-parts.ts';
+
+/** A click on the switch of This computer, the hub of this computer's own agents. */
+const turn = (on: boolean) => ({ kind: 'homeHub', hub: LOCAL_HUB, on }) as const;
 
 // ---- the state -----------------------------------------------------------------------------------------------------
 
@@ -163,13 +168,23 @@ describe('every agent on this computer, on the home page (0.30.0)', () => {
   it('is switched once each way, the relay there or not, by a message of the page alone', () => {
     for (const link of ['up', 'down', 'starting'] as const) {
       const [on, off] = [state({ link, every: true }), state({ link })];
-      assert.deepEqual(homePlan({ kind: 'homeEvery', on: true }, off), [{ every: true }], link);
-      assert.deepEqual(homePlan({ kind: 'homeEvery', on: false }, on), [{ every: false }], link);
-      assert.equal(homePlan({ kind: 'homeEvery', on: true }, on), 'gone', link);
-      assert.equal(homePlan({ kind: 'homeEvery', on: false }, off), 'gone', link);
+      assert.deepEqual(homePlan(turn(true), off), [{ every: true }], link);
+      assert.deepEqual(homePlan(turn(false), on), [{ every: false }], link);
+      assert.equal(homePlan(turn(true), on), 'gone', link);
+      assert.equal(homePlan(turn(false), off), 'gone', link);
     }
-    assert.deepEqual(homeMessage({ kind: 'homeEvery', on: true, more: 1 }), { kind: 'homeEvery', on: true });
-    for (const on of ['true', 1, null, undefined]) assert.equal(homeMessage({ kind: 'homeEvery', on }), undefined);
+    assert.deepEqual(homeMessage({ ...turn(true), more: 1 }), turn(true));
+    for (const on of ['true', 1, null, undefined]) assert.equal(homeMessage({ ...turn(true), on }), undefined);
+  });
+
+  it('is no hub of the relay: in no list, with no devices, and not to be renamed or removed (0.31.0)', () => {
+    const given = state({ every: true });
+    assert.deepEqual([given.hubs, given.devices], [[], undefined]);
+    for (const each of [
+      { kind: 'hubRename', hub: LOCAL_HUB, name: 'Mine' },
+      { kind: 'hubRemove', hub: LOCAL_HUB },
+    ] as const)
+      assert.equal(hubChangeOf(each, given), 'gone', each.kind);
   });
 });
 
@@ -556,15 +571,15 @@ describe('the background with its home page', () => {
 
     const has = async () => ((await worker.ask({ kind: 'home' })) as HomeState).every;
     assert.equal(await has(), undefined);
-    assert.equal(await worker.ask({ kind: 'homeEvery', on: true }), 'done');
+    assert.equal(await worker.ask(turn(true)), 'done');
     await settled();
     assert.deepEqual(answers(), [true, true, undefined, undefined], 'not the stopped one, nor the one for every tab');
     assert.equal(pages(), 4, 'their pages stay');
     assert.deepEqual([await has(), worker.stored.local.localEvery], [true, true]);
-    assert.equal(await worker.ask({ kind: 'homeEvery', on: true }), 'gone');
+    assert.equal(await worker.ask(turn(true)), 'gone');
 
     await worker.closeLink(); // with no relay there, the switch works all the same
-    assert.equal(await worker.ask({ kind: 'homeEvery', on: false }), 'done');
+    assert.equal(await worker.ask(turn(false)), 'done');
     assert.deepEqual([await has(), worker.stored.local.localEvery], [undefined, false]);
     for (const { id, url } of [...worker.tabs]) if (url === PAIR) worker.event('tabs.onRemoved').fire(id, {});
   });
@@ -587,7 +602,7 @@ describe('the background with its home page', () => {
     );
     await worker.list([]);
     await worker.relay({ id: 81, op: 'localAsk', agent: 'tabrika-a', all: false });
-    assert.equal(await worker.ask({ kind: 'homeEvery', on: true }), 'done');
+    assert.equal(await worker.ask(turn(true)), 'done');
     const answer = () => worker.sent.find(({ id }) => id === 81)?.result;
     assert.equal(answer(), undefined, 'no page is there yet to answer');
     opens();
@@ -650,7 +665,7 @@ describe('the background with its home page', () => {
     await worker.list([]);
     for (const agent of ['by-name', 'tabrika-a', 'halted']) assert.equal(await asks(agent), false, agent);
     assert.equal(((await worker.ask({ kind: 'home' })) as HomeState).every, undefined);
-    assert.equal(await worker.ask({ kind: 'homeEvery', on: true }), 'gone', 'it cannot be turned on');
+    assert.equal(await worker.ask(turn(true)), 'gone', 'it cannot be turned on');
     assert.deepEqual([kept(), events(worker, 'localEvery')], [['halted', true], []], 'and nothing is written or told');
 
     await worker.relay({ id: 91, op: 'localAsk', agent: 'tabrika-a', all: false });
@@ -665,7 +680,7 @@ describe('the background with its home page', () => {
     await settled();
     assert.deepEqual(kept(), [[], false]);
     assert.deepEqual([await asks('tabrika-a'), await asks('by-name'), await asks('halted')], [true, false, false]);
-    assert.equal(await worker.ask({ kind: 'homeEvery', on: true }), 'done', 'and then it can be turned on');
+    assert.equal(await worker.ask(turn(true)), 'done', 'and then it can be turned on');
   });
 
   it('offers it no more on a page that was open when that list broke, and its message changes nothing', async () => {
@@ -688,11 +703,97 @@ describe('the background with its home page', () => {
   it('tells the relay each time the switch for every agent of this computer moves, once that is kept', async () => {
     const worker = await startWorker();
     await worker.list([]);
-    for (const on of [true, false]) assert.equal(await worker.ask({ kind: 'homeEvery', on }), 'done');
+    for (const on of [true, false]) assert.equal(await worker.ask(turn(on)), 'done');
     assert.deepEqual(events(worker, 'localEvery'), [
       { event: 'localEvery', on: true },
       { event: 'localEvery', on: false },
     ]);
+  });
+
+  describe('a new install (0.31.0)', () => {
+    const installed = (worker: Worker, reason = 'install'): Promise<void> => {
+      worker.event('runtime.onInstalled').fire({ reason });
+      return settled();
+    };
+    const asks = (worker: Worker) => worker.request({ op: 'localAsk', agent: 'tabrika-a', all: false, ask: false });
+    const every = async (worker: Worker) => ((await worker.ask({ kind: 'home' })) as HomeState).every;
+    const item = (worker: Worker) =>
+      worker.calls.findLast(
+        ({ name, args }) => name === 'contextMenus.create' && (args[0] as { id: string }).id === EVERY_ITEM,
+      );
+
+    it('allows every agent of this computer, with no page, shows it, and switches off as ever', async () => {
+      const worker = await startWorker();
+      await worker.list([]);
+      assert.deepEqual([await every(worker), await asks(worker), item(worker)], [undefined, false, undefined]);
+      await installed(worker);
+      assert.equal(worker.stored.local.localEvery, true);
+      assert.deepEqual([await every(worker), await asks(worker)], [true, true]);
+      assert.ok(item(worker), 'the menu can switch it off');
+      assert.deepEqual(events(worker, 'localEvery'), [], 'the relay refused nobody there yet');
+      assert.equal(await worker.ask(turn(false)), 'done');
+      assert.deepEqual([worker.stored.local.localEvery, await asks(worker)], [false, false]);
+      await installed(worker);
+      assert.equal(worker.stored.local.localEvery, false, 'and a choice made comes before any later word of it');
+    });
+
+    it('an update, a new version of the browser or no word at all leaves what is there: off for who never chose', async () => {
+      for (const kept of [{}, { localEvery: false }, { localEvery: true }]) {
+        const worker = await startWorker({ local: kept });
+        await worker.list([]);
+        for (const reason of ['update', 'chrome_update', 'shared_module_update']) await installed(worker, reason);
+        const { localEvery } = worker.stored.local;
+        assert.deepEqual([localEvery, await every(worker)], [kept.localEvery, kept.localEvery || undefined]);
+        assert.equal(await asks(worker), kept.localEvery === true);
+      }
+    });
+
+    it('changes nothing where anything of these agents is kept already, whatever it is', async () => {
+      const app = { tool: 'Codex', folder: '/w/app' };
+      for (const kept of [
+        { localEvery: false },
+        { localEvery: 'true' },
+        { localAgents: {} },
+        { localAskers: [app] },
+        { localStopped: [] },
+        { localStopped: 'halted' },
+      ]) {
+        const worker = await startWorker({ local: kept });
+        await worker.list([]);
+        await installed(worker);
+        const now = Object.entries(worker.stored.local).filter(([key]) => key.startsWith('local'));
+        assert.deepEqual(Object.fromEntries(now), kept);
+        assert.deepEqual([await every(worker), await asks(worker)], [undefined, false], JSON.stringify(kept));
+      }
+    });
+
+    it('loses and refuses no agent that asks before it is kept', async () => {
+      const worker = await startWorker();
+      await worker.list([]);
+      const pages = () => worker.tabs.filter(({ url }) => url === PAIR).length;
+      const answer = (id: number) => worker.sent.find((each) => each.id === id)?.result;
+      // its page is open when the browser says that this is a new install
+      await worker.relay({ id: 61, op: 'localAsk', agent: 'tabrika-a', all: false });
+      assert.deepEqual([answer(61), pages()], [undefined, 1]);
+      // and this one asks at that very moment
+      worker.event('runtime.onInstalled').fire({ reason: 'install' });
+      await worker.relay({ id: 62, op: 'localAsk', agent: 'tabrika-b', all: false });
+      assert.deepEqual([answer(61), answer(62), pages()], [true, true, 1]);
+    });
+
+    it('goes on asking when it cannot be kept', async () => {
+      const warned = mock.method(console, 'warn', () => {});
+      const worker = await startWorker();
+      await worker.list([]);
+      const { local } = (
+        globalThis as unknown as { chrome: { storage: { local: { set(items: object): Promise<void> } } } }
+      ).chrome.storage;
+      const failing = mock.method(local, 'set', async () => Promise.reject(new Error('no room')));
+      await installed(worker);
+      failing.mock.restore();
+      assert.ok(warned.mock.calls.some(({ arguments: said }) => /new install/.test(String(said[0]))));
+      assert.deepEqual([await every(worker), await asks(worker)], [undefined, false]);
+    });
   });
 
   it('tells the relay which names are stopped when it connects, and nothing when none is', async () => {

@@ -8,10 +8,11 @@ This policy is for the Tabrika browser extension and the Tabrika program it work
 - Contact, for a question or a request: `[contact address]`
 - In force since: `[date]`
 
-**In short:** Tabrika lets AI agents you allow work in your browser. What it reads goes to its own program on your
-computer, and from there to those agents. It sends nothing to the people who make it: no account, no statistics, no
-advertising. Data leaves your computer through Tabrika only when you pair an agent or add a device through a hub you set
-up, and what an agent does with what it reads is up to that agent.
+**In short:** Tabrika lets AI agents work in your browser: those on your computer from the install on, unless you switch
+that off, and one elsewhere only when you allow it. What it reads goes to its own program on your computer, and from
+there to those agents. It sends nothing to the people who make it: no account, no statistics, no advertising. Data
+leaves your computer through Tabrika only when you pair an agent or add a device through a hub you set up, and what an
+agent does with what it reads is up to that agent.
 
 ## What the extension reads
 
@@ -49,9 +50,11 @@ clicks or mouse movements.
 
 - **To Tabrika's program on your computer.** The extension's one connection is to it. The extension opens no connection to
   the network itself.
-- **From the program to the agents you allowed.** An agent on your computer connects to the program on your computer. The
-  browser asks you before it lets a new one in. An agent is a program of its own, and usually sends what it reads to the
-  AI service it works with: its own policy says what happens there. Tabrika neither sees nor limits that.
+- **From the program to the agents you let in.** An agent on your computer connects to the program on your computer.
+  After a new install every agent on your computer is let in, with no click of yours. Switch off This computer on
+  Tabrika's page, and the browser asks you before it lets a new one in. An agent is a program of its own, and usually
+  sends what it reads to the AI service it works with: its own policy says what happens there. Tabrika neither sees nor
+  limits that.
 - **To an agent on another computer, only when you pair one by a link through a hub.** A hub is a server you, or someone
   you trust, set up; Tabrika has none of its own and comes with none. What passes through is encrypted from end to end, so
   the hub cannot read it. The hub sees the internet addresses of both ends, when each connects, and how many bytes pass.
@@ -71,10 +74,10 @@ No data is sold, used for advertising, or used to judge credit.
 
 All of it is on your computer.
 
-- **In the browser profile, by the extension:** the agents, tools and folders you allowed, whether you allowed every agent
-  on this computer, the keys of agents you know, a key of this profile for each hub, the hubs switched on, the devices you
-  added, a name you gave the browser, a random id of this copy, and the rules of each pairing that is live. The page
-  contents an agent reads are not kept there.
+- **In the browser profile, by the extension:** the agents, tools and folders you allowed, whether every agent on this
+  computer is allowed, the keys of agents you know, a key of this profile for each hub, the hubs switched on, the
+  devices you added, a name you gave the browser, a random id of this copy, and the rules of each pairing that is live.
+  The page contents an agent reads are not kept there.
 - **In Tabrika's folder, by the program** (`~/.tabrika`, or `%LOCALAPPDATA%\Tabrika` on Windows): the token agents
   connect with; the browser and the page format each agent uses, with the browser's name; the tool and folder each agent
   said it works for; your pairings, with their sites and end; your hubs and devices; and the files a paired agent sent to
@@ -87,8 +90,8 @@ All of it is on your computer.
 
 - **Stop or Forget an agent,** on Tabrika's page (click its icon) or in the icon's menu: Stop ends its access now, and it
   must ask again; Forget takes back what you allowed. A pairing also ends at the time you chose.
-- **Every agent on this computer at once** is a switch in the settings of the same page, off until you turn it on. Turned
-  off again, each agent that nothing else lets in must ask.
+- **This computer,** the first hub on the same page, lets in every agent on this computer. It is on after a new install; a
+  browser that had Tabrika before 0.31.0 keeps its setting. Switched off, each agent that nothing else lets in must ask.
 - **Remove a hub or a device** on the same page.
 - **Private windows:** the extension works there only if you switch that on for it, on the browser's extensions page. What
   this policy says then holds for them too.

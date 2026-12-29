@@ -32,19 +32,21 @@ tabrika status               # ok, the browsers connected, your agent name
 tabrika open <url>           # opens it in a background tab of yours
 ```
 
+- After a new install nothing asks: every agent on this computer may use the browser, in tabs of its own. The person
+  switches that on or off themselves (**This computer**, on Tabrika's page). Never do it for them, nor press for it.
 - `tabrika: allow <who> in the browser`: the browser asks the person to allow you. Tell them, wait, then run the command
   again. Never click Allow for them. "did not allow" means no, or no click in 2 minutes: ask them before you try again.
 - One Allow covers every session of the same tool (Claude Code or Codex) in the same project folder, helpers too. Run your
   commands from that folder: the browser asks again for another one, and by your name in the home folder or a temporary one.
-  The person may also allow every agent on this computer, and then no folder asks. That is their choice: never press for it.
-- **It asks again while you work in the same folder:** the person stopped you, or took the Allow back. Ask them before you go
-  on, and never take another name to get past it.
+- **It asks again while you work in the same folder:** the person stopped you, or took their word back. Ask them before
+  you go on, and never take another name to get past it.
 - **You cannot read `~/.tabrika`** (`%LOCALAPPDATA%\Tabrika` on Windows), or their browser is on another computer: you need
   a pairing. Read `tabrika --skill pairing` ([references/pairing.md](references/pairing.md)) first.
-- **No Tabrika here**, or they want it in another browser: ask them first, then run `npx --yes tabrika@0.30.0 guide` and
-  follow what it prints. Run the install in the background, as it waits for their clicks, and never make those clicks.
-  Ask before you install any other tool. On Windows never run it as administrator, turn off an antivirus or Smart App
-  Control, unblock files or change the execution policy.
+- **No Tabrika here**, or they want it in another browser: ask them first, then run `npx --yes tabrika@0.31.0 guide` and
+  follow what it prints, its sentence for the person about who may use the browser from then on too. Run the install in
+  the background, as it waits for their clicks, and never make those clicks. Ask before you install any other tool. On
+  Windows never run it as administrator, turn off an antivirus or Smart App Control, unblock files or change the
+  execution policy.
 - **`tabrika: command not found`**: `~/.local/bin/tabrika` on a Mac; `& "$env:LOCALAPPDATA\Tabrika\bin\tabrika.cmd"` in
   PowerShell.
 
