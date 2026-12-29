@@ -35,8 +35,10 @@ export interface HomeAsk {
 }
 
 /** An agent at work: a live pairing, with its sites, its end and those whose first change was allowed; or a local agent
- * with a tab it drives now, which has no pairing (`kept`: the person allowed its name, or its tool and folder, and has
- * not stopped it, so it has a Stop; `asker`, 0.28.0: the tool and folder it works for, when it told them); `hub`, as in `HomeAsk`; `device` (0.22.0): the device that allowed it, by its passkey's id, and its name then. */
+ * with a tab it drives now, which has no pairing (`kept`: the person allowed its name, its tool and folder, or every
+ * agent of this computer, and has not stopped it, so it has a Stop; `asker`, 0.28.0: the tool and folder it works for,
+ * when it told them); `hub`, as in `HomeAsk`; `device` (0.22.0): the device that allowed it, by its passkey's id, and its
+ * name then. */
 export type HomeAgent =
   | {
       kind: 'paired';
@@ -123,6 +125,8 @@ export interface HomeState {
   asks: HomeAsk[];
   working: HomeAgent[];
   known: HomeKnown[];
+  /** The person allowed every agent of this computer (0.30.0); absent while they did not. */
+  every?: true;
   /** Absent while no hub is saved. */
   devices?: HomeDevices;
   adding?: HomeAdding;
@@ -150,6 +154,8 @@ export interface HomeParts {
   askers?: readonly Asker[];
   stopped?: readonly string[];
   askerOf?: (agent: string) => Asker | undefined;
+  /** They allowed every agent of this computer (0.30.0). */
+  every?: boolean;
   saved: readonly Pick<KnownAgent, 'fingerprint' | 'name' | 'since' | 'hub'>[];
   hubs: HomeHub[];
   devices: HomeDevices;
@@ -208,7 +214,7 @@ export function homeState(
   // a pairing that just ended still owns its tabs while they close: its agent is not one of this computer's
   const ofPairings = new Set([...parts.pairings, ...parts.grants].map(({ agent }) => agent));
   const local = up ? [...new Set(parts.atWork)].filter((agent) => !ofPairings.has(agent)).sort(byText) : [];
-  const { askers = [], stopped = [] } = parts;
+  const { askers = [], stopped = [], every = false } = parts;
   const keptLocal = (agent: string): { all: boolean } | undefined =>
     Object.hasOwn(parts.local, agent) ? parts.local[agent] : undefined;
   const known: HomeKnown[] = [
@@ -243,12 +249,13 @@ export function homeState(
           kind: 'local',
           agent,
           all: keptLocal(agent)?.all === true,
-          kept: !stopped.includes(agent) && (byAsker || keptLocal(agent) !== undefined),
+          kept: !stopped.includes(agent) && (every || byAsker || keptLocal(agent) !== undefined),
           ...(asker === undefined ? {} : { asker }),
         };
       }),
     ],
     known: known.sort((a, b) => byText(a.name, b.name) || byText(a.kind, b.kind)),
+    ...(every ? { every: true } : {}),
     ...(hubs.length === 0 ? {} : { devices: parts.devices }),
     ...(parts.adding === undefined ? {} : { adding: parts.adding }),
     browser: { ...(more.typed === '' ? {} : { typed: more.typed }), own: parts.own },
@@ -307,6 +314,8 @@ export type HomeAction =
   | { kind: 'homeHub'; hub: string; on: boolean }
   /** `which`: a known agent's key's fingerprint, a tool and folder's `askerId` (pairing.ts), or a name. */
   | { kind: 'homeForget'; what: HomeKnown['kind']; which: string }
+  /** Allows every agent of this computer, or takes that back (0.30.0). */
+  | { kind: 'homeEvery'; on: boolean }
   | { kind: 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
 
@@ -382,6 +391,7 @@ export function homeMessage(message: unknown): HomeMessage | undefined {
       return (what === 'key' || what === 'asker' || what === 'local') && typeof which === 'string'
         ? { kind, what, which }
         : undefined;
+    case 'homeEvery':
     case 'homeCheck':
       return typeof on === 'boolean' ? { kind, on } : undefined;
     case 'homeName':
@@ -399,6 +409,7 @@ export type HomeStep =
   | { forgetAsker: string }
   | { forgetLocal: string }
   | { stopLocal: string }
+  | { every: boolean }
   | { check: boolean }
   | { hub: string; on: boolean }
   | { name: string };
@@ -426,6 +437,8 @@ export function homePlan(action: HomeAction, state: HomeState): HomeStep[] | Exc
     if (what === 'asker') return [{ forgetAsker: which }];
     return [what === 'key' ? { forgetKey: which } : { forgetLocal: which }];
   }
+  // this browser keeps it itself, whether the relay is there or not
+  if (action.kind === 'homeEvery') return (state.every === true) === action.on ? 'gone' : [{ every: action.on }];
   if (action.kind === 'homeHub') {
     const { hub, on } = action;
     if (!state.hubs.some((each) => each.id === hub && hub !== '' && each.on !== on)) return 'gone';

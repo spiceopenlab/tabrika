@@ -151,8 +151,10 @@ itself. All of it is on one page (0.20.1), with **Settings** behind the link at 
   folder's path under it), and the names you allowed on this computer that are not at work, each with **Forget**. A long
   path is shown without its middle, and **Whole path** opens the rest.
 - **Settings:** a name for this browser (40 characters at most; this page and the phones you added show it, and no phone
-  is told the account your browser is signed in to), the check when you allow an agent, **Hubs** with **Add a hub**, **Rename** and **Remove**, **Phones and
-  other browsers** (0.21.0; [how to add one](meeting-point.md)), and Tabrika's version.
+  is told the account your browser is signed in to), the switch for
+  [every agent on this computer](#every-agent-on-this-computer-one-switch) (0.30.0), the check when you allow an agent,
+  **Hubs** with **Add a hub**, **Rename** and **Remove**, **Phones and other browsers** (0.21.0;
+  [how to add one](meeting-point.md)), and Tabrika's version.
 
 The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
 and what to run, and shows no agent as if it were at work.
@@ -164,10 +166,11 @@ The icon's badge says how many asks wait for you; with none, a dot while an agen
 Agents on your own computer need no pairing, but the browser asks you before it lets a new one in. For Claude Code and
 Codex it asks once for each project folder (0.28.0): the extension opens its own page in a new tab, "Claude Code wants to
 use your browser, in my-app", with the folder's whole path under it, and **Allow** and **Refuse**, which answer a moment
-after the page shows.
+after the page shows. A third button, **Allow every agent on this computer**, ends the questions for all of them
+([below](#every-agent-on-this-computer-one-switch)).
 
 **What Allow covers.** Every session of that tool in that folder, later ones and helper agents too, until you forget it.
-Another tool asks again, and so does another folder.
+Another tool asks again, and so does another folder, unless you allowed every agent.
 
 - _The folder_ is the top folder of the git repository the agent works in, or the folder it works in when there is none. A
   git worktree counts as its main repository. A repository inside another is a folder of its own.
@@ -182,9 +185,10 @@ command again once you clicked. Refuse, or no answer in 2 minutes, refuses that 
 minutes, with no new page. The browser asks one thing at a time: the others wait their turn.
 
 **To take it back.** **Forget**, on Tabrika's page or in its icon's menu (right click), ends every agent of that tool in
-that folder at once, and the next one asks. **Stop**, on Tabrika's page, is for one agent: its next command asks you again,
-by its name, while the others of the folder go on, and a Refuse then is for that agent alone. An agent can take another
-name, and the folder's Allow lets that one in: to keep them all out, choose Forget.
+that folder at once, and the next one asks, unless you allow every agent on this computer. **Stop**, on Tabrika's page, is
+for one agent: its next command asks you again, by its name, while the others of the folder go on, and a Refuse then is for
+that agent alone. An agent can take another name, and the folder's Allow lets that one in: to keep them all out, choose
+Forget, and turn the switch for every agent off if you turned it on.
 
 Each browser profile keeps its own list, with at most 200 tools in a folder: past that, the one unused longest goes, and
 asks again. The names you allowed before 0.28.0 still work, and keep their Forget. An extension older than 0.28.0 asks by
@@ -193,7 +197,26 @@ name.
 Commands that do not drive the browser (`tabrika status`, `tabrika pairings`, `tabrika unpair`, `tabrika stop`, `tabrika
 meeting-point`) ask nothing. `tabrika done` and `tabrika downloads` ask nothing either, and work only for an agent you
 allowed, by its folder or its name, one you stopped since among them (or a live pairing's); for any other they are refused,
-with the reason.
+with the reason. While you allow every agent on this computer, they work for each.
+
+### Every agent on this computer: one switch
+
+If you work in many folders, you can allow them all at once (0.30.0). Click **Allow every agent on this computer** on the
+page of an ask, or turn it on in **Settings** on Tabrika's page. It is off until you do, and each browser profile has its
+own.
+
+**What it gives.** Every program on this computer that uses Tabrika, now and later, may use this browser in tabs of its own,
+whatever its tool, its folder or its name, and you are not asked. The asks that wait are answered with yes, and what you
+refused in the last 10 minutes holds nobody back. [SECURITY.md](../SECURITY.md#what-it-does-not-promise) says what you give
+up by it.
+
+**What still asks.** An agent that wants your own tabs (`TABRIKA_TABS=all`), by its name; and an agent you stopped, until you
+allow that one again. An agent on another computer still needs a link you allow.
+
+**To take it back.** Turn the switch off, or right-click the icon and choose **Stop allowing every agent on this computer**.
+The agents that only the switch let in lose their connection at once, and the next command of each asks you; their tabs stay
+open. Those you allowed by a folder or a name go on. While the switch is on, **Forget** alone does not make a folder ask
+again: turn the switch off too. **Stop** works as before, for that one name.
 
 ## The extension from the browser's store
 

@@ -70,7 +70,9 @@ export interface Operations {
    * later. The extension then answers at once when it keeps those too, and an Allow keeps them in place of the name; a
    * name the person stopped, and one that asks for every tab, is asked and kept by name all the same. With `ask: false`
    * a stopped name is a no, but with `ending` (0.28.0) too, for `/done` and `/downloads`: it may still end its session
-   * and read its downloads. An older relay sends no `ending`, so none of its asks serves a stopped name. */
+   * and read its downloads. An older relay sends no `ending`, so none of its asks serves a stopped name. Once the person
+   * allowed every agent of this computer (0.30.0), the answer is a yes at once for any name they did not stop, whatever
+   * its tool and folder, or with none, but not for one that asks for every tab. */
   localAsk: {
     request: { agent: string; all: boolean; ask?: boolean; ending?: boolean; asker?: Asker };
     result: boolean;
@@ -543,8 +545,15 @@ export type Event =
    * its connections alone, and the extension asks. */
   | { event: 'forgetLocal'; agent: string; stop?: true }
   /** The person chose Forget for a tool in a folder (0.28.0): the relay ends the live connections of every agent it
-   * holds that asker for in this browser profile, and the next one asks. An older relay holds none. */
+   * holds that asker for in this browser profile, and the next one asks, unless the person allows every agent of this
+   * computer (0.30.0). An older relay holds none. */
   | { event: 'forgetAsker'; asker: Asker }
+  /** The person allowed every agent of this computer in this profile (`on`, 0.30.0), which this profile alone keeps: the
+   * relay drops what they refused before, but of an agent they stopped. Or they took it back: the relay ends the live
+   * connections of those nothing else lets in (it asks `localAsk` about each, with `ask: false`), and the next one asks.
+   * An older relay does not know it: it holds a name they refused back for what is left of its 10 minutes, and those
+   * connections go on until they end by themselves; the extension asks about the next one all the same. */
+  | { event: 'localEvery'; on: boolean }
   /** The person chose Forget for a known agent in the icon's menu (0.12.0), `fingerprint` naming its key: the relay ends
    * that key's live pairings and refuses an Allow from a card still open for it. */
   | { event: 'forgetAgent'; fingerprint: string }

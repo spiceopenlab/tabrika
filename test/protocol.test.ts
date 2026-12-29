@@ -64,6 +64,7 @@ const RECORDED: Recorded = {
     'event pairEnd': '950fccbcb942',
     'event forgetLocal': 'b20b43209630',
     'event forgetAsker': '8eff7d4aeb3e',
+    'event localEvery': 'bf62fa96f00a',
     'event forgetAgent': '4c5138d1cc62',
     'event grantHeld': 'a3bb40d6568a',
     'event grantLost': 'd89804717f55',

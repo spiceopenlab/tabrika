@@ -15,7 +15,7 @@ export type Action =
   | { kind: 'homeStopAll' }
   | { kind: 'homeHub'; hub: string; on: boolean }
   | { kind: 'homeForget'; what: 'key' | 'asker' | 'local'; which: string }
-  | { kind: 'homeCheck'; on: boolean }
+  | { kind: 'homeEvery' | 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
 
 /** A button: `off` for an Allow that showed a moment ago, `busy` once it was used. */
@@ -65,6 +65,7 @@ export interface View {
   settings?: {
     typed: string;
     own: string;
+    every: { on: boolean; busy: boolean; text: string };
     check?: { on: boolean; busy: boolean; text: string };
     version: string;
   };

@@ -5,6 +5,20 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.30.0 (2026-12-29)
+
+- **One Allow for every agent on this computer.** If you work in many folders, click **Allow every agent on this computer** on
+  the page of an ask, or turn it on in the settings of Tabrika's page. Every program on this computer that uses Tabrika may
+  then use that browser, in any folder, and you are not asked again. It is off until you turn it on, and each browser profile
+  has its own.
+- **What still asks.** An agent that wants your own tabs, and an agent you stopped. Paired agents keep their link, their sites
+  and their time.
+- **To take it back,** turn the switch off, or right-click the Tabrika icon and choose **Stop allowing every agent on this
+  computer**. The agents that only the switch let in lose their connection at once and must ask; those you allowed by a folder
+  or a name go on.
+- **Know what it gives up:** while it is on, any program running as you that can read Tabrika's token uses the browser, in
+  tabs of its own, with no click of yours ([SECURITY.md](SECURITY.md#what-it-does-not-promise)).
+
 ## 0.29.0 (2026-12-28)
 
 - **Ready for a copy from the Chrome Web Store.** None is published: loading Tabrika's folder stays the way to install it.

@@ -1,8 +1,8 @@
 // Pairing links and the swap that keeps a meeting point's page from loading (0.13.0), the consent page's states, words
 // and choices (a remote link's card, 0.12.0, the card before an agent's first change on a site, 0.13.0, and the check
-// at Allow, 0.13.1, among them), the local agents and the tools in a folder (0.28.0) the person allowed, and the End,
-// Forget and check items of the icon's menu. No browser call here, so the tests run it in Node, and the consent page loads the built file as it is
-// (page/pair-page.ts).
+// at Allow, 0.13.1, among them), the local agents and the tools in a folder (0.28.0) the person allowed, or every agent
+// of this computer at once (0.30.0), and the End, Forget and check items of the icon's menu. No browser call here, so
+// the tests run it in Node, and the consent page loads the built file as it is (page/pair-page.ts).
 import type { Asker, KeyVerdict, OsCheck, PairGrant, PairingItem, PairPrompt, Site } from './protocol.ts';
 
 /** A pairing link of a relay on this computer: `http://127.0.0.1:<port>/pair/<id>#<code>`. */
@@ -214,7 +214,8 @@ export const EMPTY_ITEM = 'tabrika-none';
 /** What the icon's menu says besides the pairings and the local agents: each pairing's open tabs, by pairing id,
  * whether the extension lacks site access On all sites (0.11.0), the known agents, each by its key's fingerprint and
  * the name the person saved it under (0.12.0), and the check at Allow as the relay last said it (0.13.1). `home`: the
- * item that opens the home page goes on top (0.19.0). `askers`: the tools and folders the person allowed (0.28.0). */
+ * item that opens the home page goes on top (0.19.0). `askers`: the tools and folders the person allowed (0.28.0);
+ * `every`: they allowed every agent of this computer (0.30.0). */
 export interface MenuState {
   home?: boolean;
   tabs?: Readonly<Record<string, number>>;
@@ -222,6 +223,7 @@ export interface MenuState {
   known?: readonly { fingerprint: string; name: string }[];
   osCheck?: OsCheck;
   askers?: readonly Asker[];
+  every?: boolean;
 }
 
 /** The menu id of the check at Allow's tick box (0.13.1). */
@@ -252,6 +254,10 @@ const FORGET_PARENT = 'tabrika-forget-all';
 export const ASKER_ITEM = 'tabrika-forget-asker:';
 /** The menu id of a known agent's Forget item (0.12.0): this, then its key's fingerprint. */
 export const KNOWN_ITEM = 'tabrika-forget-key:';
+/** The menu id of the item that takes back the Allow for every agent of this computer (0.30.0), there while it stands. */
+export const EVERY_ITEM = 'tabrika-forget-every';
+/** Its words, which the consent page names once the person gave it. */
+const EVERY_BACK = 'Stop allowing every agent on this computer';
 
 /** The local agent names the person allowed in this profile, each with whether it may see every tab (`tabs=all`). */
 export type LocalAgents = Record<string, { all: boolean }>;
@@ -360,9 +366,10 @@ export function shortPath(folder: string, max: number): string {
 export const askerName = ({ tool, folder }: Asker): string => `${tool} in ${folderName(folder)}`;
 
 /** The icon menu's items: the home page's (0.19.0), the site access item while the extension lacks it, one End per
- * pairing, soonest end first, or a greyed "No agent is paired", then one Forget per tool and folder the person allowed
- * (0.28.0), one per local agent they allowed, by name, and one per known agent, by name (0.12.0), and last the check at
- * Allow's tick box while it shows (0.13.1). Past Chrome's limit of 6 at the top, a kind goes under one parent item. */
+ * pairing, soonest end first, or a greyed "No agent is paired", then the one that takes back the Allow for every
+ * agent of this computer while it stands (0.30.0), one Forget per tool and folder they allowed (0.28.0), one per
+ * local agent they allowed, by name, and one per known agent, by name (0.12.0), and last the check at Allow's tick box
+ * while it shows (0.13.1). Past Chrome's limit of 6 at the top, a kind goes under one parent item. */
 export function menuItems(
   list: readonly PairingItem[],
   local: LocalAgents,
@@ -378,9 +385,11 @@ export function menuItems(
   ];
   const check = osCheckItem(state.osCheck);
   const left = TOP_LEVEL_LIMIT - fixed.length - (check === undefined ? 0 : 1);
+  const every = state.every === true;
+  const here = [...(every ? [{ id: EVERY_ITEM, title: EVERY_BACK }] : []), ...askerItems(state.askers ?? [], every)];
   return [
     ...fixed,
-    ...pairingItems(list, askerItems(state.askers ?? []), local, state.known ?? [], now, state.tabs ?? {}, left),
+    ...pairingItems(list, here, local, state.known ?? [], now, state.tabs ?? {}, left),
     ...(check === undefined ? [] : [check]),
   ];
 }
@@ -388,7 +397,7 @@ export function menuItems(
 /** The End and Forget items within `limit` at the top. */
 function pairingItems(
   list: readonly PairingItem[],
-  askers: readonly MenuItem[],
+  here: readonly MenuItem[],
   local: LocalAgents,
   known: readonly { fingerprint: string; name: string }[],
   now: Date,
@@ -397,7 +406,7 @@ function pairingItems(
 ): MenuItem[] {
   const ends = flatEnds(list, now, tabs);
   const forgets = [
-    ...askers,
+    ...here,
     ...Object.keys(local)
       .sort()
       .map((agent) => ({
@@ -424,8 +433,8 @@ function pairingItems(
 }
 
 /** The Forget items of the tools and folders the person allowed (0.28.0), by name, the whole path beside a name two of
- * them have. */
-function askerItems(askers: readonly Asker[]): MenuItem[] {
+ * them have. One forgotten while they allow every agent of this computer (`every`) does not ask again until they do not. */
+function askerItems(askers: readonly Asker[], every: boolean): MenuItem[] {
   const names = askers.map(askerName);
   return askers
     .map((asker, at) => {
@@ -434,7 +443,10 @@ function askerItems(askers: readonly Asker[]): MenuItem[] {
       return { id: `${ASKER_ITEM}${askerId(asker)}`, name: twice ? `${name} (${shownPath(asker.folder)})` : name };
     })
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    .map(({ id, name }) => ({ id, title: `Forget ${name}: it asks again before it uses this browser` }));
+    .map(({ id, name }) => ({
+      id,
+      title: `Forget ${name}${every ? '' : ': it asks again before it uses this browser'}`,
+    }));
 }
 
 /** The End items, soonest end first, none under a parent: "End my-agent: crm.example.com (read), mail.example.com
@@ -762,9 +774,11 @@ export type PageShown = Exclude<PairPrompt['state'], Retired> | 'loading' | 'sen
  * on a card with a name field, the names this profile saved already, whose look-alikes the field refuses (`taken`);
  * while the tick of 0.19.0 is offered, whether the check at Allow is on (`osCheck`); once allowed, the sites whose
  * second question the person's own tick skips (`skipped`), and those whose first change they answered since
- * (`answered`, 0.23.0); and, for a link the relay never heard of (`unknown`), the hub it is of, which is off in this
- * profile (`hubOff`, 0.20.0), in words of one bounded line. */
+ * (`answered`, 0.23.0); for a link the relay never heard of (`unknown`), the hub it is of, which is off in this
+ * profile (`hubOff`, 0.20.0), in words of one bounded line; and, on a local agent's ask (0.30.0), whether the page may
+ * offer to allow every agent of this computer (`every`: `offered`), and that this is what let the agent in (`given`). */
 export type PagePrompt = PairPrompt & {
+  every?: 'offered' | 'given';
   taken?: string[];
   osCheck?: boolean;
   skipped?: string[];
@@ -999,6 +1013,7 @@ export function choose(model: PageModel, change: PageChange): PageModel {
  * typed and a new agent's name), a typed code to check, "This is a different agent", or Cancel. */
 export type PageMessage =
   | { kind: 'pairAnswer'; allow: boolean; grant?: PairGrant; typed?: string; name?: string }
+  | { kind: 'pairEvery' }
   | { kind: 'pairCode'; typed: string }
   | { kind: 'pairDifferent' }
   | { kind: 'pairCancel' }
@@ -1058,6 +1073,13 @@ export function onAllow(model: PageModel): PageStep {
   if (!CARD_OPEN.includes(shown) || prompt === undefined) return { model };
   const answer = cardAllow(model, prompt);
   return answer === undefined ? { model } : sending(model, { kind: 'pairAnswer', allow: true, ...answer });
+}
+
+/** "Allow every agent on this computer" (0.30.0), on a local agent's ask whose page offers it: it goes once, as Allow. */
+export function onEvery(model: PageModel): PageStep {
+  return model.shown === 'local' && model.prompt?.every === 'offered'
+    ? sending(model, { kind: 'pairEvery' })
+    : { model };
 }
 
 /** Refuse: the answer goes once, and the page waits for how the link ended. */
@@ -1147,6 +1169,9 @@ export interface PageView {
   status?: string;
   allow?: string;
   refuse?: string;
+  /** The button that allows every agent of this computer (0.30.0), on a local agent's ask, and what it gives. It turns on
+   * and off with Allow. */
+  every?: { press: string; text: string };
   /** "This is a different agent", on a look-alike name's red card. */
   different?: string;
   cancel?: boolean;
@@ -1491,8 +1516,11 @@ export function pageView(model: PageModel, now = new Date()): PageView {
     const written = change(site);
     if (written !== undefined) return written;
   }
+  // the button beside a local agent's Allow (0.30.0), and how the page ends once it was clicked, here or on another page
+  const offering = (view: PageView): PageView => (prompt?.every === 'offered' ? { ...view, every: EVERY } : view);
+  if (model.shown === 'allowed' && prompt?.every === 'given') return everyView(browser);
   const asked = local && prompt?.asker !== undefined ? askerView(model.shown, prompt.asker, browser) : undefined;
-  if (asked !== undefined) return model.shown === 'local' ? armed(asking(asked)) : asked;
+  if (asked !== undefined) return model.shown === 'local' ? armed(offering(asking(asked))) : asked;
   switch (model.shown) {
     case 'loading':
       return said('Checking this link…', '');
@@ -1546,11 +1574,13 @@ export function pageView(model: PageModel, now = new Date()): PageView {
           );
     case 'local':
       return armed(
-        asking(
-          said(
-            `A program on this computer wants to use your browser as ${agent}`,
-            'Allow only if you started it yourself. Refuse, or closing this tab, gives it nothing; with no answer in 2 ' +
-              'minutes it gets nothing either.',
+        offering(
+          asking(
+            said(
+              `A program on this computer wants to use your browser as ${agent}`,
+              'Allow only if you started it yourself. Refuse, or closing this tab, gives it nothing; with no answer in 2 ' +
+                'minutes it gets nothing either.',
+            ),
           ),
         ),
       );
@@ -1651,7 +1681,7 @@ function askerView(shown: PageShown, asker: Asker, browser: string): PageView | 
     case 'allowed':
       return view(
         `${tool} can now use ${browser}, in ${name}`,
-        `No ${tool} session asks again in this folder. To have them ask again, right-click the Tabrika icon and choose ` +
+        `No ${tool} session asks again in this folder. To take that back, right-click the Tabrika icon and choose ` +
           `Forget ${askerName(asker)}. You can close this tab.`,
       );
     case 'refused':
@@ -1669,6 +1699,25 @@ function askerView(shown: PageShown, asker: Asker, browser: string): PageView | 
     default:
       return undefined;
   }
+}
+
+/** The words of the one Allow for every agent of this computer (0.30.0): its button, and all that it gives. */
+const EVERY_PRESS = 'Allow every agent on this computer';
+const EVERY = {
+  press: EVERY_PRESS,
+  text:
+    `"${EVERY_PRESS}" lets in every program on this computer that uses Tabrika, now and later, in any folder, without ` +
+    'asking you again. It never covers your own tabs, and an agent you stopped still asks.',
+};
+
+/** The page of a local agent let in by it. */
+function everyView(browser: string): PageView {
+  return said(
+    `Every agent on this computer can now use ${browser}`,
+    'In any folder, without asking you again, but never your own tabs. An agent you stopped still asks. To turn this ' +
+      `off, click the Tabrika icon and open Settings, or right-click the icon and choose ${EVERY_BACK}. You can close ` +
+      'this tab.',
+  );
 }
 
 /** A link of a hub the person saved and that is off in this profile (0.20.0). */

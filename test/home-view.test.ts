@@ -282,6 +282,35 @@ describe('the home page', () => {
     assert.equal(settings(shown(state({ osCheck: undefined }))).settings?.check, undefined);
   });
 
+  it('the switch for every agent of this computer is there with the relay or without it, and says what it gives', () => {
+    for (const link of ['up', 'down'] as const) {
+      const off = shown(state({ link }));
+      const given = settings(off).settings?.every;
+      assert.deepEqual([given?.on, given?.busy], [false, false], link);
+      assert.match(
+        given?.text ?? '',
+        /in any folder, without asking you again.*never covers your own tabs, and an agent you stopped still asks/,
+      );
+      const { model, send } = homePress(off, { kind: 'homeEvery', on: true }, NOW);
+      assert.deepEqual(send, { kind: 'homeEvery', on: true });
+      const waits = settings(model).settings?.every;
+      assert.deepEqual([waits?.on, waits?.busy], [false, true], 'it moves once the browser keeps it');
+      assert.equal(homePress(model, { kind: 'homeEvery', on: true }, NOW).send, undefined, 'one click');
+      const done = homePressed(
+        homeRead(model, state({ link, every: true }), NOW),
+        { kind: 'homeEvery', on: true },
+        'done',
+      );
+      const now = settings(done).settings?.every;
+      assert.deepEqual([now?.on, now?.busy], [true, false]);
+      assert.match(done.said, /Every agent on this computer is allowed\./);
+      assert.match(
+        homeRead(done, state({ link }), NOW).said,
+        /Every agent is no longer allowed\. Those you allowed by a folder or a name still are\./,
+      );
+    }
+  });
+
   it('30 agents and 20 sites: each agent has its row and its own Stop, and each site is named', () => {
     const sites = Array.from({ length: 20 }, (_, at) => site(`site-${at}.example.com`, at % 2 === 0));
     const pairings = Array.from({ length: 30 }, (_, at) => ({

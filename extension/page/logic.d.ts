@@ -87,6 +87,7 @@ export interface View {
   status?: string;
   allow?: string;
   refuse?: string;
+  every?: { press: string; text: string };
   different?: string;
   cancel?: boolean;
   hub?: string;
@@ -112,6 +113,7 @@ export interface Logic {
   choose(model: Model, change: Change): Model;
   onAllow(model: Model): Step;
   onRefuse(model: Model): Step;
+  onEvery(model: Model): Step;
   onCancel(model: Model): Step;
   onCode(model: Model, text: string): Step;
   onDifferent(model: Model): Step;

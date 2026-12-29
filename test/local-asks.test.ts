@@ -1,11 +1,13 @@
 // Who is asked again (0.28.0): the relay's rule (src/relay/local-asks.ts) and the extension's (extension/src/
 // local-agents.ts) together, the extension's own worker on the relay's own socket. One Allow serves every agent of a tool
 // in a folder, and nothing else: each way round it opens the person's browser without a click, so each is a case here.
+// So is each way round the one Allow for every agent of this computer (0.30.0): on by the person's own click alone.
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import type { Asker, PairPrompt } from '../extension/src/protocol.ts';
+import type { PagePrompt } from '../extension/src/pairing.ts';
+import type { Asker } from '../extension/src/protocol.ts';
 import { encodeFrame, FrameReader } from '../src/relay/frames.ts';
 import { Relay } from '../src/relay/relay.ts';
 import { AGENT_TAB, events, ID, PAIR, settled, startWorker, type Worker } from './fake-worker.ts';
@@ -33,6 +35,8 @@ const MINUTE = 60_000;
 class Profile {
   readonly worker: Worker;
   private readonly socket: Socket;
+  /** The tabs a debugger is on, as the browser says. */
+  targets: object[] = [];
   /** How many asks about local agents came. */
   asks = 0;
   /** The answers kept back until there are `count`, to reach the relay in one read. */
@@ -73,11 +77,14 @@ class Profile {
   static async open(relay: TestRelay, kept: Record<string, unknown> = {}, version = '0.28.0'): Promise<Profile> {
     const owners = { [AGENT_TAB.id]: { agent: 'tabrika-a', groupId: AGENT_TAB.groupId } };
     const target = { id: 'T7', type: 'page', tabId: AGENT_TAB.id, url: AGENT_TAB.url, title: '', attached: true };
+    const targets: object[] = [target];
     const worker = await startWorker(
       { local: { owners, ...kept } },
-      { 'runtime.getManifest': () => ({ version }), 'debugger.getTargets': async () => [target] },
+      { 'runtime.getManifest': () => ({ version }), 'debugger.getTargets': async () => [...targets] },
     );
-    return Profile.join(relay, worker);
+    const profile = await Profile.join(relay, worker);
+    profile.targets = targets;
+    return profile;
   }
 
   private static async join(relay: TestRelay, worker: Worker): Promise<Profile> {
@@ -96,12 +103,22 @@ class Profile {
   private from = (tab: number) => ({ id: ID, url: PAIR, frameId: 0, tab: { id: tab } });
 
   /** What an ask's page shows. */
-  shows(tab = this.pages.at(-1) ?? 0): Promise<PairPrompt> {
-    return this.worker.ask({ kind: 'pairPrompt' }, this.from(tab)) as Promise<PairPrompt>;
+  shows(tab = this.pages.at(-1) ?? 0): Promise<PagePrompt> {
+    return this.worker.ask({ kind: 'pairPrompt' }, this.from(tab)) as Promise<PagePrompt>;
   }
 
   clicks(allow: boolean, tab = this.pages.at(-1) ?? 0): Promise<unknown> {
     return this.worker.ask({ kind: 'pairAnswer', allow }, this.from(tab));
+  }
+
+  /** A click on "Allow every agent on this computer", on an ask's page. */
+  clicksEvery(tab = this.pages.at(-1) ?? 0): Promise<unknown> {
+    return this.worker.ask({ kind: 'pairEvery' }, this.from(tab));
+  }
+
+  /** Whether this profile allows every agent of this computer, as it is kept. */
+  get every(): unknown {
+    return this.worker.stored.local.localEvery;
   }
 
   /** What this profile keeps of the agents on this computer. */
@@ -280,7 +297,7 @@ describe('once per tool and folder, the relay and the extension together', () =>
       const closed = ended(client);
       const told = await tell(relay, 'tabrika-a', next);
       assert.deepEqual([told.status, told.body], [200, { ended: 1 }]);
-      assert.match(await closed, /works for another tool or folder now/);
+      assert.match(await closed, /works for another tool or folder now; its next connection is checked again/);
       const before = profile.pages.length;
       assert.equal(await works('tabrika-a', next), 503);
       assert.equal(profile.pages.length, before + 1, 'asked');
@@ -443,6 +460,245 @@ describe('once per tool and folder, the relay and the extension together', () =>
     await start({ localStopped: 'tabrika-a', localAgents: { 'tabrika-a': { all: false } }, localAskers: [CLAUDE] });
     assert.equal(await works('tabrika-a', CLAUDE), 503);
     assert.equal(profile.pages.length, 1);
+  });
+
+  describe('every agent on this computer (0.30.0)', () => {
+    const HOME_FOLDER: Asker = { tool: 'Codex', folder: '/Users/someone' };
+    const BACK = /^Stop allowing every agent on this computer$/;
+    const home = (on: boolean): Promise<unknown> => profile.worker.ask({ kind: 'homeEvery', on });
+
+    it('serves any tool, folder and name, or none, from the click on, with no page', async () => {
+      await start({}, '0.30.0');
+      assert.equal(await works('tabrika-a', CLAUDE), 503);
+      assert.equal((await profile.shows()).every, 'offered');
+      const waits = knock(relay, 'tabrika-a');
+      await settled();
+      assert.equal(await profile.clicksEvery(), true);
+      const first = await waits;
+      assert.ok(typeof first !== 'number', 'the click answers the ask it was on');
+      clients.push(first);
+      const { state, every } = await profile.shows();
+      assert.deepEqual([state, every, profile.every], ['allowed', 'given', true]);
+      assert.deepEqual(profile.kept, { names: {}, askers: [], stopped: [] }, 'neither the folder nor the name is kept');
+      for (const [agent, asker] of [
+        ['tabrika-a', OTHER],
+        ['tabrika-b', CLAUDE],
+        ['codex-a', HOME_FOLDER],
+        ['some-script', null],
+      ] as const)
+        await served(agent, asker);
+      assert.equal(profile.pages.length, 1, 'no page for any of them');
+    });
+
+    it("still asks about the person's own tabs, by name, on a page with no such click", async () => {
+      await start({ localEvery: true }, '0.30.0');
+      await served('tabrika-a', CLAUDE);
+      assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 503);
+      const { state, agent, every } = await profile.shows();
+      assert.deepEqual([state, agent, every], ['local-all', 'tabrika-a', undefined]);
+      assert.equal(await profile.clicksEvery(), false, 'nor does its message count there');
+      assert.equal((await profile.shows()).state, 'local-all');
+      await profile.clicks(false);
+      await settled();
+      assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 403);
+      await served('tabrika-a', CLAUDE); // its own tabs still are
+    });
+
+    it('still asks about an agent the person stopped, before or since, and its own Allow works as before', async () => {
+      await start({ localEvery: true, localStopped: ['halted'] }, '0.30.0');
+      const [agent, other] = [await served('tabrika-a', CLAUDE), await served('tabrika-b', CLAUDE)];
+      const closed = ended(agent);
+      await stopIn(profile, 'tabrika-a'); // it has a Stop, though nothing else is kept of it
+      assert.match(await closed, /the person stopped tabrika-a.*; it asks again/);
+      assert.ok(await other.run('Target.getTargets'), 'the others go on');
+      for (const [name, asker] of [
+        ['tabrika-a', CLAUDE],
+        ['halted', null],
+      ] as const) {
+        const before = profile.pages.length;
+        assert.equal(await works(name, asker), 503, name);
+        assert.equal(profile.pages.length, before + 1, `a page for ${name}`);
+        const shown = await profile.shows();
+        assert.deepEqual([shown.agent, shown.asker, shown.every], [name, undefined, undefined]);
+        assert.equal(await profile.clicksEvery(), false);
+        assert.equal(await home(true), 'gone', 'it is on already');
+        assert.equal((await profile.shows()).state, 'local', 'and still waits');
+        await profile.clicks(false);
+        await settled();
+        assert.equal(await works(name, asker), 403, 'a Refuse of one that was stopped holds');
+      }
+      now += 10 * MINUTE;
+      await allows('halted', null);
+      await served('halted', null);
+      assert.deepEqual(profile.kept, { names: { halted: { all: false } }, askers: [], stopped: ['tabrika-a'] });
+    });
+
+    it('turned on, answers what waits behind another ask, and holds nobody back for what was refused before', async () => {
+      await start({ localStopped: ['halted'] }, '0.30.0');
+      for (const [agent, asker, query] of [
+        ['some-script', null, ''],
+        ['tabrika-a', CLAUDE, ''],
+        ['halted', null, ''],
+        ['tabrika-z', OTHER, '?tabs=all'],
+      ] as const) {
+        assert.equal(await works(agent, asker, query), 503, agent);
+        await profile.clicks(false);
+        await settled();
+        assert.equal(await works(agent, asker, query), 403, agent);
+      }
+      assert.equal(await works('tabrika-y', OTHER, '?tabs=all'), 503, 'its page is open');
+      assert.equal(await works('codex-a', CODEX), 503, 'and this one waits behind it');
+      const pages = profile.pages.length;
+      assert.equal(await home(true), 'done');
+      await settled();
+      const word = async (agent: string): Promise<unknown> => {
+        const { body } = await call(relay, `/status?agent=${agent}`, { headers: AUTH });
+        return (body as { agent: { word?: { own?: unknown } } }).agent.word?.own;
+      };
+      assert.deepEqual([await word('some-script'), await word('halted')], [undefined, 'refused']);
+      await served('some-script', null);
+      await served('tabrika-a', CLAUDE);
+      await served('codex-a', CODEX);
+      assert.equal(await works('halted', null), 403, 'but one they stopped');
+      assert.equal(await works('tabrika-z', OTHER, '?tabs=all'), 403, 'and every tab');
+      assert.equal((await profile.shows()).state, 'local-all', 'whose page still waits');
+      assert.equal(profile.pages.length, pages);
+    });
+
+    it('turned off, ends those it alone let in, and no other, and the next one asks', async () => {
+      const kept = { localAskers: [CLAUDE], localAgents: { 'by-name': { all: false } } };
+      await start({ ...kept, localEvery: true }, '0.30.0');
+      const others = [await served('tabrika-a', CLAUDE), await served('by-name', OTHER)];
+      const alone = [await served('tabrika-b', OTHER), await served('some-script', null)];
+      const closed = Promise.all(alone.map(ended));
+      await profile.menu(BACK);
+      for (const why of await closed)
+        assert.match(why, /no longer allows every agent on this computer.*; it asks again/);
+      for (const other of others) assert.ok(await other.run('Target.getTargets'), 'goes on');
+      assert.equal(profile.every, false);
+      assert.equal(await home(false), 'gone', 'it is off already');
+      assert.equal(await works('tabrika-b', OTHER), 503);
+      assert.deepEqual([profile.pages.length, (await profile.shows()).asker], [1, OTHER], 'asked, as before');
+      await served('tabrika-c', CLAUDE);
+    });
+
+    it('goes on for a tool in a folder the person forgets, whose agents are told no more than that', async () => {
+      await start({ localAskers: [CLAUDE], localEvery: true }, '0.30.0');
+      const closed = ended(await served('tabrika-a', CLAUDE));
+      await profile.menu(/^Forget Claude Code in app$/);
+      const why = await closed;
+      assert.match(why, /the person forgot Claude Code in app/);
+      assert.doesNotMatch(why, /asks again/);
+      assert.deepEqual(profile.kept.askers, []);
+      await served('tabrika-a', CLAUDE);
+      assert.equal(profile.pages.length, 0);
+    });
+
+    it('counts for nothing on the page of an agent stopped since, whatever that page still shows', async () => {
+      await start({}, '0.30.0');
+      assert.equal(await works('codex-a', CODEX), 503);
+      profile.worker.stored.local.localStopped = ['codex-a'];
+      assert.equal((await profile.shows()).every, 'offered');
+      assert.equal(await profile.clicksEvery(), false);
+      assert.deepEqual([(await profile.shows()).state, profile.every], ['local', undefined]);
+      const other = { op: 'localAsk', agent: 'some-script', all: false, ask: false };
+      assert.equal(await profile.worker.request(other), false, 'and nobody is let in');
+    });
+
+    it('serves nobody on an answer from before it was turned off', async () => {
+      await start({ localEvery: true }, '0.30.0');
+      const working = await served('some-script', null);
+      const closed = ended(working);
+      assert.equal((await tell(relay, 'tabrika-a', CLAUDE)).status, 200);
+      const { asks } = profile;
+      profile.holdsAnswers(2); // its yes reaches the relay after the switch did, with the word on the one at work
+      const waits = knock(relay, 'tabrika-a');
+      await until(() => profile.asks > asks || undefined, 'its ask');
+      assert.equal(await home(false), 'done');
+      assert.equal(await waits, 503);
+      await closed;
+      assert.equal(profile.pages.length, 0, 'the yes was from before');
+      assert.equal(await works('tabrika-a', CLAUDE), 503);
+      assert.equal(profile.pages.length, 1, 'and now they are asked');
+    });
+
+    it('is turned on by no web page, no other extension, and no tab an agent drives', async () => {
+      await start({}, '0.30.0');
+      assert.equal(await works('tabrika-a', CLAUDE), 503);
+      const { worker } = profile;
+      const [page = 0] = profile.pages;
+      const tab = { id: page };
+      const homePage = PAIR.replace('pair.html', 'home.html');
+      const forged = [
+        { id: ID, url: 'https://evil.example/page/pair.html', frameId: 0, tab },
+        { id: 'another', url: PAIR, frameId: 0, tab },
+        { id: ID, url: PAIR, frameId: 3, tab },
+        { id: ID, url: homePage, frameId: 0, tab },
+      ];
+      for (const sender of forged)
+        assert.equal(await worker.ask({ kind: 'pairEvery' }, sender), 'dropped', JSON.stringify(sender));
+      for (const sender of [...forged.slice(0, 3), { id: ID, url: PAIR, frameId: 0, tab }])
+        assert.equal(await worker.ask({ kind: 'homeEvery', on: true }, sender), 'dropped', JSON.stringify(sender));
+      for (const on of ['true', 1, undefined]) assert.equal(await worker.ask({ kind: 'homeEvery', on }), 'dropped');
+      // the tab of the ask's own page, and one of the home page's, once an agent holds them or a debugger is on them
+      const own = worker.tabs.find(({ id }) => id === page);
+      assert.ok(own);
+      worker.tabs.push({ id: 90, groupId: -1, windowId: 1, url: homePage });
+      const inTab = { id: ID, url: homePage, frameId: 0, tab: { id: 90 } };
+      const tried = async (how: string): Promise<void> => {
+        assert.equal(await profile.clicksEvery(page), false, how);
+        assert.notEqual(await worker.ask({ kind: 'homeEvery', on: true }, inTab), 'done', how);
+      };
+      const { owners } = worker.stored.local;
+      const agent = { agent: 'tabrika-a', groupId: AGENT_TAB.groupId };
+      const groups = (groupId: number) => {
+        for (const each of [own, worker.tabs.at(-1)]) if (each !== undefined) each.groupId = groupId;
+      };
+      worker.stored.local.owners = { ...(owners as object), [page]: agent, 90: agent };
+      groups(AGENT_TAB.groupId);
+      await tried('in its own tab');
+      worker.stored.local.owners = owners;
+      groups(-1);
+      profile.targets.push({ tabId: page, attached: true }, { tabId: 90, attached: true });
+      await tried('debugged');
+      profile.targets.splice(-2);
+      assert.equal(profile.every ?? false, false);
+      assert.equal((await profile.shows()).state, 'local', 'and the ask still waits');
+      assert.equal(await profile.clicksEvery(page), true, "the person's own click does");
+    });
+
+    it('is off for anything kept but the very word, and for everyone when whom they stopped cannot be read', async () => {
+      await start({}, '0.30.0');
+      const { local } = profile.worker.stored;
+      const asks = () => profile.worker.request({ op: 'localAsk', agent: 'tabrika-a', all: false, ask: false });
+      for (const kept of ['true', 1, {}, [true], null]) {
+        local.localEvery = kept;
+        assert.equal(await asks(), false, JSON.stringify(kept));
+      }
+      local.localEvery = true;
+      assert.equal(await asks(), true, 'and a relay older than 0.30.0 is answered all the same');
+      local.localStopped = 'halted';
+      assert.equal(await works('tabrika-a', CLAUDE), 503);
+      assert.equal(profile.pages.length, 1);
+    });
+
+    it('leaves an extension older than 0.30.0 as it was: a name the person refused is held back, unasked', async () => {
+      await start();
+      await profile.close();
+      await until(() => relay.relay.browserNames().length === 0 || undefined, 'the browser gone');
+      const older = await FakeExtension.connect(relay.config.socketPath, 'Google Chrome', '0.29.0');
+      try {
+        await until(() => relay.relay.browserNames().length > 0, 'the older one');
+        older.localAnswer = false;
+        assert.equal(await works('some-script', null), 403);
+        older.localAnswer = true;
+        const { length } = older.sent('localAsk');
+        assert.equal(await works('some-script', null), 403);
+        assert.equal(older.sent('localAsk').length, length);
+      } finally {
+        older.close();
+      }
+    });
   });
 
   it('tells an older extension nothing of it, and asks it by name', async () => {

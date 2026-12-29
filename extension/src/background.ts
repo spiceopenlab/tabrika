@@ -75,6 +75,7 @@ import {
   askOf,
   cardAllowed,
   cardOpen,
+  EVERY_ITEM,
   endedBy,
   forgotAsker,
   forgotBy,
@@ -1354,6 +1355,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
     void answered.then(reply, () => reply(false));
     return true;
   }
+  if (kind === 'pairEvery') {
+    void locals.answerEvery(tabId).then(reply, () => reply(false));
+    return true;
+  }
   if (kind === 'pairCode' && typeof typed === 'string') {
     void pairCode(tabId, typed).then(reply, () => reply(false));
     return true;
@@ -1630,21 +1635,22 @@ function showPairings(list: readonly PairingItem[]): Promise<void> {
 }
 
 /** Rebuilds the icon's menu: Open Tabrika on top (0.19.0), the site access item while Tabrika lacks it, an End item per
- * live pairing with its sites and how many tabs it closes (else a greyed "No agent is paired"), a Forget item per tool
- * and folder (0.28.0) and per local agent the person allowed, one per known agent (0.12.0), and the check at Allow's tick box while it shows (0.13.1), as
- * the relay last said it. */
+ * live pairing with its sites and how many tabs it closes (else a greyed "No agent is paired"), the item that takes
+ * back the Allow for every agent of this computer while it stands (0.30.0), a Forget item per tool and folder (0.28.0)
+ * and per local agent the person allowed, one per known agent (0.12.0), and the check at Allow's tick box while it shows
+ * (0.13.1), as the relay last said it. */
 function showMenu(): Promise<void> {
   home.moved(); // the home page and the badge show the same agents
   menuTurn = menuTurn.then(async () => {
     try {
-      const { names: local, askers } = await locals.read().catch(() => NONE_KEPT);
+      const { names: local, askers, every } = await locals.read().catch(() => NONE_KEPT);
       const tabs = await tabCounts().catch((): Record<string, number> => ({}));
       const known = (await listAgents(agentStore).catch((): KnownAgent[] => [])).map(({ fingerprint, name }) => ({
         fingerprint,
         name,
       }));
       const noAccess = hostAccess === false;
-      const state = { home: true, tabs, noAccess, known, askers, ...(osCheck === undefined ? {} : { osCheck }) };
+      const state = { home: true, tabs, noAccess, known, askers, every, ...(osCheck === undefined ? {} : { osCheck }) };
       await chrome.contextMenus.removeAll();
       for (const { id, title, parentId, enabled, type, checked } of menuItems(livePairings, local, new Date(), state)) {
         chrome.contextMenus.create({
@@ -1702,6 +1708,7 @@ chrome.contextMenus.onClicked.addListener(({ menuItemId, checked }) => {
   if (agent !== undefined) locals.forget(agent).catch(notForgotten);
   const asker = forgotAsker(menuItemId);
   if (asker !== undefined) locals.forgetAsker(asker).catch(notForgotten);
+  if (menuItemId === EVERY_ITEM) locals.allowEvery(false).catch(notForgotten);
   const fingerprint = forgotKey(menuItemId);
   if (fingerprint !== undefined) forgetKnown(fingerprint).catch(notForgotten);
 });
@@ -2290,6 +2297,7 @@ async function homeParts(): Promise<HomeParts> {
     askers: local.askers,
     stopped: local.stopped,
     askerOf: (agent) => locals.askerOf(agent),
+    every: local.every,
     saved,
     hubs: list,
     devices: added,
@@ -2319,6 +2327,7 @@ async function homeStep(step: Exclude<HomeStep, { name: string }>): Promise<bool
   else if ('forgetLocal' in step) await locals.forget(step.forgetLocal);
   else if ('forgetAsker' in step) await locals.forgetAsker(step.forgetAsker);
   else if ('stopLocal' in step) await locals.stop(step.stopLocal);
+  else if ('every' in step) return locals.allowEvery(step.every);
   else switchCheck(step.check);
   return true;
 }

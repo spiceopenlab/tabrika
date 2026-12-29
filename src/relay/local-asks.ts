@@ -5,6 +5,8 @@
 // They are asked about the tool and the folder the agent told last (0.28.0), so one Allow serves every session of that
 // tool there, and one Refuse holds them all back. They are asked about its name in every other case: it told none, it
 // wants the person's own tabs, the person stopped that very agent, or the extension is older.
+//
+// They may allow every agent of this computer at once instead (0.30.0): the browser alone keeps that, and answers for it.
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { askerId, askerIn, askerName, isAgentName, sameAsker } from '../../extension/src/pairing.ts';
@@ -31,6 +33,15 @@ export interface LocalWords {
 
 /** The first extension that is asked about a tool in a folder; an older one is asked about names alone. */
 const ASKERS_SINCE = '0.28.0';
+/** The first extension in which the person may allow every agent of this computer: a name they refused, or that waits, may
+ * then be allowed by a click that was not about it. */
+const EVERY_SINCE = '0.30.0';
+/** What an agent whose connection ended here meets next. One the person stopped or forgot by its name is asked about; any
+ * other may be let in at once, by what the browser still keeps, every agent of this computer among it. */
+const ASKED = 'it asks again when it next connects';
+const CHECKED = 'its next connection is checked again';
+/** What ends the key of an ask about every tab: no other key does. */
+const ALL = ' all';
 
 /** How long the person has to allow a new local agent name, on the extension's page: past it the name is refused (403). */
 export const LOCAL_ASK_MS = 2 * 60_000;
@@ -83,7 +94,8 @@ export class LocalAsks {
   private readonly localTurns = new WeakMap<Browser, Promise<void>>();
   /** The names the person stopped in each browser and has not allowed since, each with the count of `changes` then. */
   private readonly stopped = new WeakMap<Browser, Map<string, number>>();
-  /** How many times the person stopped or forgot something in each browser: an answer from before one is no answer. */
+  /** How many times the person stopped or forgot something in each browser, or took back their Allow for every agent of
+   * this computer: an answer from before one is no answer. */
   private readonly changes = new WeakMap<Browser, number>();
 
   constructor(host: LocalHost) {
@@ -96,7 +108,7 @@ export class LocalAsks {
   tell(agent: string, asker: Asker | undefined): number {
     if (this.host.holding(agent) !== undefined || sameAsker(this.host.memory.askerOf(agent), asker)) return 0;
     this.host.memory.setAsker(agent, asker);
-    return this.end(`${agent} works for another tool or folder now`, (each) => each.name === agent);
+    return this.end(`${agent} works for another tool or folder now`, CHECKED, (each) => each.name === agent);
   }
 
   /** A local agent's connection, once the browser it works in says the person allowed it (and its `tabs=all`): at once
@@ -170,7 +182,7 @@ export class LocalAsks {
     const asks = this.localAsks.get(browser) ?? new Map<string, Promise<boolean | 'old'>>();
     this.localAsks.set(browser, asks);
     const own = this.ownKey(browser, agent);
-    const key = all ? `${agent} all` : own;
+    const key = all ? `${agent}${ALL}` : own;
     const asker = this.host.memory.askerOf(agent);
     const changes = this.changes.get(browser);
     const unchanged = () => this.changes.get(browser) === changes && sameAsker(this.host.memory.askerOf(agent), asker);
@@ -180,8 +192,10 @@ export class LocalAsks {
         if (until !== undefined && now() >= until) refused.delete(each);
         return refused.has(each);
       });
-    // A name the person allowed itself goes on, whatever they are asked, or said, of its tool and folder since.
-    if (own !== agent && (isRefused() || asks.has(key))) {
+    // A name the person allowed itself goes on, whatever they are asked, or said, of its tool and folder since; and so does
+    // any agent once they allowed every one of this computer, whatever they said of its name before. Not one they stopped.
+    const elsewhere = own !== agent || (madeSince(browser.version, EVERY_SINCE) && !this.stoppedIn(browser).has(agent));
+    if (elsewhere && (isRefused() || asks.has(key))) {
       const kept = await this.keptBy(browser, agent, all);
       if (!unchanged()) return 'changed';
       if (kept) return 'allowed';
@@ -244,7 +258,7 @@ export class LocalAsks {
   words(browser: Browser, agent: string): LocalWords {
     const key = this.ownKey(browser, agent);
     const own = this.word(browser, key);
-    const all = own === 'refused' ? own : this.word(browser, `${agent} all`);
+    const all = own === 'refused' ? own : this.word(browser, `${agent}${ALL}`);
     const asker = own === undefined || key === agent ? undefined : this.host.memory.askerOf(agent);
     return {
       ...(own === undefined ? {} : { own }),
@@ -286,9 +300,9 @@ export class LocalAsks {
     return asked;
   }
 
-  /** Whether the browser keeps a local agent the person allowed, by its tool and folder or its name (with every tab, when
-   * `all`), asking nobody. One they stopped is kept only for `ending`: to close its tabs and read its downloads. An
-   * extension that does not answer keeps none. */
+  /** Whether the browser keeps a local agent the person allowed, by its name (with every tab, when `all`), by its tool and
+   * folder or with every agent of this computer, asking nobody. One they stopped is kept only for `ending`: to close its
+   * tabs and read its downloads. An extension that does not answer keeps none. */
   private async keptBy(browser: Browser, agent: string, all: boolean, ending = false): Promise<boolean> {
     const ask = { agent, all, ask: false, ...(ending ? { ending } : {}), ...this.askerFor(browser, agent) };
     return (await browser.link.request('localAsk', ask, LOCAL_KEPT_MS).catch(() => false)) === true;
@@ -310,17 +324,27 @@ export class LocalAsks {
     return browsers.length > 0 ? browsers : undefined;
   }
 
-  /** The person stopped or forgot an agent in a browser, or forgot a tool in a folder: the connections there of that
-   * agent, or of every agent that told that tool and folder last, end now, and the next asks them again. */
+  /** The person stopped or forgot an agent in a browser, forgot a tool in a folder, or took back their Allow for every
+   * agent of this computer: the connections there of that agent, of every agent that told that tool and folder last, or
+   * of each one nothing else lets in, end now, and the next asks them again, but for what else they allow. */
   heard(browser: Browser, event: LocalEvent): void {
     const changes = (this.changes.get(browser) ?? 0) + 1;
+    if (event.event === 'localEvery') {
+      if (event.on === true) {
+        this.dropRefusals(browser);
+      } else {
+        this.changes.set(browser, changes);
+        void this.endUnkept(browser);
+      }
+      return;
+    }
     if (event.event === 'forgetLocal') {
       const { agent, stop } = event;
       if (!isAgentName(agent)) return;
       if (stop === true) this.stoppedIn(browser).set(agent, changes);
       this.changes.set(browser, changes);
       const why = `the person ${stop === true ? 'stopped' : 'forgot'} ${agent} in ${browser.name}`;
-      this.end(why, (each) => each.name === agent && each.browser === browser);
+      this.end(why, ASKED, (each) => each.name === agent && each.browser === browser);
       return;
     }
     const asker = askerIn(event.asker);
@@ -328,14 +352,35 @@ export class LocalAsks {
     this.changes.set(browser, changes);
     this.end(
       `the person forgot ${askerName(asker)} in ${browser.name}`,
+      CHECKED,
       (each) => each.browser === browser && sameAsker(this.host.memory.askerOf(each.name), asker),
     );
   }
 
-  /** Ends the connections with the relay token that `which` says, and counts them. */
-  private end(why: string, which: (agent: Agent) => boolean): number {
+  /** The person allowed every agent of this computer: what they refused before is over, but every tab, and an agent they
+   * stopped. */
+  private dropRefusals(browser: Browser): void {
+    log(`the person allows every agent on this computer in ${browser.name}`);
+    const refused = this.localRefused.get(browser);
+    const stopped = this.stoppedIn(browser);
+    for (const key of [...(refused?.keys() ?? [])]) if (!key.endsWith(ALL) && !stopped.has(key)) refused?.delete(key);
+  }
+
+  /** Ends the connections with the relay token in a browser that it does not keep: it says so of each, by what it keeps
+   * now. An answer that does not come ends one too. */
+  private async endUnkept(browser: Browser): Promise<void> {
+    const live = [...this.host.agents].filter((each) => each.browser === browser && !this.host.isPaired(each));
+    const kept = await Promise.all(live.map((each) => this.keptBy(browser, each.name, each.allTabs)));
+    const gone = new Set(live.filter((_, at) => kept[at] !== true));
+    const why = `the person no longer allows every agent on this computer in ${browser.name}`;
+    this.end(why, ASKED, (each) => gone.has(each));
+  }
+
+  /** Ends the connections with the relay token that `which` says, telling each why and what comes next, and counts
+   * them. */
+  private end(why: string, next: string, which: (agent: Agent) => boolean): number {
     const live = [...this.host.agents].filter((each) => which(each) && !this.host.isPaired(each));
-    for (const each of live) each.end(`tabrika: ${why}; it asks again when it next connects`);
+    for (const each of live) each.end(`tabrika: ${why}; ${next}`);
     log(`${why}${live.length > 0 ? `; ${live.length} connection(s) end` : ''}`);
     return live.length;
   }

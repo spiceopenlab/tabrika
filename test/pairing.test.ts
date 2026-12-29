@@ -23,6 +23,7 @@ import {
   choose,
   defaultName,
   EMPTY_ITEM,
+  EVERY_ITEM,
   endedBy,
   endItems,
   firstChoice,
@@ -46,6 +47,7 @@ import {
   onCancel,
   onCode,
   onDifferent,
+  onEvery,
   onOwnNetwork,
   onRefuse,
   ownPageTab,
@@ -885,6 +887,68 @@ describe('the grant page', () => {
     assert.equal(every.path, undefined);
   });
 
+  it('offers every agent of this computer where the background says so, in words that name all it gives (0.30.0)', () => {
+    const local = { tabId: 7, link: '', agent: 'tabrika-1a2b', browser: 'Chrome', local: true };
+    const asker = { tool: 'Claude Code', folder: '/w/my-shop' };
+    const later = () => new Date(Date.now() + ARM_MS);
+    for (const by of [{ asker }, {}]) {
+      const asked = pageState({ ...local, ...by, state: 'local', every: 'offered' });
+      const view = pageView(asked, later());
+      assert.deepEqual([view.allow, view.refuse, view.allowOff], ['Allow', 'Refuse', false]);
+      assert.equal(view.every?.press, 'Allow every agent on this computer');
+      const text = view.every?.text ?? '';
+      for (const said of [
+        /every program on this computer/,
+        /in any folder/,
+        /without asking/,
+        /never covers your own tabs/,
+        /an agent you stopped still asks/,
+      ])
+        assert.match(text, said);
+      assert.equal(pageView(asked, new Date()).allowOff, true, 'not at once, as Allow, with which it turns on');
+      const { model, send } = onEvery(asked);
+      assert.deepEqual(send, { kind: 'pairEvery' });
+      assert.equal(onEvery(model).send, undefined, 'it goes once');
+      assert.equal(pageView(model, later()).locked, true);
+      const done = pageView(pageState({ ...local, ...by, state: 'allowed', every: 'given' }), later());
+      assert.equal(done.title, 'Every agent on this computer can now use Chrome');
+      assert.match(done.detail, /never your own tabs\. An agent you stopped still asks\./);
+      assert.match(
+        done.detail,
+        /open Settings, or right-click the icon and choose Stop allowing every agent on this computer\./,
+      );
+      assert.deepEqual([done.allow, done.every, done.path], [undefined, undefined, undefined]);
+    }
+    for (const other of [{ state: 'local' }, { state: 'local-all' }, { state: 'ask' }] as const) {
+      const page = pageState({ ...local, ...other });
+      assert.deepEqual([pageView(page, later()).every, onEvery(page).send], [undefined, undefined], other.state);
+    }
+    const all = pageState({ ...local, state: 'local-all', every: 'offered' });
+    assert.deepEqual([pageView(all, later()).every, onEvery(all).send], [undefined, undefined]);
+  });
+
+  it('has one item in the menu that takes it back, only while it is on, within the 6 at the top (0.30.0)', () => {
+    const now = new Date(2026, 11, 29, 9, 0);
+    const askers = [{ tool: 'Codex', folder: '/w/app' }];
+    const local = { 'claude-1': { all: false } };
+    const titles = (every: boolean) => menuItems([], local, now, { askers, every }).map(({ title }) => title);
+    assert.deepEqual(titles(true).slice(1), [
+      'Stop allowing every agent on this computer',
+      'Forget Codex in app',
+      'Forget claude-1: it asks again before it uses this browser',
+    ]);
+    assert.deepEqual(titles(false).slice(1), [
+      'Forget Codex in app: it asks again before it uses this browser',
+      'Forget claude-1: it asks again before it uses this browser',
+    ]);
+    assert.equal(menuItems([], {}, now, { every: true })[1]?.id, EVERY_ITEM);
+    const many = Array.from({ length: 12 }, (_, n) => ({ tool: 'Codex', folder: `/w/${n}` }));
+    const crowded = menuItems([], {}, now, { askers: many, every: true });
+    assert.ok(crowded.filter(({ parentId }) => parentId === undefined).length <= 6);
+    assert.equal(crowded.filter(({ id }) => id === EVERY_ITEM).length, 1);
+    for (const read of [forgotBy, forgotKey, forgotAsker]) assert.equal(read(EVERY_ITEM), undefined);
+  });
+
   it('writes the ask with no product name (AT26)', () => {
     const view = pageView(pageState(prompt({ browser: undefined })));
     const { words = '', summary } = view.choice ?? {};
@@ -1341,6 +1405,7 @@ describe("the page's hold on pairing.ts", () => {
       choose: 'function',
       onAllow: 'function',
       onRefuse: 'function',
+      onEvery: 'function',
       onCancel: 'function',
       onCode: 'function',
       onDifferent: 'function',

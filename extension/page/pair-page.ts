@@ -48,6 +48,7 @@ const length = byId('length');
 const lengths = byId('lengths');
 const changed = byId('changed');
 const detail = byId('detail');
+const everyText = byId('every-text');
 const bar = byId('bar');
 const summary = byId('summary');
 const summaryDoes = byId('summary-does');
@@ -57,6 +58,7 @@ const status = byId('status');
 const buttons = byId('buttons');
 const allow = byId('allow') as HTMLButtonElement;
 const refuse = byId('refuse') as HTMLButtonElement;
+const every = byId('every') as HTMLButtonElement;
 const different = byId('different') as HTMLButtonElement;
 const cancel = byId('cancel') as HTMLButtonElement;
 const hub = byId('hub') as HTMLButtonElement;
@@ -109,6 +111,7 @@ function render(): void {
   drawName(view);
   drawChoice(view);
   put(detail, view.detail);
+  put(everyText, view.every?.text);
   put(hint, view.hint);
   put(status, view.status);
   say(allow, view.allow ?? 'Allow');
@@ -118,13 +121,14 @@ function render(): void {
   refuse.hidden = view.refuse === undefined;
   different.hidden = view.different === undefined;
   cancel.hidden = view.cancel !== true;
+  put(every, view.every?.press);
   put(hub, view.hub);
   // beside Allow, Refuse is the quiet one; where it is the only answer, or keeps a site at Read, it shows as a button
   refuse.className = view.choice !== undefined ? 'sp-btn sp-ghost' : 'sp-btn sp-secondary';
-  buttons.hidden = allow.hidden && refuse.hidden && different.hidden && cancel.hidden && hub.hidden;
+  buttons.hidden = [allow, refuse, every, different, cancel, hub].every((button) => button.hidden);
   bar.hidden = buttons.hidden && hint.hidden && status.hidden;
   // Allow turns on only `ARM_MS` after the state offered it (pairing.ts): the page draws again then.
-  allow.disabled = view.locked || view.allowOff;
+  allow.disabled = every.disabled = view.locked || view.allowOff;
   refuse.disabled = different.disabled = cancel.disabled = view.locked || view.refuseOff === true;
   if (view.wakeAt !== undefined && view.wakeAt !== wakeAt) {
     wakeAt = view.wakeAt;
@@ -405,6 +409,7 @@ function typed(event: Event): void {
 
 allow.addEventListener('click', (event) => void press(event, logic.onAllow));
 refuse.addEventListener('click', (event) => void press(event, logic.onRefuse));
+every.addEventListener('click', (event) => void press(event, logic.onEvery));
 different.addEventListener('click', (event) => void press(event, logic.onDifferent));
 cancel.addEventListener('click', (event) => void press(event, logic.onCancel));
 hub.addEventListener('click', (event) => void press(event, logic.onHub));

@@ -71,9 +71,10 @@ No data is sold, used for advertising, or used to judge credit.
 
 All of it is on your computer.
 
-- **In the browser profile, by the extension:** the agents, tools and folders you allowed, the keys of agents you know, a
-  key of this profile for each hub, the hubs switched on, the devices you added, a name you gave the browser, a random id
-  of this copy, and the rules of each pairing that is live. The page contents an agent reads are not kept there.
+- **In the browser profile, by the extension:** the agents, tools and folders you allowed, whether you allowed every agent
+  on this computer, the keys of agents you know, a key of this profile for each hub, the hubs switched on, the devices you
+  added, a name you gave the browser, a random id of this copy, and the rules of each pairing that is live. The page
+  contents an agent reads are not kept there.
 - **In Tabrika's folder, by the program** (`~/.tabrika`, or `%LOCALAPPDATA%\Tabrika` on Windows): the token agents
   connect with; the browser and the page format each agent uses, with the browser's name; the tool and folder each agent
   said it works for; your pairings, with their sites and end; your hubs and devices; and the files a paired agent sent to
@@ -86,6 +87,8 @@ All of it is on your computer.
 
 - **Stop or Forget an agent,** on Tabrika's page (click its icon) or in the icon's menu: Stop ends its access now, and it
   must ask again; Forget takes back what you allowed. A pairing also ends at the time you chose.
+- **Every agent on this computer at once** is a switch in the settings of the same page, off until you turn it on. Turned
+  off again, each agent that nothing else lets in must ask.
 - **Remove a hub or a device** on the same page.
 - **Private windows:** the extension works there only if you switch that on for it, on the browser's extensions page. What
   this policy says then holds for them too.

@@ -2,8 +2,8 @@
 // A program on this computer that holds the relay token connects under a name. The person allows it here, on the
 // extension's own page in a tab of its own, once for the tool and the folder it works in (0.28.0): every session of
 // that tool there is then served. They are asked about the name itself when the program tells no tool or folder, wants
-// every tab, or was stopped by them. What they allowed stays in this profile's storage, each with Forget in the icon's
-// menu and on the home page.
+// every tab, or was stopped by them. Or they allow every agent of this computer at once (0.30.0), and only the last two
+// still ask. What they allowed stays in this profile's storage, each with Forget in the icon's menu and on the home page.
 import { type LocalAnswer, localTabs, PAIR_PAGE, tellPage } from './allow-tabs.js';
 import {
   askerId,
@@ -13,9 +13,10 @@ import {
   type LocalAgents,
   localAgentsIn,
   localAllowed,
+  type PagePrompt,
   sameAsker,
 } from './pairing.js';
-import type { Asker, ExtensionMessage, PairPrompt } from './protocol.js';
+import type { Asker, ExtensionMessage } from './protocol.js';
 
 /** chrome.storage.local key: the local agent names the person allowed (pairing.ts, `LocalAgents`). */
 const LOCAL_KEY = 'localAgents';
@@ -23,18 +24,23 @@ const LOCAL_KEY = 'localAgents';
 const ASKERS_KEY = 'localAskers';
 /** chrome.storage.local key: the names they stopped, or forgot, and have not allowed since (0.28.0). */
 const STOPPED_KEY = 'localStopped';
+/** chrome.storage.local key: `true` once they allowed every agent of this computer (0.30.0); anything else is no. */
+const EVERY_KEY = 'localEvery';
 /** How many tools and folders are kept: past it the one unused longest goes, and asks again. */
 const MOST_ASKERS = 200;
 /** How long the person has to answer: no answer refuses. */
 const LOCAL_ASK_MS = 2 * 60_000;
 
-/** What the person allowed of this computer's agents, and the names they stopped, which come before both. */
+/** What the person allowed of this computer's agents, `every` one of them or some, and the names they stopped, which
+ * come before all of it. `unreadable`: whom they stopped is kept in a shape nothing here wrote, so nobody is allowed. */
 export interface LocalKept {
   names: LocalAgents;
   askers: Asker[];
   stopped: string[];
+  every: boolean;
+  unreadable?: true;
 }
-export const NONE_KEPT: LocalKept = { names: {}, askers: [], stopped: [] };
+export const NONE_KEPT: LocalKept = { names: {}, askers: [], stopped: [], every: false };
 
 /** What the asks need of the background (background.ts). */
 export interface LocalHost {
@@ -64,14 +70,16 @@ export class LocalNames {
   }
 
   async read(): Promise<LocalKept> {
-    const stored: Record<string, unknown> = await chrome.storage.local.get([LOCAL_KEY, ASKERS_KEY, STOPPED_KEY]);
+    const keys = [LOCAL_KEY, ASKERS_KEY, STOPPED_KEY, EVERY_KEY];
+    const stored: Record<string, unknown> = await chrome.storage.local.get(keys);
     const stopped = stored[STOPPED_KEY];
     // whom they stopped cannot be read: everyone is asked again
-    if (stopped !== undefined && !Array.isArray(stopped)) return NONE_KEPT;
+    if (stopped !== undefined && !Array.isArray(stopped)) return { ...NONE_KEPT, unreadable: true };
     return {
       names: localAgentsIn(stored[LOCAL_KEY]),
       askers: askersIn(stored[ASKERS_KEY]),
       stopped: (stopped ?? []).filter((name) => typeof name === 'string' && isAgentName(name)),
+      every: stored[EVERY_KEY] === true,
     };
   }
 
@@ -80,10 +88,10 @@ export class LocalNames {
     return this.told.get(agent);
   }
 
-  /** Whether the person allows a local agent: at once when they did before, by its tool and folder (`given`, for its own
-   * tabs alone) or by its name, and have not stopped it since; else once they click on the page this opens in a new tab.
-   * Never asked (`ask` false), one they did not allow before is a no, and so is one they stopped, but to end its session
-   * or read its downloads (`ending`). */
+  /** Whether the person allows a local agent: at once when they did before, by its name, or for its own tabs alone by its
+   * tool and folder (`given`) or with every agent of this computer, and have not stopped it since; else once they click
+   * on the page this opens in a new tab. Never asked (`ask` false), one they did not allow before is a no, and so is one
+   * they stopped, but to end its session or read its downloads (`ending`). */
   async ask(agent: string, all: boolean, ask: boolean, given?: unknown, ending = false): Promise<boolean> {
     if (!isAgentName(agent)) return false;
     const asker = askerIn(given);
@@ -97,24 +105,27 @@ export class LocalNames {
         this.used(asker).catch((error: unknown) => console.warn('tabrika: the last use was not kept:', error));
         return true;
       }
+      if (!all && kept.every) return true;
     }
     if (!ask) return false;
     const about = all || stopped ? undefined : asker;
     const key = all ? `${agent} all` : about === undefined ? agent : `asker ${askerId(about)}`;
     const open = this.localAsks.get(key);
     if (open !== undefined) return open;
-    const asked = this.askPerson(agent, all, about).finally(() => this.localAsks.delete(key));
+    const every = !all && !stopped && kept.unreadable !== true;
+    const asked = this.askPerson(agent, all, about, every).finally(() => this.localAsks.delete(key));
     this.localAsks.set(key, asked);
     return asked;
   }
 
-  /** Opens the page for a local agent's ask, and waits for the person's click, or `LOCAL_ASK_MS`. */
-  private async askPerson(agent: string, all: boolean, asker: Asker | undefined): Promise<boolean> {
+  /** Opens the page for a local agent's ask, and waits for the person's click, or `LOCAL_ASK_MS`. `every`: the page
+   * offers to allow every agent of this computer too. */
+  private async askPerson(agent: string, all: boolean, asker: Asker | undefined, every: boolean): Promise<boolean> {
     const tabId = await this.host.openCard(PAIR_PAGE);
     const browser = await this.host.ownName();
     return new Promise<boolean>((resolve) => {
       let answered = false;
-      const prompt: PairPrompt = {
+      const prompt: PagePrompt = {
         tabId,
         link: '',
         state: all ? 'local-all' : 'local',
@@ -122,6 +133,7 @@ export class LocalNames {
         browser,
         local: true,
         ...(asker === undefined ? {} : { asker }),
+        ...(every ? { every: 'offered' } : {}),
       };
       const answer: LocalAnswer = (allow, shown) => {
         if (answered) return;
@@ -137,6 +149,8 @@ export class LocalNames {
       const timer = setTimeout(() => answer(false, 'expired'), LOCAL_ASK_MS);
       localTabs.set(tabId, { agent, all, prompt, answer });
       void tellPage(prompt);
+      // the person may have allowed every agent, or stopped this one, while this page opened
+      if (every) this.read().then(pagesFollow, () => {});
     });
   }
 
@@ -169,6 +183,35 @@ export class LocalNames {
     return true;
   }
 
+  /** The person clicked "Allow every agent on this computer" on a local agent's page (0.30.0): it counts only where the
+   * page offers it, and answers this ask with the others. */
+  async answerEvery(tabId: number): Promise<boolean> {
+    const local = localTabs.get(tabId);
+    if (local === undefined || local.prompt.state !== 'local' || local.prompt.every !== 'offered') return false;
+    if (!(await this.host.mayAnswerIn(tabId))) return false;
+    const allowed = await this.allowEvery(true, local.agent);
+    // told after this no, the page shows its ask again, with Allow and Refuse alone
+    if (!allowed) this.read().then(pagesFollow, () => {});
+    return allowed;
+  }
+
+  /** Allows every agent of this computer its own tabs, in any folder and under any name, or asks about each the person
+   * did not allow otherwise (0.30.0). On, the asks open now that it covers are answered; off, the relay ends the
+   * connections it alone let in. False, with nothing changed: it cannot be turned on while whom they stopped cannot be
+   * read, nor by the page of an agent (`asking`) they stopped since. */
+  async allowEvery(on: boolean, asking?: string): Promise<boolean> {
+    const kept = await this.inTurn(async () => {
+      const before = await this.read();
+      const no = before.unreadable === true || (asking !== undefined && before.stopped.includes(asking));
+      return on && no ? undefined : this.keep({ ...before, every: on });
+    });
+    if (kept === undefined) return false;
+    this.host.changed();
+    this.host.send({ event: 'localEvery', on });
+    pagesFollow(kept);
+    return true;
+  }
+
   /** Stops an agent: the relay ends its live connections to this profile, and its next one asks the person by its name,
    * whatever they allowed. What they allowed stays, for the others of its folder. */
   async stop(agent: string): Promise<void> {
@@ -182,17 +225,18 @@ export class LocalNames {
 
   private async mark(agent: string, forget: boolean): Promise<void> {
     if (!isAgentName(agent)) return;
-    await this.change((kept) => {
+    const now = await this.change((kept) => {
       const names = { ...kept.names };
       if (forget) delete names[agent];
       return { ...kept, names, stopped: kept.stopped.includes(agent) ? kept.stopped : [...kept.stopped, agent] };
     });
     // Told once it is kept: the next connection finds it whatever becomes of this worker.
     this.host.send({ event: 'forgetLocal', agent, stop: true });
+    pagesFollow(now);
   }
 
   /** Forgets a tool in a folder (`id`, pairing.ts's `askerId`): the relay ends the live connections of every agent of
-   * it, and the next one asks the person again. */
+   * it, and the next one asks the person again, unless they allow every agent of this computer. */
   async forgetAsker(id: string): Promise<void> {
     const asker = (await this.read()).askers.find((each) => askerId(each) === id);
     if (asker === undefined) return;
@@ -210,20 +254,45 @@ export class LocalNames {
   }
 
   private async change(make: (kept: LocalKept) => LocalKept): Promise<LocalKept> {
-    const kept = await this.inTurn(async () => {
-      const next = make(await this.read());
-      const { names, askers, stopped } = next;
-      await chrome.storage.local.set({ [LOCAL_KEY]: names, [ASKERS_KEY]: askers, [STOPPED_KEY]: stopped });
-      return next;
-    });
+    const kept = await this.inTurn(async () => this.keep(make(await this.read())));
     this.host.changed();
     return kept;
+  }
+
+  /** Writes all of it, in a turn. A list that could not be read is replaced, with everyone else to be asked: what was
+   * read then allows nobody, `every` included. */
+  private async keep({ names, askers, stopped, every }: LocalKept): Promise<LocalKept> {
+    await chrome.storage.local.set({
+      [LOCAL_KEY]: names,
+      [ASKERS_KEY]: askers,
+      [STOPPED_KEY]: stopped,
+      [EVERY_KEY]: every,
+    });
+    return { names, askers, stopped, every };
   }
 
   private inTurn<T>(work: () => Promise<T>): Promise<T> {
     const done = this.turn.then(work);
     this.turn = done.catch(() => {});
     return done;
+  }
+}
+
+/** Each open page follows the one Allow for every agent of this computer: an ask it covers is answered yes, and the page
+ * of an agent the person stopped offers it no more, nor any page while whom they stopped cannot be read. Never an ask
+ * for every tab. */
+function pagesFollow({ every, stopped, unreadable }: LocalKept): void {
+  for (const local of localTabs.values()) {
+    if (local.prompt.state !== 'local') continue;
+    if (unreadable === true || stopped.includes(local.agent)) {
+      if (local.prompt.every === undefined) continue;
+      const { every: _, ...prompt } = local.prompt;
+      local.prompt = prompt;
+      void tellPage(prompt);
+    } else if (every) {
+      local.prompt = { ...local.prompt, every: 'given' };
+      local.answer(true);
+    }
   }
 }
 

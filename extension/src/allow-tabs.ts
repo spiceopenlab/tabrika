@@ -25,7 +25,7 @@ export const pairTabs = new Map<number, PairTab>();
 export type LocalAnswer = (allow: boolean, shown?: PairPrompt['state']) => void;
 
 /** The tabs showing a local agent's ask: what the page shows, and the answer the relay waits for. */
-export const localTabs = new Map<number, { agent: string; all: boolean; prompt: PairPrompt; answer: LocalAnswer }>();
+export const localTabs = new Map<number, { agent: string; all: boolean; prompt: PagePrompt; answer: LocalAnswer }>();
 
 /** The tabs showing a first-write card: its pairing, its site, and what the page shows. */
 export const writeTabs = new Map<number, { id: string; site: string; prompt: PairPrompt }>();

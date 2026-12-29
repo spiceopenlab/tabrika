@@ -26,8 +26,9 @@ export type PairingEvent = Extract<
   { event: 'pairOpened' | 'pairAnswer' | 'pairEnd' | 'grantHeld' | 'grantLost' }
 >;
 
-/** The person stopped or forgot a local agent, or forgot a tool in a folder (0.28.0), in this browser. */
-export type LocalEvent = Extract<Event, { event: 'forgetLocal' | 'forgetAsker' }>;
+/** The person stopped or forgot a local agent, forgot a tool in a folder (0.28.0), or allowed every agent of this computer
+ * or took that back (0.30.0), in this browser. */
+export type LocalEvent = Extract<Event, { event: 'forgetLocal' | 'forgetAsker' | 'localEvery' }>;
 
 /** A download that started in an agent's own tab (never one of the person's): `tabrika download` waits for it. */
 export interface Download {
@@ -183,8 +184,8 @@ export class Browser {
     return this.link.stopped;
   }
 
-  /** Where the relay hears that the person stopped or forgot a local agent in this browser, or forgot a tool in a folder
-   * (local-asks.ts). */
+  /** Where the relay hears that the person stopped or forgot a local agent in this browser, forgot a tool in a folder, or
+   * allowed every agent of this computer or took that back (local-asks.ts). */
   onLocal: (event: LocalEvent) => void = () => {};
 
   /** Why a page in an agent's tab may not open this address through the new-tab guard, or undefined (relay.ts: a paired
@@ -682,6 +683,7 @@ export class Browser {
         break;
       case 'forgetLocal':
       case 'forgetAsker':
+      case 'localEvery':
         this.onLocal(event);
         break;
       case 'hello':
