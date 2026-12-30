@@ -95,7 +95,15 @@ import {
   typedCode,
   vouchedPrompt,
 } from './pairing.js';
-import { leavesAgentsGroup, marksOpened, mayShowConsent, NO_GROUP } from './person-tabs.js';
+import {
+  agentsGroups,
+  holdsAtOnce,
+  leavesAgentsGroup,
+  marksOpened,
+  mayShowConsent,
+  NO_GROUP,
+  openedBy,
+} from './person-tabs.js';
 import {
   type Command,
   type ExtensionMessage,
@@ -467,6 +475,8 @@ async function openTab(agent: string, url: string): Promise<Target> {
 /** The agents' group's title: Tabrika's name, as Chrome gives a group a name and a colour, never a picture. Ownership goes
  * by group id, never by this title. */
 const GROUP_TITLE = 'Tabrika';
+/** With the title, tells a group the agents had, for the person's new tab that opens in one (`keepPersonsTab`). */
+const GROUP_COLOR = 'purple';
 
 /** { [tabId]: the agent that owns the tab, and the agents' group it was put in }. */
 type Owners = Record<number, { agent: string; groupId: number }>;
@@ -492,7 +502,7 @@ function adopt(agent: string, tab: chrome.tabs.Tab): Promise<void> {
       return;
     }
     const groupId = await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId: tab.windowId } });
-    await chrome.tabGroups.update(groupId, { title: GROUP_TITLE, color: 'purple', collapsed: true });
+    await chrome.tabGroups.update(groupId, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: true });
     await writeOwners({ ...owners, [tabId]: { agent, groupId } });
   });
 }
@@ -1015,9 +1025,10 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => activeTabs.set(wind
 chrome.windows.onRemoved.addListener((windowId) => activeTabs.delete(windowId));
 
 // Read the active tab now: by the time the handler has awaited anything, the new tab may be the active one. A tab a
-// pairing's tab opened goes under the pairing's rules first (the tab plan; webNavigation says it too).
+// pairing's page opened goes under the pairing's rules first (the tab plan; webNavigation says it too), and never one
+// the person opened while that page was in front.
 chrome.tabs.onCreated.addListener((tab) => {
-  if (tab.id !== undefined && tab.openerTabId !== undefined) {
+  if (tab.id !== undefined && tab.openerTabId !== undefined && holdsAtOnce(tab)) {
     tabEvent({ kind: 'opened', sourceTabId: tab.openerTabId, tabId: tab.id, url: urlOf(tab) });
   }
   void tabCreated(tab, activeTabs.get(tab.windowId));
@@ -1033,15 +1044,51 @@ const JUST_CREATED_MS = 2000;
  * active tab: the agents' group holds agents' tabs only. */
 async function keepPersonsTab(tab: chrome.tabs.Tab): Promise<boolean> {
   const id = tab.id;
-  const owners = await readOwners();
-  if (id === undefined || ![PAIR_PAGE, HOME_PAGE].some((page) => leavesAgentsGroup({ ...tab, id }, owners, page)))
-    return false;
+  if (id === undefined || tab.groupId === NO_GROUP) return false;
+  const [owners, group] = await Promise.all([readOwners(), chrome.tabGroups.get(tab.groupId).catch(() => undefined)]);
+  const leftover = group?.title === GROUP_TITLE && group.color === GROUP_COLOR;
+  const leaves = (page: string) => leavesAgentsGroup({ ...tab, id }, owners, page, leftover);
+  if (![PAIR_PAGE, HOME_PAGE].some(leaves)) return false;
   await chrome.tabs.ungroup(id).catch((error: unknown) => console.warn('tabrika: a new tab kept its group:', error));
   return true;
 }
 
+/** The new tabs a page opened, as Chrome says of each: within 3 ms of its creation in Chrome 158. */
+const pageOpened = new Set<number>();
+/** How long that is waited for, past which the person opened the tab. */
+const OPENED_WAIT_MS = 500;
+const openedWaits = new Map<number, () => void>();
+
+function pageOpens(tabId: number): void {
+  pageOpened.add(tabId);
+  openedWaits.get(tabId)?.();
+}
+
+/** Whether a page opened this new tab, whose opener is an agent's; else the person did, while that one was in front. */
+async function isPageOpened(tab: chrome.tabs.Tab & { id: number }): Promise<boolean> {
+  const by = openedBy(tab);
+  if (by !== 'unsaid' || pageOpened.has(tab.id)) return by !== 'person';
+  await new Promise<void>((resolve) => {
+    openedWaits.set(tab.id, resolve);
+    setTimeout(resolve, OPENED_WAIT_MS);
+  });
+  openedWaits.delete(tab.id);
+  return pageOpened.has(tab.id);
+}
+
+/** A new tab of the person's that Chrome put beside the agent's tab it came from, such as the source of its page, goes out
+ * of the agents' group. */
+async function outOfAgentsGroup(tabId: number): Promise<void> {
+  try {
+    const [tab, owners] = await Promise.all([chrome.tabs.get(tabId), readOwners()]);
+    if (owners[tabId] === undefined && agentsGroups(owners).has(tab.groupId)) await chrome.tabs.ungroup(tabId);
+  } catch (error) {
+    console.warn('tabrika: a new tab kept its group, or closed:', error);
+  }
+}
+
 /** A page in an agent tab opened a tab: the new tab is the agent's too, and if it came to the front, the tab the
- * person was on comes back. A new tab of the person's own leaves the agents' group. */
+ * person was on comes back. A new tab of the person's own leaves the agents' group, and stays in front. */
 async function tabCreated(tab: chrome.tabs.Tab, personsTab: number | undefined): Promise<void> {
   try {
     if (tab.id !== undefined) {
@@ -1057,7 +1104,12 @@ async function tabCreated(tab: chrome.tabs.Tab, personsTab: number | undefined):
     }
     if (await keepPersonsTab(tab)) return;
     const opener = tab.openerTabId === undefined ? undefined : await chrome.tabs.get(tab.openerTabId);
-    const agent = opener && ownerOf(opener, await readOwners());
+    const from = opener && ownerOf(opener, await readOwners());
+    const id = idOf(tab);
+    // under a pairing's rules already, it stays there: they close it, or give it to their agent
+    const held = from !== undefined && isScoped(from, livePairings, grants) && holdsAtOnce(tab);
+    const agent = from !== undefined && (held || (await isPageOpened({ ...tab, id }))) ? from : undefined;
+    if (from !== undefined && agent === undefined) await outOfAgentsGroup(id);
     // A tab of an agent whose pairing names its sites goes to it, and the relay hears of it, only once the pairing's
     // rules hold it: in the rules' turn (openedPlan's `give`).
     const scoped = agent !== undefined && isScoped(agent, livePairings, grants);
@@ -1085,6 +1137,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  pageOpened.delete(tabId);
   drops.delete(tabId);
   givenUp.delete(tabId);
   send({ event: 'tabRemoved', tabId, ...(closing.delete(tabId) ? { ours: true as const } : {}) });
@@ -2101,9 +2154,10 @@ async function giveTab(tabId: number, agent: string): Promise<void> {
   }
 }
 
-chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId, url }) =>
-  tabEvent({ kind: 'opened', sourceTabId, tabId, url }),
-);
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId, url }) => {
+  pageOpens(tabId);
+  tabEvent({ kind: 'opened', sourceTabId, tabId, url });
+});
 
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) =>
   tabEvent({ kind: 'replaced', addedTabId, removedTabId }),

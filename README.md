@@ -11,8 +11,8 @@ Windows 10 and 11.
 - **Your environment:** your cookies and sessions, in your own browser profile. Nothing is copied.
 - **In the background:** agents work in their own tabs, all in one collapsed purple tab group titled Tabrika per window, one
   short name's width in your tab strip. Nothing comes to the front, and links a page opens in a new tab open behind your work.
-  Drag a tab out of the group and it is yours again: no agent sees it. A new tab you open (Cmd+T, Ctrl+T or +) while
-  an agent's tab is the active one opens outside the group.
+  Drag a tab out of the group and it is yours again: no agent sees it. A new tab you open while an agent's tab is the
+  active one (Cmd+T, Ctrl+T or +, or a link you click in another program) is yours: it opens outside the group.
 - **At full speed:** an agent's tabs render as if they were on screen, so a click takes milliseconds, not the seconds
   Chrome gives a hidden tab. The page believes it has focus. Your own tabs are left alone unless you ask for one.
 - **No prompt per run:** you load the extension once, and from then on every agent on this computer may use that
@@ -53,7 +53,7 @@ brew install git node agent-browser
 1. **Install.** This line first checks the Mac and says at once all that is missing:
 
    ```sh
-   npx --yes tabrika@0.32.0 install chrome
+   npx --yes tabrika@0.32.1 install chrome
    ```
 
 2. **Make the clicks it shows** on the browser's extensions page: turn on **Developer mode**, and leave it on; click **Load
@@ -78,7 +78,7 @@ npm.cmd install --global agent-browser
 1. **Install.** This line first checks the PC and says at once all that is missing:
 
    ```powershell
-   npx.cmd --yes tabrika@0.32.0 install chrome
+   npx.cmd --yes tabrika@0.32.1 install chrome
    ```
 
 2. **Make the clicks it shows** in the browser: type `chrome://extensions` in the address bar; turn on **Developer mode**,
@@ -95,7 +95,7 @@ to remove it.
 
 Give this to a coding agent (Claude Code, Codex, any agent with a shell), on a Mac or on Windows:
 
-> Install Tabrika on this computer: run `npx --yes tabrika@0.32.0 guide` (`npx.cmd` for `npx` in PowerShell) and follow
+> Install Tabrika on this computer: run `npx --yes tabrika@0.32.1 guide` (`npx.cmd` for `npx` in PowerShell) and follow
 > what it prints. Ask me before you install anything else, tell me the clicks to make in the browser, and wait for them.
 
 The guide installs nothing: it prints the steps for this computer, with its own folders.

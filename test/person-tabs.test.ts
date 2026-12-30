@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   agentsGroups,
+  holdsAtOnce,
   leavesAgentsGroup,
   marksOpened,
   mayShowConsent,
   NO_GROUP,
+  openedBy,
 } from '../extension/src/person-tabs.ts';
 
 describe('a new tab of the person', () => {
@@ -44,6 +46,40 @@ describe('a new tab of the person', () => {
     assert.equal(leavesAgentsGroup({ id: 7, groupId: 5, url: 'chrome://newtab/' }, owners), false, "an agent's tab");
     assert.equal(leavesAgentsGroup({ id: 12, groupId: 5, pendingUrl: 'https://example.com/' }, owners), false);
     assert.deepEqual([...agentsGroups(owners)], [5]);
+  });
+});
+
+describe('who opened a new tab whose opener is an agent’s', () => {
+  // what Chrome 158 said of each as it was created, the agent's tab being in group 5
+  const link = 'https://news.example.org/a';
+
+  it('the person, at an address the browser opens for no page: Cmd+T, the source of the page, its own pages', () => {
+    for (const url of [
+      'chrome://newtab/',
+      'edge://newtab/',
+      'brave://newtab/',
+      'chrome://settings/',
+      'view-source:x',
+    ]) {
+      assert.equal(openedBy({ url: '', pendingUrl: url }), 'person', url);
+      assert.equal(openedBy({ url }), 'person', url);
+      assert.equal(holdsAtOnce({ groupId: NO_GROUP, url: '', pendingUrl: url }), false, url);
+      assert.equal(holdsAtOnce({ groupId: 5, url }), false, `${url}, in the group from the start`);
+    }
+  });
+
+  it('a page, when the tab has no address yet: under the rules at once, in a window of its own too', () => {
+    assert.equal(openedBy({ url: '' }), 'page');
+    assert.equal(openedBy({}), 'page');
+    assert.equal(holdsAtOnce({ groupId: 5, url: '' }), true);
+    assert.equal(holdsAtOnce({ groupId: NO_GROUP, url: '' }), true, 'a popup window');
+  });
+
+  it('either one, at an address of the web: under the rules at once only in the group of the tab it came from', () => {
+    assert.equal(openedBy({ url: '', pendingUrl: link }), 'unsaid');
+    assert.equal(holdsAtOnce({ groupId: 5, url: '', pendingUrl: link }), true, 'a Cmd+click in the page');
+    assert.equal(holdsAtOnce({ groupId: NO_GROUP, url: '', pendingUrl: link }), false, 'a link of another program');
+    assert.equal(holdsAtOnce({ groupId: 5, url: link, pendingUrl: link }), false, 'a copy of the tab, there already');
   });
 });
 

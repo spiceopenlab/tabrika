@@ -5,6 +5,18 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.32.1 (2026-12-30)
+
+- **A tab you open is yours, whatever tab is in front.** A new tab (Cmd+T or Ctrl+T), a link you click in another program, an
+  address you open with Alt+Enter, a copy of a tab or the source of its page went to the agent when you opened it while an
+  agent's tab was in front: Tabrika put it in the agents' group, behind that tab, and the agent could see it. It now stays in
+  front and out of the group, one of your own tabs like any other.
+- **It no longer ends a pairing.** With a paired agent's tab in front, such a tab at a site outside the pairing was closed, and
+  the pairing with it.
+- **New tab in group** in a Tabrika group opens a normal tab too, also in a purple group of that name the
+  browser brought back after a restart.
+- What the page of an agent opens stays the agent's, as before, a link you Cmd+click there included.
+
 ## 0.32.0 (2026-12-30)
 
 - **This computer gives everything.** While it is on, every program on this computer that uses Tabrika may also use the tabs

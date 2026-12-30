@@ -80,6 +80,11 @@ function groupCalls(groups: Group[], tabs: Tab[]): Record<string, (...args: unkn
   return {
     'tabGroups.query': async (query) =>
       structuredClone(groups.filter(({ windowId }) => windowId === (query as { windowId?: number }).windowId)),
+    'tabGroups.get': async (id) => {
+      const group = groups.find((each) => each.id === id);
+      if (group === undefined) throw new Error('no such group');
+      return structuredClone(group);
+    },
     'tabGroups.update': async (id, change) => {
       const group = groups.find((each) => each.id === id);
       if (group === undefined) throw new Error('no such group');
