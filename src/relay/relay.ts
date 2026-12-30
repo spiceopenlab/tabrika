@@ -918,6 +918,7 @@ export class Relay {
             },
       );
       this.agents.add(connected);
+      this.local.moved(connected);
       if (pairing !== undefined) {
         const live = this.pairedAgents.get(pairing.id) ?? new Set<Agent>();
         live.add(connected);
@@ -931,6 +932,7 @@ export class Relay {
       );
       ws.on('close', () => {
         this.agents.delete(connected);
+        this.local.moved(connected);
         log(`${route.agent} left`);
         this.armQuiet();
       });

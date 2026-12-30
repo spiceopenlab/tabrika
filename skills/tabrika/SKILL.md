@@ -32,8 +32,8 @@ tabrika status               # ok, the browsers connected, your agent name
 tabrika open <url>           # opens it in a background tab of yours
 ```
 
-- After a new install nothing asks: every agent on this computer may use the browser, in tabs of its own. The person
-  switches that on or off themselves (**This computer**, on Tabrika's page). Never do it for them, nor press for it.
+- After a new install nothing asks: every agent on this computer may use the browser. The person switches that
+  on or off themselves (**This computer**, on Tabrika's page). Never do it for them, nor press for it.
 - `tabrika: allow <who> in the browser`: the browser asks the person to allow you. Tell them, wait, then run the command
   again. Never click Allow for them. "did not allow" means no, or no click in 2 minutes: ask them before you try again.
 - One Allow covers every session of the same tool (Claude Code or Codex) in the same project folder, helpers too. Run your
@@ -42,7 +42,7 @@ tabrika open <url>           # opens it in a background tab of yours
   you go on, and never take another name to get past it.
 - **You cannot read `~/.tabrika`** (`%LOCALAPPDATA%\Tabrika` on Windows), or their browser is on another computer: you need
   a pairing. Read `tabrika --skill pairing` ([references/pairing.md](references/pairing.md)) first.
-- **No Tabrika here**, or they want it in another browser: ask them first, then run `npx --yes tabrika@0.31.0 guide` and
+- **No Tabrika here**, or they want it in another browser: ask them first, then run `npx --yes tabrika@0.32.0 guide` and
   follow what it prints, its sentence for the person about who may use the browser from then on too. Run the install in
   the background, as it waits for their clicks, and never make those clicks. Ask before you install any other tool. On
   Windows never run it as administrator, turn off an antivirus or Smart App Control, unblock files or change the
@@ -98,8 +98,8 @@ tabrika done                 # when the task ends: closes your tabs
   or refs. Reuse a name rather than making new ones: where the person allows agents by name, a new one asks them again.
 - **Another browser or profile:** `TABRIKA_BROWSER=<a part of its name that only it has>`, from `tabrika status`. You stay in
   the browser you started in until `tabrika done`.
-- **The person's own tabs** are hidden, and no Allow for a folder covers them. `TABRIKA_TABS=all` shows them, after one more
-  click from the person, for a tab they named ("fill the form in my open tab"). Never navigate, reload or close one of theirs.
+- **The person's own tabs** are hidden. Use `TABRIKA_TABS=all`, which shows them, only for a tab they named ("fill the form in
+  my open tab"); the browser may ask them first. Never navigate, reload or close one of theirs.
 - **A tool that speaks MCP:** `tabrika mcp add claude` or `tabrika mcp add codex`, on this computer only.
 
 ## Rules (their real browser, their real accounts)

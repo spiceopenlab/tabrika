@@ -69,7 +69,7 @@ import {
 } from './known-agents.js';
 import { attachWithin, DEBUGGER_LIMIT_MS, SCRIPT_LIMIT_MS, within } from './limit.js';
 import { LinkKeys } from './link-keys.js';
-import { LocalNames, NONE_KEPT } from './local-agents.js';
+import { everyTab, LocalNames, NONE_KEPT } from './local-agents.js';
 import {
   ACCESS_ITEM,
   askOf,
@@ -82,6 +82,7 @@ import {
   forgotKey,
   grantFrom,
   HOME_ITEM,
+  isAgentName,
   menuItems,
   namesSites,
   newInstallId,
@@ -139,6 +140,8 @@ let port: chrome.runtime.Port | undefined;
 let retryMs = RETRY_MIN_MS;
 /** The tabs this extension's debugger is attached to. */
 const attached = new Set<number>();
+/** The agents of this computer connected now that see every tab, as the relay said last (0.32.0). */
+let seeing: readonly string[] = [];
 /** The agents' tabs this extension is closing itself (`removeOwn`), until each is gone. */
 const closing = new Set<number>();
 /** What keeps every page an agent works in away from the extension's own origin (blank.ts). */
@@ -169,6 +172,7 @@ function connect(): void {
     console.warn('tabrika: relay link closed:', chrome.runtime.lastError?.message ?? 'host exited');
     port = undefined;
     linkLost = true;
+    seeing = [];
     osAsking = false;
     said = {};
     relayPort = undefined;
@@ -299,6 +303,10 @@ async function perform(request: Request): Promise<unknown> {
       return null;
     case 'localAsk':
       return locals.ask(request.agent, request.all, request.ask !== false, request.asker, request.ending === true);
+    case 'everyTab':
+      seeing = request.agents.filter(isAgentName);
+      home.moved();
+      return null;
     case 'closeTabs':
       // The relay ended the pairing: its tabs close, then its rules go once none is left; the answer says they are
       // closed, or fails naming those left, which keep their rules (the relay then closes them itself too).
@@ -2300,11 +2308,13 @@ async function homeParts(): Promise<HomeParts> {
     grants,
     standing,
     atWork,
+    seeing,
     local: local.names,
     askers: local.askers,
     stopped: local.stopped,
     askerOf: (agent) => locals.askerOf(agent),
     every: local.every,
+    ownTabs: everyTab(local),
     saved,
     hubs: list,
     devices: added,
@@ -2335,6 +2345,7 @@ async function homeStep(step: Exclude<HomeStep, { name: string }>): Promise<bool
   else if ('forgetAsker' in step) await locals.forgetAsker(step.forgetAsker);
   else if ('stopLocal' in step) await locals.stop(step.stopLocal);
   else if ('every' in step) return locals.allowEvery(step.every);
+  else if ('ownTabs' in step) return locals.allowOwnTabs(step.ownTabs);
   else switchCheck(step.check);
   return true;
 }

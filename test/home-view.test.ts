@@ -45,7 +45,7 @@ describe('the home page', () => {
     // after a new install, that agents need no click, and where to change it
     assert.equal(
       view(shown(state({ every: true }))).working?.none,
-      'Nobody is using your browser. Agents on this computer may now use it without asking you: to change that, switch off ' +
+      'Nobody is using your browser. Agents on this computer may use it without asking you. To change that, switch off ' +
         'This computer below. When an agent sends you a link, open it here.',
     );
     assert.deepEqual([page.asks, page.working?.stopAll, page.known, page.notice], [[], undefined, [], undefined]);

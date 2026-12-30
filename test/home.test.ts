@@ -165,6 +165,40 @@ describe('every agent on this computer, on the home page (0.30.0)', () => {
     assert.deepEqual(homePlan({ kind: 'homeStopAll' }, state(given)), [{ stopLocal: 'tabrika-a' }]);
   });
 
+  it("says whether the person's own tabs come with it, only while it is on (0.32.0)", () => {
+    assert.equal('ownTabs' in state(given), false);
+    assert.equal('ownTabs' in state({ ...given, every: false, ownTabs: true }), false);
+    assert.equal(state({ ...given, ownTabs: true }).ownTabs, true);
+    const tabs = (on: boolean) => ({ kind: 'homeOwnTabs', on }) as const;
+    for (const link of ['up', 'down'] as const) {
+      const [off, on, all] = [{ link }, { link, every: true }, { link, every: true, ownTabs: true }].map((each) =>
+        state(each),
+      );
+      assert.ok(off && on && all);
+      assert.deepEqual([homePlan(tabs(true), off), homePlan(tabs(false), off)], ['gone', 'gone'], link);
+      assert.deepEqual([homePlan(tabs(true), on), homePlan(tabs(false), on)], [[{ ownTabs: true }], 'gone'], link);
+      assert.deepEqual([homePlan(tabs(true), all), homePlan(tabs(false), all)], ['gone', [{ ownTabs: false }]], link);
+    }
+    assert.deepEqual(homeMessage({ ...tabs(true), more: 1 }), tabs(true));
+    for (const on of ['true', 1, undefined]) assert.equal(homeMessage({ kind: 'homeOwnTabs', on }), undefined);
+  });
+
+  it('names each agent that sees every tab, with a tab of its own or none, and says so of no other (0.32.0)', () => {
+    const { working } = state({ ...given, ownTabs: true, seeing: ['tabrika-z'] });
+    assert.deepEqual(
+      working.map((each) => each.kind === 'local' && [each.agent, each.all, each.kept]),
+      [
+        ['halted', false, false],
+        ['tabrika-a', false, true],
+        ['tabrika-z', true, true],
+      ],
+    );
+    const alone = state({ every: true, ownTabs: true, seeing: ['tabrika-z'] });
+    assert.equal(badgeText(alone), BADGE_DOT);
+    assert.deepEqual(homePlan({ kind: 'homeStopAll' }, alone), [{ stopLocal: 'tabrika-z' }]);
+    assert.deepEqual(state({ seeing: ['tabrika-z'], link: 'down' }).working, []);
+  });
+
   it('is switched once each way, the relay there or not, by a message of the page alone', () => {
     for (const link of ['up', 'down', 'starting'] as const) {
       const [on, off] = [state({ link, every: true }), state({ link })];
@@ -573,7 +607,7 @@ describe('the background with its home page', () => {
     assert.equal(await has(), undefined);
     assert.equal(await worker.ask(turn(true)), 'done');
     await settled();
-    assert.deepEqual(answers(), [true, true, undefined, undefined], 'not the stopped one, nor the one for every tab');
+    assert.deepEqual(answers(), [true, true, undefined, true], 'every one but the stopped one');
     assert.equal(pages(), 4, 'their pages stay');
     assert.deepEqual([await has(), worker.stored.local.localEvery], [true, true]);
     assert.equal(await worker.ask(turn(true)), 'gone');
@@ -610,7 +644,7 @@ describe('the background with its home page', () => {
     assert.equal(answer(), true);
     const from = { id: ID, url: PAIR, frameId: 0, tab: { id: page.id } };
     const { state, every } = (await worker.ask({ kind: 'pairPrompt' }, from)) as PagePrompt;
-    assert.deepEqual([state, every], ['allowed', 'given']);
+    assert.deepEqual([state, every], ['allowed', 'given-tabs']);
     worker.event('tabs.onRemoved').fire(page.id, {});
   });
 
@@ -705,8 +739,30 @@ describe('the background with its home page', () => {
     await worker.list([]);
     for (const on of [true, false]) assert.equal(await worker.ask(turn(on)), 'done');
     assert.deepEqual(events(worker, 'localEvery'), [
-      { event: 'localEvery', on: true },
+      { event: 'localEvery', on: true, tabs: true },
       { event: 'localEvery', on: false },
+    ]);
+  });
+
+  it("tells it of the person's own tabs apart, and keeps that choice when This computer goes off and on (0.32.0)", async () => {
+    const worker = await startWorker({ local: { localEvery: true } });
+    await worker.list([]);
+    const tabs = (on: boolean) => worker.ask({ kind: 'homeOwnTabs', on });
+    const kept = () => [worker.stored.local.localEvery, worker.stored.local.localOwnTabs];
+    const page = async () => (await worker.ask({ kind: 'home' })) as HomeState;
+    assert.deepEqual([(await page()).every, (await page()).ownTabs], [true, undefined], 'an update gives nothing more');
+    assert.equal(await tabs(true), 'done');
+    assert.deepEqual([kept(), (await page()).ownTabs], [[true, true], true]);
+    assert.equal(await tabs(false), 'done');
+    assert.equal(await worker.ask(turn(false)), 'done');
+    assert.equal(await tabs(true), 'gone', 'a part of This computer, which is off');
+    assert.equal(await worker.ask(turn(true)), 'done');
+    assert.deepEqual([kept(), (await page()).ownTabs], [[true, false], undefined]);
+    assert.deepEqual(events(worker, 'localEvery'), [
+      { event: 'localEvery', on: true, tabs: true },
+      { event: 'localEvery', on: false, tabs: true },
+      { event: 'localEvery', on: false },
+      { event: 'localEvery', on: true },
     ]);
   });
 
@@ -715,7 +771,8 @@ describe('the background with its home page', () => {
       worker.event('runtime.onInstalled').fire({ reason });
       return settled();
     };
-    const asks = (worker: Worker) => worker.request({ op: 'localAsk', agent: 'tabrika-a', all: false, ask: false });
+    const asks = (worker: Worker, all = false) =>
+      worker.request({ op: 'localAsk', agent: 'tabrika-a', all, ask: false });
     const every = async (worker: Worker) => ((await worker.ask({ kind: 'home' })) as HomeState).every;
     const item = (worker: Worker) =>
       worker.calls.findLast(
@@ -727,8 +784,8 @@ describe('the background with its home page', () => {
       await worker.list([]);
       assert.deepEqual([await every(worker), await asks(worker), item(worker)], [undefined, false, undefined]);
       await installed(worker);
-      assert.equal(worker.stored.local.localEvery, true);
-      assert.deepEqual([await every(worker), await asks(worker)], [true, true]);
+      assert.deepEqual([worker.stored.local.localEvery, worker.stored.local.localOwnTabs], [true, true]);
+      assert.deepEqual([await every(worker), await asks(worker), await asks(worker, true)], [true, true, true]);
       assert.ok(item(worker), 'the menu can switch it off');
       assert.deepEqual(events(worker, 'localEvery'), [], 'the relay refused nobody there yet');
       assert.equal(await worker.ask(turn(false)), 'done');
@@ -745,6 +802,7 @@ describe('the background with its home page', () => {
         const { localEvery } = worker.stored.local;
         assert.deepEqual([localEvery, await every(worker)], [kept.localEvery, kept.localEvery || undefined]);
         assert.equal(await asks(worker), kept.localEvery === true);
+        assert.deepEqual([await asks(worker, true), worker.stored.local.localOwnTabs], [false, undefined]);
       }
     });
 

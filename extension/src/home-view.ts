@@ -101,6 +101,8 @@ const stopKey = (pairing: string): string => `stop ${pairing}`;
 const stopLocalKey = (agent: string): string => `stop-local ${agent}`;
 const forgetKeyOf = (each: HomeKnown): string => `forget ${each.kind} ${whichOf(each)}`;
 export const hubKey = (id: string): string => `hub ${id}`;
+/** The switch of the person's own tabs, on This computer's card. */
+export const OWN_TABS_KEY = 'own-tabs';
 
 /** What Stop on an agent uses: its pairing, or for one of this computer its name. None for one the person allowed
  * nothing, which has nothing to stop. */
@@ -125,6 +127,8 @@ function keysOf(action: HomeAction, state: HomeState): string[] {
       return stopsOf(state.working);
     case 'homeHub':
       return [hubKey(action.hub)];
+    case 'homeOwnTabs':
+      return [OWN_TABS_KEY];
     case 'homeForget':
       return [`forget ${action.what} ${action.which}`];
     case 'homeCheck':
@@ -144,6 +148,7 @@ export function homeRead(model: HomeModel, given: HomeState | null | undefined, 
     ...stopsOf(given.working),
     ...given.known.map(forgetKeyOf),
     ...[LOCAL_HUB, ...given.hubs.map(({ id }) => id)].map(hubKey),
+    OWN_TABS_KEY,
     'check',
     'name',
   ]);
@@ -178,7 +183,7 @@ export function homePress(model: HomeModel, action: HomeAction, now: number): { 
 export function homePressed(model: HomeModel, action: HomeAction, result: unknown): HomeModel {
   const { state } = model;
   if (typeof state === 'string') return model;
-  const atOnce: HomeAction['kind'][] = ['homeName', 'homeCheck', 'homeHub'];
+  const atOnce: HomeAction['kind'][] = ['homeName', 'homeCheck', 'homeHub', 'homeOwnTabs'];
   if (result === 'done' && !atOnce.includes(action.kind)) return model;
   const free = new Set(keysOf(action, state));
   const busy = Object.fromEntries(Object.entries(model.busy).filter(([key]) => !free.has(key)));
@@ -242,8 +247,12 @@ function changeText(before: HomeState, after: HomeState, used: HomeModel['busy']
   if (before.every !== after.every)
     said.push(
       after.every === true
-        ? `${THIS_COMPUTER} is on in this browser: its agents no longer ask first.`
+        ? `${THIS_COMPUTER} is on in this browser: its agents no longer ask first${after.ownTabs === true ? ', nor for your own tabs' : ''}.`
         : `${THIS_COMPUTER} is off in this browser: its agents ask first, but for those you allowed by a folder or a name.`,
+    );
+  else if (before.ownTabs !== after.ownTabs)
+    said.push(
+      `Agents on this computer ${after.ownTabs === true ? 'may use your own tabs too' : 'ask before they use your own tabs'}.`,
     );
   said.push(...hubsChanged(before, after), ...devicesChanged(before, after));
   const kept = new Set(after.known.map(forgetKeyOf));
@@ -366,7 +375,7 @@ export interface HomeView {
 const LOOKING: NonNullable<HomeView['working']> = { rows: [], none: 'Looking for agents at work…' };
 const NOBODY = 'Nobody is using your browser.';
 /** What a page with nothing on it yet says, as it is after a new install, whose agents need no click (0.31.0). */
-const LET_IN = `Agents on this computer may now use it without asking you: to change that, switch off ${THIS_COMPUTER} below.`;
+const LET_IN = `Agents on this computer may use it without asking you. To change that, switch off ${THIS_COMPUTER} below.`;
 const BY_LINK = 'When an agent sends you a link, open it here.';
 const CONFIRM = 'Confirm on your computer with Touch ID, your password or Windows Hello.';
 const DOWN = {

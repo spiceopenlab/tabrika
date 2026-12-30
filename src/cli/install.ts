@@ -224,7 +224,7 @@ export function installed(
   const restart = `If no web page loads, restart ${app} once`;
   lines.push(
     '',
-    'After a new install, every agent on this computer may use this browser without asking you. To be asked about each one first, click the Tabrika icon and switch off This computer.',
+    'After a new install, every agent on this computer may use this browser without asking you, the tabs you opened too. To be asked about each one first, click the Tabrika icon and switch off This computer.',
     '',
     'Try it. If a tab asks you to click Allow, click it, then run the first line again.',
     `  ${line(['open', 'https://example.com'])}`,

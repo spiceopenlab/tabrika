@@ -237,7 +237,10 @@ describe('the background with hubs', () => {
     // the relay hears the switch alone: no pairing ends with it, and its id is never sent
     assert.deepEqual(
       worker.sent.slice(before[0]).filter(({ event }) => event !== undefined),
-      [true, false].map((on) => ({ event: 'localEvery', on })),
+      [
+        { event: 'localEvery', on: true, tabs: true },
+        { event: 'localEvery', on: false },
+      ],
     );
     // a relay that lists one under its id is not believed
     await worker.request({ op: 'pairings', port: 9333, list: [], hubs: [A, { ...B, id: LOCAL_HUB }] });

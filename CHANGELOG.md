@@ -5,6 +5,25 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.32.0 (2026-12-30)
+
+- **This computer gives everything.** While it is on, every program on this computer that uses Tabrika may also use the tabs
+  you opened, with no click of yours. They stay hidden from an agent that does not ask for them (`TABRIKA_TABS=all`). Only an
+  agent you stopped still asks. A new install starts so, and so does This computer when you switch it on, unless you
+  had switched **Tabs you opened** off.
+- **An update gives nothing new.** A browser where This computer was on already keeps asking you for your own tabs, until you
+  switch them on in Settings or click **Allow every agent on this computer** on the page of such an ask.
+- **Settings has a card for each hub,** This computer first. Each says the same four things of its agents: how a new one starts,
+  which sites, whether the tabs you opened, and until when. This computer's card has a switch for the tabs you opened.
+- **A hub you deploy stays stricter.** Its agents need a link you allow, get only the sites you keep, only read each until you
+  allow changes there, never see the tabs you opened, and stop at the time you choose. That was so before; the cards
+  now show it.
+- **You see who can see your tabs.** Tabrika's page lists every agent connected with all your tabs under **Working now**, with
+  its Stop, and the icon's badge counts it. An agent that worked only in a tab you opened was missing there.
+- **Know what it gives up:** any program running as you that can read Tabrika's token then reads and uses every tab of that
+  browser with no click of yours ([SECURITY.md](SECURITY.md#what-it-does-not-promise)). Switch **Tabs you opened** off to be
+  asked about those, or This computer off to be asked about each agent.
+
 ## 0.31.0 (2026-12-29)
 
 - **This computer is the first hub, and a new install starts with it on.** Agents reach your browser through a hub: This

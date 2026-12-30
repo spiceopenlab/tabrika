@@ -55,19 +55,16 @@
           <div class="sp-card"><ul id="known-list" class="sp-list" data-variant="rows"></ul></div>
         </section>
         <div id="settings-view" class="sp-stack" data-gap="6" hidden>
-          <div class="sp-field">
-            <label for="name">Name of this browser</label>
-            <input
-              id="name"
-              class="sp-input"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              maxlength="40"
-              aria-describedby="name-hint"
-            />
-            <span id="name-hint" class="sp-hint">Your devices show this name too, and never your account.</span>
-          </div>
+          <section id="hubs" class="sp-stack" data-gap="2" aria-labelledby="hubs-title">
+            <header class="sp-row" data-justify="between">
+              <h2 id="hubs-title" class="sp-small" tabindex="-1">Hubs</h2>
+              <button id="hub-add" type="button" class="sp-btn sp-ghost sp-sm" hidden>Add a hub</button>
+            </header>
+            <ul id="hubs-list" class="sp-stack" data-gap="3"></ul>
+            <p id="hubs-text" class="sp-small sp-muted" hidden></p>
+          </section>
+          <!-- the phones and other browsers of the hubs (device-parts.ts) -->
+          <section id="devices" aria-labelledby="devices-title" hidden></section>
           <section id="check-part" class="sp-stack" data-gap="2" aria-labelledby="check-title">
             <h2 id="check-title" class="sp-small">When you allow an agent</h2>
             <div class="sp-card">
@@ -81,18 +78,19 @@
               </label>
             </div>
           </section>
-          <section id="hubs" class="sp-stack" data-gap="2" aria-labelledby="hubs-title">
-            <header class="sp-row" data-justify="between">
-              <h2 id="hubs-title" class="sp-small" tabindex="-1">Hubs</h2>
-              <button id="hub-add" type="button" class="sp-btn sp-ghost sp-sm" hidden>Add a hub</button>
-            </header>
-            <div class="sp-card">
-              <p id="hubs-text" class="sp-small sp-muted" hidden></p>
-              <ul id="hubs-list" class="sp-list" data-variant="rows"></ul>
-            </div>
-          </section>
-          <!-- the phones and other browsers of the hubs (device-parts.ts) -->
-          <section id="devices" aria-labelledby="devices-title" hidden></section>
+          <div class="sp-field">
+            <label for="name">Name of this browser</label>
+            <input
+              id="name"
+              class="sp-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="40"
+              aria-describedby="name-hint"
+            />
+            <span id="name-hint" class="sp-hint">Your devices show this name too, and never your account.</span>
+          </div>
           <p id="version" class="sp-hint"></p>
         </div>
       </div>

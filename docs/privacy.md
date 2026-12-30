@@ -18,7 +18,8 @@ agent does with what it reads is up to that agent.
 
 - **Your open tabs:** the address and the title of each web page, local file and blank page open in the browser profile,
   yours included, as they open and change. The program uses them to tell the agents' tabs from yours. An agent gets those
-  of its own tabs; it gets yours only if you allowed that agent every tab.
+  of its own tabs. It gets yours only when it asks for every tab, on this computer, and you allowed that: for that agent,
+  or for every one with This computer and its **Tabs you opened** on, as they are after a new install.
 - **The pages an agent works in:** what the agent asks for: the page's text, pictures of it, its cookies and site data,
   its network traffic, and the files it downloads. By default those are the tabs the agent opened. You are signed in there
   as you are in your own tabs, so an agent sees what you would see.

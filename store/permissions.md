@@ -10,9 +10,10 @@ own.
 
 An agent works in a page through Chrome's debugger: it reads the page, clicks, types and takes a screenshot with Chrome
 DevTools Protocol commands, which `chrome.debugger` runs in one tab. By default that is a tab the agent opened itself, and
-an agent of this computer reaches the person's own tabs only after they allowed that agent every tab. The browser shows
-its "started debugging this browser" bar all the while. No other extension API gives a page the clicks and keys it takes
-for a person's, nor does this work in a tab that stays in the background.
+an agent of this computer reaches the person's own tabs only when it asks for every tab. A switch in the extension's
+settings, on after an install, allows that for the agents of this computer; off, the person allows each agent. The
+browser shows its "started debugging this browser" bar all the while. No other extension API gives a page the clicks and
+keys it takes for a person's, nor does this work in a tab that stays in the background.
 
 ## `tabs`
 

@@ -900,10 +900,9 @@ describe('the grant page', () => {
       for (const said of [
         /switches on This computer on Tabrika's page/,
         /every program on this computer/,
-        /in any folder/,
+        /in any folder and in the tabs you opened too/,
         /without asking/,
-        /never covers your own tabs/,
-        /an agent you stopped still asks/,
+        /An agent you stopped still asks/,
       ])
         assert.match(text, said);
       assert.equal(pageView(asked, new Date()).allowOff, true, 'not at once, as Allow, with which it turns on');
@@ -913,7 +912,15 @@ describe('the grant page', () => {
       assert.equal(pageView(model, later()).locked, true);
       const done = pageView(pageState({ ...local, ...by, state: 'allowed', every: 'given' }), later());
       assert.equal(done.title, 'Every agent on this computer can now use Chrome');
-      assert.match(done.detail, /^This computer is on: .*never in your own tabs\. An agent you stopped still asks\./);
+      assert.match(
+        done.detail,
+        /^This computer is on: .*One you stopped, or that wants the tabs you opened, still asks\./,
+      );
+      const tabs = pageView(pageState({ ...local, ...by, state: 'allowed', every: 'given-tabs' }), later());
+      assert.match(
+        tabs.detail,
+        /, and in the tabs you opened, without asking you again\. An agent you stopped still asks\./,
+      );
       assert.match(done.detail, /right-click it and choose "Switch off This computer: each agent asks first"\./);
       assert.deepEqual([done.allow, done.every, done.path], [undefined, undefined, undefined]);
     }
@@ -922,7 +929,8 @@ describe('the grant page', () => {
       assert.deepEqual([pageView(page, later()).every, onEvery(page).send], [undefined, undefined], other.state);
     }
     const all = pageState({ ...local, state: 'local-all', every: 'offered' });
-    assert.deepEqual([pageView(all, later()).every, onEvery(all).send], [undefined, undefined]);
+    assert.deepEqual(onEvery(all).send, { kind: 'pairEvery' }, 'as it gives those too (0.32.0)');
+    assert.equal(pageView(all, later()).every?.press, 'Allow every agent on this computer');
   });
 
   it('has one item in the menu that takes it back, only while it is on, within the 6 at the top (0.30.0)', () => {

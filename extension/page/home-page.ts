@@ -1,6 +1,6 @@
 // The home page, in the side panel or in a tab: what waits for the person, the agents at work with Stop, who may ask to
-// use this browser with a switch for each hub, and the agents allowed before with Forget; and, behind Settings, the
-// browser's name, the check at Allow and the hubs, of which this computer is the first. What it shows comes from the
+// use this browser with a switch for each hub, and the agents allowed before with Forget; and, behind Settings, a card
+// for each hub, of which this computer is the first, with what its agents get, the check at Allow and the browser's name. What it shows comes from the
 // extension's background, and what it sends back is only the person's own click: the background reads how things
 // stand again, and does what the icon's menu or a first change's card does. Its words and states are pure functions
 // (src/home-view.ts and hub-view.ts, built beside this file and tested in Node); this file draws them and passes the
@@ -11,6 +11,7 @@ import type {
   Action,
   Agent,
   Ask,
+  Fact,
   Hub,
   HubLogic,
   HubResult,
@@ -141,21 +142,32 @@ function whoRow({ hub }: Who): Part<Who> {
     say(text, view.text);
   };
   if (hub === undefined) return { root: rowOf(name, [text], element('span', 'sp-hint', 'Always')), follow: words };
-  const on = element('input', 'sp-switch');
-  on.type = 'checkbox';
-  on.setAttribute('role', 'switch');
-  on.addEventListener('click', (event) => {
-    const wanted = on.checked; // as the click left it: it goes back until the background says so
-    event.preventDefault();
-    void press(event, { kind: 'homeHub', hub, on: wanted });
-  });
+  const on = switchOf((wanted) => ({ kind: 'homeHub', hub, on: wanted }));
   return {
-    root: rowOf(name, [text], on),
+    root: rowOf(name, [text], on.root),
     follow(view) {
       words(view);
-      on.checked = view.on;
-      on.setAttribute('aria-label', view.label);
-      on.setAttribute('aria-disabled', String(view.busy));
+      on.follow(view);
+    },
+  };
+}
+
+/** A switch, named by its label. It shows what the background holds: a click goes back until that took it. */
+function switchOf(action: (wanted: boolean) => Action): Part<{ label: string; on: boolean; busy: boolean }> {
+  const root = element('input', 'sp-switch');
+  root.type = 'checkbox';
+  root.setAttribute('role', 'switch');
+  root.addEventListener('click', (event) => {
+    const wanted = root.checked; // as the click left it
+    event.preventDefault();
+    void press(event, action(wanted));
+  });
+  return {
+    root,
+    follow({ label, on, busy }) {
+      root.checked = on;
+      root.setAttribute('aria-label', label);
+      root.setAttribute('aria-disabled', String(busy));
     },
   };
 }
@@ -193,23 +205,46 @@ function knownRow({ what, which, text: first, path }: Known): Part<Known> {
   };
 }
 
-/** A saved hub in the settings; its buttons name it by its id, and go under a name too long to have them beside it. */
-function hubRow({ hub: id }: Hub): Part<Hub> {
+/** What a hub's agents get, a line each; the person's own tabs have a switch, on this computer's card. */
+function factRow(first: Fact): Part<Fact> {
+  const text = element('span', 'sp-grow');
+  const line = gap(element('div', 'sp-row', text), '3');
+  line.dataset.wrap = 'none';
+  const own = switchOf((on) => ({ kind: 'homeOwnTabs', on }));
+  line.append(own.root);
+  return {
+    root: element('div', '', element('dt', '', first.name), element('dd', '', line)),
+    follow(view) {
+      say(text, view.text);
+      own.root.hidden = view.own === undefined;
+      if (view.own !== undefined) own.follow(view.own);
+    },
+  };
+}
+
+/** A hub's card in the settings: its name and its switch, what its agents get, and, for a saved one, what changes it; its
+ * buttons name it by its id. */
+function hubCard({ hub: id, about }: Hub): Part<Hub> {
   const name = element('b');
   const text = element('span', 'sp-hint');
+  const words = gap(element('div', 'sp-stack sp-grow', name, text), '0');
+  const on = id === undefined ? undefined : switchOf((wanted) => ({ kind: 'homeHub', hub: id, on: wanted }));
+  const head = gap(element('div', 'sp-row', words, on?.root ?? element('span', 'sp-hint', 'Always')), '3');
+  head.dataset.wrap = 'none';
+  const facts = new List(element('dl', 'sp-dl'), factRow);
   const rename = element('button', 'sp-btn sp-secondary sp-sm', 'Rename');
   const remove = element('button', 'sp-btn sp-secondary sp-sm', 'Remove');
   rename.type = remove.type = 'button';
   rename.addEventListener('click', (event) => dialog.open(event, 'rename', id));
   remove.addEventListener('click', (event) => dialog.open(event, 'remove', id));
   const buttons = gap(element('div', 'sp-row', rename, remove), '2');
-  const row = gap(element('div', 'sp-row', gap(element('div', 'sp-stack', name, text), '0'), buttons), '2');
-  row.dataset.justify = 'between';
   return {
-    root: element('li', '', row),
+    root: element('li', 'sp-card', head, facts.list, ...(about === undefined ? [] : [buttons])),
     follow(view) {
       say(name, view.name);
       say(text, view.text);
+      on?.follow(view);
+      facts.draw(view.facts);
       rename.setAttribute('aria-label', `Rename ${view.about}`);
       remove.setAttribute('aria-label', `Remove ${view.about}`);
       buttons.hidden = !hubsChange;
@@ -223,8 +258,7 @@ const askParts = new List(asks, askPart);
 const agentRows = new List(byId('working-list'), agentRow);
 const knownRows = new List(byId('known-list'), knownRow);
 const whoRows = new List(byId('who-list'), whoRow);
-/** In the settings too this computer has its switch, and nothing to change it by. */
-const hubRows = new List<Who | Hub>(byId('hubs-list'), (first) => ('about' in first ? hubRow(first) : whoRow(first)));
+const hubCards = new List(byId('hubs-list'), hubCard);
 /** Whether the relay takes a change of the hubs now, as last drawn. */
 let hubsChange = false;
 /** Asks the background for what a dialog or a device's button asks, and reads how things stand after its answer. */
@@ -330,7 +364,7 @@ function drawSettings(shown: View['settings'], now: number): void {
   hubsChange = hubs?.changes === true;
   hubAdd.hidden = !hubsChange;
   sayOrHide(byId('hubs-text'), hubs?.text);
-  hubRows.draw(hubs === undefined ? [] : [hubs.local, ...hubs.rows]);
+  hubCards.draw(hubs?.cards ?? []);
   say(byId('version'), shown.version);
 }
 

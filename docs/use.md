@@ -58,7 +58,7 @@ PowerShell, as above).
 | Variable             | Effect                                                                                                                                    |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `TABRIKA_AGENT`      | The agent's name. Give each parallel subagent its own. By default it comes from the Claude Code session, the terminal pane or the folder. |
-| `TABRIKA_TABS=all`   | The agent sees and can use your open tabs too, not only its own.                                                                          |
+| `TABRIKA_TABS=all`   | The agent sees and can use your open tabs too, not only its own; the browser asks you first unless you gave those to every agent here.    |
 | `TABRIKA_BROWSER`    | The browser or profile to use when several are connected, by any part of its name that only it has: `brave`, `edge`, a profile's account. |
 | `TABRIKA_PACE`       | `polite` spaces the agent's page loads of one site 3 s apart (shared by every polite agent). The default, `fast`, loads at once.          |
 | `TABRIKA_TOKEN_FILE` | A paired agent's token file ([pairing.md](pairing.md)): the agent works with it alone, never with `~/.tabrika/token`.                     |
@@ -142,8 +142,8 @@ itself. All of it is on one page (0.20.1), with **Settings** behind the link at 
 - **What waits for you:** an agent's first change on a site, with **Allow changes** and **Keep it read-only**, how long
   it still waits, and the hub it came through when you have several. It stays at the top, over the settings too.
 - **Working now:** each paired agent, the sites it changes or reads, until when, the phone it was allowed from if it was,
-  and **Stop**, which ends it at once and closes its tabs. An agent on this computer shows while it drives a tab, with the
-  tool and the folder it works for. Its **Stop** ends its connection and leaves its tabs open, and it must ask you again,
+  and **Stop**, which ends it at once and closes its tabs. An agent on this computer shows while it drives a tab of
+  its own, or is connected with all your tabs (0.32.0), with the tool and the folder it works for. Its **Stop** ends its connection and leaves its tabs open, and it must ask you again,
   by its name; the other agents of its folder go on. **Stop all**, from two agents on, stops every one of them.
 - **Who may ask to use this browser:** the hubs, each with its switch for this browser profile alone:
   [This computer](#this-computer-the-first-hub) first, then each one you added
@@ -151,10 +151,11 @@ itself. All of it is on one page (0.20.1), with **Settings** behind the link at 
 - **Allowed before:** the agents whose key you saved, the tools you allowed in a folder ("Claude Code in my-app", with the
   folder's path under it), and the names you allowed on this computer that are not at work, each with **Forget**. A long
   path is shown without its middle, and **Whole path** opens the rest.
-- **Settings:** a name for this browser (40 characters at most; this page and the phones you added show it, and no phone
-  is told the account your browser is signed in to), the check when you allow an agent, **Hubs**, with This computer and
-  its switch, **Add a hub**, and **Rename** and **Remove** for those you added, **Phones and other browsers** (0.21.0;
-  [how to add one](meeting-point.md)), and Tabrika's version.
+- **Settings:** **Hubs**, a card for each (0.32.0), This computer first, with its switch and what its agents get: how a new
+  one starts, which sites, whether the tabs you opened, and until when; **Add a hub**, and **Rename** and **Remove** for
+  those you added; **Phones and other browsers** (0.21.0; [how to add one](meeting-point.md)); the check when you allow an
+  agent; a name for this browser (40 characters at most; this page and the phones you added show it, and no phone is told
+  the account your browser is signed in to); and Tabrika's version.
 
 The page does what the icon's menu and the cards do, and nothing more. When Tabrika's program does not answer, it says so
 and what to run, and shows no agent as if it were at work.
@@ -169,21 +170,36 @@ computers and for your phones. Tabrika's page lists them together, each with its
 its own switches. This computer needs no server and cannot be renamed or removed. It is kept in the browser profile
 alone, and no other hub learns of it.
 
-**On,** every program on this computer that uses Tabrika, now and later, may use this browser in tabs of its own,
-whatever its tool, its folder or its name, and you are not asked. [SECURITY.md](../SECURITY.md#what-it-does-not-promise)
-says what you give up by it.
+**On,** every program on this computer that uses Tabrika, now and later, may use this browser, whatever its tool, its
+folder or its name, and you are not asked. It works in tabs of its own, and in the tabs you opened when it is started
+with `TABRIKA_TABS=all` (0.32.0). [SECURITY.md](../SECURITY.md#what-it-does-not-promise) says what you give up by it.
 
-**What still asks.** An agent that wants your own tabs (`TABRIKA_TABS=all`), by its name; and an agent you stopped,
-until you allow that one again. An agent on another computer still needs a link you allow.
+**Your own tabs have a switch of their own,** **Tabs you opened**, on its card in Settings. Off, an agent that wants them
+asks you first, by its name.
+
+**What still asks.** An agent you stopped, until you allow that one again. An agent on another computer still needs a link
+you allow.
+
+**A hub you deploy gives less.** The two compare so, and Settings shows the same:
+
+| Its agents      | This computer, on             | A hub you deploy                                              |
+| --------------- | ----------------------------- | ------------------------------------------------------------- |
+| A new agent     | works at once, in any folder  | sends you a link, and works once you allow it                 |
+| Sites           | all, to read and to change    | only those you allow, read-only until you allow changes there |
+| Tabs you opened | yes, unless you switch it off | never                                                         |
+| Until           | you stop it                   | the time you choose, 7 days at most, or you stop it           |
 
 **Off,** each new agent asks you first ([below](#a-new-agent-on-this-computer-one-click)).
 
-**A new install starts with it on,** and `tabrika install` says so. A browser that had Tabrika before 0.31.0 keeps its
-setting: off, unless you had allowed every agent on this computer. An update never changes it. An extension you remove
+**A new install starts with it on,** your own tabs too, and `tabrika install` says so. A browser that had Tabrika before
+0.31.0 keeps its setting: off, unless you had allowed every agent on this computer. One where it was on before 0.32.0
+still asks for your own tabs, until you switch those on. An update never changes either. An extension you remove
 and add again starts empty, as a new install, and so does a copy from the browser's store.
 
-**To switch it on** later, use its switch, or **Allow every agent on this computer** on the page of an ask (0.30.0). The
-asks that wait are answered with yes, and what you refused in the last 10 minutes holds nobody back.
+**To switch it on** later, use its switch, or **Allow every agent on this computer** on the page of an ask (0.30.0). Your
+own tabs come with it: the switch leaves them out if you had switched them off, the button never does. The asks that
+wait are answered with yes, and what you refused in the last 10 minutes holds nobody back, those for your own tabs only
+when it gives them.
 
 **To switch it off,** use its switch, or right-click the icon and choose **Switch off This computer: each agent asks
 first**. The agents that only the switch let in lose their connection at once, and the next command of each asks you;

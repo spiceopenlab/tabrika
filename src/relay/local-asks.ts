@@ -6,7 +6,8 @@
 // tool there, and one Refuse holds them all back. They are asked about its name in every other case: it told none, it
 // wants the person's own tabs, the person stopped that very agent, or the extension is older.
 //
-// They may allow every agent of this computer at once instead (0.30.0): the browser alone keeps that, and answers for it.
+// They may allow every agent of this computer at once instead (0.30.0), with their own tabs (0.32.0): the browser alone
+// keeps that, and answers for it.
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { askerId, askerIn, askerName, isAgentName, sameAsker } from '../../extension/src/pairing.ts';
@@ -36,6 +37,8 @@ const ASKERS_SINCE = '0.28.0';
 /** The first extension in which the person may allow every agent of this computer: a name they refused, or that waits, may
  * then be allowed by a click that was not about it. */
 const EVERY_SINCE = '0.30.0';
+/** The first extension that is told which agents see every tab. */
+const SEEN_SINCE = '0.32.0';
 /** What an agent whose connection ended here meets next. One the person stopped or forgot by its name is asked about; any
  * other may be let in at once, by what the browser still keeps, every agent of this computer among it. */
 const ASKED = 'it asks again when it next connects';
@@ -164,6 +167,15 @@ export class LocalAsks {
     } finally {
       if (!served && !this.host.closing()) this.host.armQuiet();
     }
+  }
+
+  /** An agent of this computer came or left: its browser is told which ones see every tab now, so that its home page lists
+   * each while it can, whoever opened the tab it works in. */
+  moved({ allTabs, browser }: Agent): void {
+    if (!allTabs || !madeSince(browser.version, SEEN_SINCE)) return;
+    const there = [...this.host.agents].filter((each) => each.browser === browser && each.allTabs);
+    const agents = [...new Set(there.map(({ name }) => name))].sort();
+    browser.link.request('everyTab', { agents }).catch(() => {}); // a browser that left lists nobody
   }
 
   /** Whether the browser allows a local agent, with every tab when `all`: `waiting` while the person is asked, or while
@@ -330,11 +342,12 @@ export class LocalAsks {
   heard(browser: Browser, event: LocalEvent): void {
     const changes = (this.changes.get(browser) ?? 0) + 1;
     if (event.event === 'localEvery') {
+      const tabs = event.tabs === true;
       if (event.on === true) {
-        this.dropRefusals(browser);
+        this.dropRefusals(browser, tabs);
       } else {
         this.changes.set(browser, changes);
-        void this.endUnkept(browser);
+        void this.endUnkept(browser, tabs);
       }
       return;
     }
@@ -357,22 +370,27 @@ export class LocalAsks {
     );
   }
 
-  /** The person allowed every agent of this computer: what they refused before is over, but every tab, and an agent they
-   * stopped. */
-  private dropRefusals(browser: Browser): void {
-    log(`the person allows every agent on this computer in ${browser.name}`);
+  /** The person allowed every agent of this computer: what they refused before is over, but every tab unless they gave
+   * their own too (`tabs`), and an agent they stopped. */
+  private dropRefusals(browser: Browser, tabs: boolean): void {
+    log(`the person allows every agent on this computer in ${browser.name}${tabs ? ', with their own tabs' : ''}`);
     const refused = this.localRefused.get(browser);
     const stopped = this.stoppedIn(browser);
-    for (const key of [...(refused?.keys() ?? [])]) if (!key.endsWith(ALL) && !stopped.has(key)) refused?.delete(key);
+    for (const key of [...(refused?.keys() ?? [])]) {
+      const all = key.endsWith(ALL);
+      if ((!all || tabs) && !stopped.has(all ? key.slice(0, -ALL.length) : key)) refused?.delete(key);
+    }
   }
 
   /** Ends the connections with the relay token in a browser that it does not keep: it says so of each, by what it keeps
-   * now. An answer that does not come ends one too. */
-  private async endUnkept(browser: Browser): Promise<void> {
+   * now. An answer that does not come ends one too. `tabs`: the person took back their own tabs alone. */
+  private async endUnkept(browser: Browser, tabs: boolean): Promise<void> {
     const live = [...this.host.agents].filter((each) => each.browser === browser && !this.host.isPaired(each));
     const kept = await Promise.all(live.map((each) => this.keptBy(browser, each.name, each.allTabs)));
     const gone = new Set(live.filter((_, at) => kept[at] !== true));
-    const why = `the person no longer allows every agent on this computer in ${browser.name}`;
+    const why = tabs
+      ? `the person took back the use of their own tabs in ${browser.name}`
+      : `the person no longer allows every agent on this computer in ${browser.name}`;
     this.end(why, ASKED, (each) => gone.has(each));
   }
 

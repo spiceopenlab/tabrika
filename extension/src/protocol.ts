@@ -72,11 +72,16 @@ export interface Operations {
    * a stopped name is a no, but with `ending` (0.28.0) too, for `/done` and `/downloads`: it may still end its session
    * and read its downloads. An older relay sends no `ending`, so none of its asks serves a stopped name. Once the person
    * allowed every agent of this computer (0.30.0), the answer is a yes at once for any name they did not stop, whatever
-   * its tool and folder, or with none, but not for one that asks for every tab. */
+   * its tool and folder, or with none; for one that asks for every tab too, once they gave those as well (0.32.0). */
   localAsk: {
     request: { agent: string; all: boolean; ask?: boolean; ending?: boolean; asker?: Asker };
     result: boolean;
   };
+  /** The names of the agents of this computer connected now that see every tab of this browser, the person's own too
+   * (0.32.0), each time one comes or leaves: the home page and the badge count them as at work, whatever tab they drive.
+   * None is told while there are none since hello. An older extension is not told, and one that hears nothing from an
+   * older relay lists only the agents that drive a tab of their own. */
+  everyTab: { request: { agents: string[] }; result: null };
   /** The relay's port and this profile's live pairings (0.7.0), at hello and at each change: the icon menu's End items;
    * and the hubs the person saved (`hubs`, 0.20.0), oldest first and empty with none, the only hosts whose remote links
    * the extension takes, sent to an extension whose hello says 0.20.0 or later in place of `meetingPoint` (0.9.0), the
@@ -552,8 +557,10 @@ export type Event =
    * relay drops what they refused before, but of an agent they stopped. Or they took it back: the relay ends the live
    * connections of those nothing else lets in (it asks `localAsk` about each, with `ask: false`), and the next one asks.
    * An older relay does not know it: it holds a name they refused back for what is left of its 10 minutes, and those
-   * connections go on until they end by themselves; the extension asks about the next one all the same. */
-  | { event: 'localEvery'; on: boolean }
+   * connections go on until they end by themselves; the extension asks about the next one all the same. `tabs` (0.32.0):
+   * on, it gives the person's own tabs too, so a refusal of those is dropped as well; off, only those were taken back,
+   * and `localAsk` says so of each connection that sees them. A relay that does not know `tabs` ends the same ones. */
+  | { event: 'localEvery'; on: boolean; tabs?: true }
   /** The person chose Forget for a known agent in the icon's menu (0.12.0), `fingerprint` naming its key: the relay ends
    * that key's live pairings and refuses an Allow from a card still open for it. */
   | { event: 'forgetAgent'; fingerprint: string }

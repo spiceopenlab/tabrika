@@ -205,9 +205,10 @@ public issue for it.
 
 **The token is the boundary, not the agent's name, its tool or its folder.** Any program that can read
 `~/.tabrika/token` can ask for all your tabs and run JavaScript in any tab it sees, and so read what that page shows.
-**After a new install (0.31.0) it uses the browser, in tabs of its own, with no click of yours:** This computer is on
-(below). Your own tabs still wait for your click on the extension's own page, in a tab the extension opens itself, at
-each name's first ask for them (0.10.2). With This computer off, so do a tool in a new folder (0.28.0) and a new name.
+**After a new install it uses the browser with no click of yours, in tabs of its own (0.31.0) and in the ones you opened
+(0.32.0):** This computer is on (below). With **Tabs you opened** switched off, those wait for your click on the
+extension's own page, in a tab the extension opens itself, at each name's first ask for them (0.10.2). With This computer
+off, so do a tool in a new folder (0.28.0) and a new name.
 **The tool and the folder, like the name, are what the program says of itself, and are not proven.** What you allowed is
 answered at once with no click, so such a program can say it is Claude Code in a folder you allowed, or use a name you
 allowed for another agent; a tool and a folder are easier to guess than a name. While This computer is on, it needs to
@@ -219,7 +220,8 @@ against a confused or misled agent; it is not a sandbox.
 **What one Allow covers on this computer (0.28.0).** Allow on "Claude Code wants to use your browser, in my-app" lets in
 every session of that tool in that folder until you forget it: later ones, helper agents and its MCP server too, which
 you may not see start. It covers no other tool, no other folder, and never your own tabs. It counts while This computer
-is off: while it is on (below), the only asks left of those here are for your own tabs and by an agent you stopped.
+is off: while it is on (below), the only asks left of those here are by an agent you stopped, and for your own tabs while
+**Tabs you opened** is off.
 
 - _The tool_ is Claude Code or Codex, told by a variable each sets in the shells it runs, or, for `tabrika mcp`, by the name
   its client gives. Whatever starts from such a shell passes for that tool: a script of the project, a step of a package's
@@ -231,7 +233,7 @@ is off: while it is on (below), the only asks left of those here are for your ow
 - _A folder that holds a bit of everything is never allowed whole._ In your home folder, its Downloads, Desktop or
   Documents, any folder above them, the top of a disk or a temporary folder, the agent is asked about by its name.
 - _Your own tabs stay asked by name._ An agent that asks for every tab (`TABRIKA_TABS=all`) waits for a click of its own,
-  whatever you allowed for its folder, and that Allow is for its name alone.
+  whatever you allowed for its folder, and that Allow is for its name alone. Only This computer gives them to all.
 - _It is checked at each command._ `tabrika` says the tool and the folder again before each command that drives a page. When
   they are not those of the command before, the agent's connections end and the next is checked: an agent let in by its
   folder is asked about again once its name is used in another folder, or by another program. A paired agent's token
@@ -250,17 +252,23 @@ is off: while it is on (below), the only asks left of those here are for your ow
 **What This computer gives up while it is on.** This computer is the first hub on Tabrika's page, for every agent on
 this computer. **It is on after a new install (0.31.0): nobody clicked for it.** The install says so, and so does
 Tabrika's page, where you switch it off. While it is on, **any program running as you that can read `~/.tabrika/token`
-uses this browser profile in tabs of its own with no click of yours**: whatever its tool, its folder or its name, in
+uses this browser profile, every open tab included, with no click of yours**: whatever its tool, its folder or its name, in
 your home folder and in a temporary one, and when it says nothing of itself. That includes a script of a project you
-just downloaded and a step of a package's install, from the moment the extension is loaded. Such a tab has your
-sign-ins: a site you are signed in to opens there as you. No page tells you that a new program came; Tabrika's page and
-its icon's badge show it only while it drives a tab. Leave it off if you run code you do not trust.
+just downloaded and a step of a package's install, from the moment the extension is loaded. A tab it opens has your
+sign-ins: a site you are signed in to opens there as you. In a tab you opened it reads what is there, a half-written
+message included, and can act in it. No page tells you that a new program came; Tabrika's page and
+its icon's badge show it only while it drives a tab it opened, or is connected with every tab. Leave it off if you run code you do not trust.
 
 - _Only a new install starts so._ The extension writes it once, when the browser says that it was installed, and only
   where nothing about this computer's agents is kept. An update or a reload never does: a browser that had Tabrika
   before 0.31.0 keeps what you chose, and one where you chose nothing stays off. An extension you removed and added
   again, and a copy from the browser's store, are new installs, whatever you had chosen in the one before.
-- _Your own tabs are not part of it._ An ask for every tab still waits for a click of its own, by name.
+- _Your own tabs are part of it (0.32.0), with a switch of their own._ An agent sees them only when it asks for every tab.
+  Switch **Tabs you opened** off in Settings and that ask waits for a click of its own, by name; the connections that only
+  the switch let see them end at once. A browser where This computer was on before 0.32.0 was told that they were not part
+  of it, so there they still ask until you switch them on, or click the button named below, which says that it gives them.
+- _A hub you deploy never gets that much._ Its agents come by a link you allow, on the sites you keep, each read-only until
+  you allow changes there, never in the tabs you opened, and for 7 days at most.
 - _Stop comes first._ An agent you stopped asks you, by its name, whatever the switch says. That is for the one name: a
   program that takes another name is let in, for as long as the switch is on. To keep a program out, switch This computer
   off.

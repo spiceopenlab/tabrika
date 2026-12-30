@@ -533,6 +533,7 @@ export class FakeExtension {
         return { result: null };
       case 'pairPrompt':
       case 'closeTabs':
+      case 'everyTab':
         return { result: null };
       case 'localAsk':
         return { result: false }; // answered in `handle`

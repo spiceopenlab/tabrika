@@ -43,9 +43,9 @@ WHAT IT DOES
 
 - An agent on your computer, such as a coding agent in a terminal, works in tabs of its own. They stay in one collapsed
   group titled Tabrika, behind your work.
-- Once installed, every agent on your computer that uses Tabrika may use this browser, in tabs it opened, not yours. To be
-  asked about each one first, with Allow and Refuse, click the icon and switch off This computer.
-- An agent that wants your own tabs asks you for them first.
+- Once installed, every agent on your computer that uses Tabrika may use this browser. It works in tabs it opened,
+  and one that asks for every tab can use the tabs you opened too, with no click of yours. To be asked about each agent first, with Allow and Refuse, click the
+  icon and switch off This computer. To be asked about your own tabs alone, open Settings and switch off Tabs you opened.
 - Click the icon to see who is at work and what each may do, and to stop one or all.
 - An agent on another computer asks by a link. You choose the sites, whether it may read or change each, and for how long.
 
@@ -53,7 +53,8 @@ WHAT TO KNOW BEFORE YOU INSTALL IT
 
 - An agent acts as you on the sites it opens, with your sign-ins. It can read what those pages show and act on them.
   After the install no page asks you about the agents on your computer: any program that runs as you there and can read
-  Tabrika's key can use this browser. Switch off This computer if you run programs you do not trust.
+  Tabrika's key can use this browser, every open tab included. Switch off This computer if you run programs you do not
+  trust.
 - What an agent reads goes to that agent, and to the AI service it works with. Tabrika does not decide what they do with
   it.
 - On those pages it can also get what signs you in: a token the page keeps, or the password a form sends.

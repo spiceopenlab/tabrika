@@ -453,7 +453,7 @@ describe('the wait for the clicks of an install', () => {
     // who may use the browser from now on, and where to change it, before the first page
     assert.match(
       text,
-      /every agent on this computer may use this browser without asking you\..* switch off This computer\.\n\nTry it\./,
+      /every agent on this computer may use this browser without asking you, the tabs you opened too\..* switch off This computer\.\n\nTry it\./,
     );
     assert.match(text, /next session/);
     assert.doesNotMatch(text, /TABRIKA_BROWSER/);

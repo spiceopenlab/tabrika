@@ -778,9 +778,10 @@ export type PageShown = Exclude<PairPrompt['state'], Retired> | 'loading' | 'sen
  * second question the person's own tick skips (`skipped`), and those whose first change they answered since
  * (`answered`, 0.23.0); for a link the relay never heard of (`unknown`), the hub it is of, which is off in this
  * profile (`hubOff`, 0.20.0), in words of one bounded line; and, on a local agent's ask (0.30.0), whether the page may
- * offer to allow every agent of this computer (`every`: `offered`), and that this is what let the agent in (`given`). */
+ * offer to allow every agent of this computer (`every`: `offered`), and that this is what let the agent in (`given`), with
+ * the person's own tabs or without (`given-tabs`, 0.32.0). */
 export type PagePrompt = PairPrompt & {
-  every?: 'offered' | 'given';
+  every?: 'offered' | 'given' | 'given-tabs';
   taken?: string[];
   osCheck?: boolean;
   skipped?: string[];
@@ -1079,7 +1080,7 @@ export function onAllow(model: PageModel): PageStep {
 
 /** "Allow every agent on this computer" (0.30.0), on a local agent's ask whose page offers it: it goes once, as Allow. */
 export function onEvery(model: PageModel): PageStep {
-  return model.shown === 'local' && model.prompt?.every === 'offered'
+  return (model.shown === 'local' || model.shown === 'local-all') && model.prompt?.every === 'offered'
     ? sending(model, { kind: 'pairEvery' })
     : { model };
 }
@@ -1520,7 +1521,8 @@ export function pageView(model: PageModel, now = new Date()): PageView {
   }
   // the button beside a local agent's Allow (0.30.0), and how the page ends once it was clicked, here or on another page
   const offering = (view: PageView): PageView => (prompt?.every === 'offered' ? { ...view, every: EVERY } : view);
-  if (model.shown === 'allowed' && prompt?.every === 'given') return everyView(browser);
+  if (model.shown === 'allowed' && (prompt?.every === 'given' || prompt?.every === 'given-tabs'))
+    return everyView(browser, prompt.every === 'given-tabs');
   const asked = local && prompt?.asker !== undefined ? askerView(model.shown, prompt.asker, browser) : undefined;
   if (asked !== undefined) return model.shown === 'local' ? armed(offering(asking(asked))) : asked;
   switch (model.shown) {
@@ -1588,12 +1590,14 @@ export function pageView(model: PageModel, now = new Date()): PageView {
       );
     case 'local-all':
       return armed(
-        asking(
-          said(
-            `A program on this computer wants to use your browser as ${agent}, and to see all your tabs, ` +
-              'not only its own',
-            'Allow only if you started it yourself and it needs your own tabs. Refuse, or closing this tab, gives it ' +
-              'nothing; with no answer in 2 minutes it gets nothing either.',
+        offering(
+          asking(
+            said(
+              `A program on this computer wants to use your browser as ${agent}, and to see all your tabs, ` +
+                'not only its own',
+              'Allow only if you started it yourself and it needs your own tabs. Refuse, or closing this tab, gives it ' +
+                'nothing; with no answer in 2 minutes it gets nothing either.',
+            ),
           ),
         ),
       );
@@ -1710,16 +1714,18 @@ const EVERY = {
   press: EVERY_PRESS,
   text:
     `"${EVERY_PRESS}" switches on ${THIS_COMPUTER} on Tabrika's page. It lets in every program on this computer that ` +
-    'uses Tabrika, now and later, in any folder, without asking you again. It never covers your own tabs, and an agent ' +
-    'you stopped still asks.',
+    'uses Tabrika, now and later, in any folder and in the tabs you opened too, without asking you again. An agent you ' +
+    'stopped still asks.',
 };
 
-/** The page of a local agent let in by it. */
-function everyView(browser: string): PageView {
+/** The page of a local agent let in by it; `tabs`: with the person's own tabs. */
+function everyView(browser: string, tabs: boolean): PageView {
+  const can = tabs
+    ? 'its agents work in any folder, and in the tabs you opened, without asking you again. An agent you stopped still asks.'
+    : 'its agents work in any folder without asking you again. One you stopped, or that wants the tabs you opened, still asks.';
   return said(
     `Every agent on this computer can now use ${browser}`,
-    `${THIS_COMPUTER} is on: its agents work in any folder, without asking you again, but never in your own tabs. An ` +
-      'agent you stopped still asks. To switch it off, click the Tabrika icon, or right-click it and choose ' +
+    `${THIS_COMPUTER} is on: ${can} To switch it off, click the Tabrika icon, or right-click it and choose ` +
       `"${EVERY_BACK}". You can close this tab.`,
   );
 }

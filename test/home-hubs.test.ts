@@ -174,7 +174,7 @@ describe('who may ask to use this browser', () => {
       ...rows.flatMap(({ name, text }) => [name, text]),
       ...page.asks.flatMap(({ text, about }) => [text, about]),
       ...(page.working?.rows.flatMap(({ lines }) => lines) ?? []),
-      ...(hubsCard(model, SETTINGS, NOW)?.rows.flatMap(({ name, about }) => [name, about]) ?? []),
+      ...(hubsCard(model, SETTINGS, NOW)?.cards.flatMap(({ name, text, about = '' }) => [name, text, about]) ?? []),
     ];
     for (const text of texts) {
       assert.ok(text.length < 400, text);
@@ -187,7 +187,7 @@ describe('who may ask to use this browser', () => {
 
 describe('This computer, the first of the hubs (0.31.0)', () => {
   const first = (model: HomeModel): Who | undefined => whoView(model, '', NOW)[0];
-  const inSettings = (model: HomeModel) => hubsCard(model, SETTINGS, NOW)?.local;
+  const inSettings = (model: HomeModel) => hubsCard(model, SETTINGS, NOW)?.cards[0];
   const turn = (on: boolean) => ({ kind: 'homeHub', hub: LOCAL_HUB, on }) as const;
 
   it('is there first on both views: with no hub saved, several, an old relay, none, or a list it cannot read', () => {
@@ -207,13 +207,35 @@ describe('This computer, the first of the hubs (0.31.0)', () => {
         assert.match(
           row?.text ?? '',
           every
-            ? /Every agent here may use this browser, in any folder, without asking\. One you stopped, or that wants your own tabs, still asks$/
+            ? /Every agent here may use this browser without asking\. One that wants the tabs you opened still asks$/
             : /Each new agent here asks you first$/,
         );
         assert.equal(row?.label, 'Every agent on this computer may use this browser');
-        assert.deepEqual(inSettings(model), row, 'the same row in the settings');
-        assert.ok(!hubsCard(model, SETTINGS, NOW)?.rows.some(({ hub: id }) => id === LOCAL_HUB), 'with no button');
+        const card = inSettings(model);
+        assert.deepEqual(
+          [card?.name, card?.hub, card?.label, card?.on, card?.busy],
+          [row?.name, row?.hub, row?.label, every, false],
+        );
+        assert.equal(card?.about, undefined, 'with no button');
       }
+  });
+
+  it("has a switch for the person's own tabs on its card, while it is on, and says what each gives (0.32.0)", () => {
+    const tabs = (model: HomeModel) => inSettings(model)?.facts.find(({ key }) => key === 'tabs');
+    const [off, on, all] = [{}, { every: true }, { every: true, ownTabs: true }].map((each) => shown(state(each)));
+    assert.ok(off && on && all);
+    assert.deepEqual([tabs(off)?.own, tabs(on)?.own?.on, tabs(all)?.own?.on], [undefined, false, true]);
+    assert.match(tabs(on)?.text ?? '', /^Asks you first/);
+    assert.equal(tabs(all)?.text, 'Yes, without asking');
+    assert.match(first(all)?.text ?? '', /without asking, the tabs you opened too$/);
+    const click = { kind: 'homeOwnTabs', on: true } as const;
+    const { model, send } = homePress(on, click, NOW);
+    assert.deepEqual([send, tabs(model)?.own?.busy, tabs(model)?.own?.on], [click, true, false]);
+    assert.equal(homePress(model, click, NOW + 1).send, undefined, 'a second click sends nothing');
+    const after = homePressed(homeRead(model, state({ every: true, ownTabs: true }), NOW), click, 'done');
+    assert.deepEqual([tabs(after)?.own?.busy, tabs(after)?.own?.on], [false, true]);
+    assert.equal(after.said, 'Agents on this computer may use your own tabs too.');
+    assert.match(homeRead(after, state({ every: true }), NOW).said, /ask before they use your own tabs\.$/);
   });
 
   it('has the switch of every other hub: it waits once used, and what came of it is said', () => {
@@ -274,7 +296,7 @@ describe("a hub's switch", () => {
     const model = shown(state({ hubs: [old], older: true }));
     assert.deepEqual(who(model)[1], ['a.example.net', 'None working', undefined]);
     const card: Hubs | undefined = hubsCard(model, SETTINGS, NOW);
-    assert.deepEqual([card?.rows.length, card?.changes], [1, false]);
+    assert.deepEqual([card?.cards.length, card?.cards[1]?.hub, card?.changes], [2, undefined, false]);
     assert.match(card?.text ?? '', /tabrika update$/);
     const none = hubsCard(shown(state({ older: true })), SETTINGS, NOW);
     assert.deepEqual([none?.changes, /tabrika update$/.test(none?.text ?? '')], [false, true]);
@@ -285,30 +307,42 @@ describe("a hub's switch", () => {
     for (const address of ['', SETTINGS])
       assert.match(view(model, address).notice?.text ?? '', /tabrika meeting-point$/);
     const card = hubsCard(model, SETTINGS, NOW);
-    assert.deepEqual([card?.changes, card?.rows, card?.text], [false, [], undefined]);
+    assert.deepEqual([card?.changes, card?.cards.length, card?.text], [false, 1, undefined]);
     assert.equal(homeRead(shown(state({ hubs: [A] })), state({ unread: true }), NOW + 1).said, '', 'none is removed');
   });
 });
 
 describe('the hubs in the settings', () => {
-  it('with none, says in a sentence what one is for; with some, each by its name over its address', () => {
+  it('with none, says what one is for, and that it gives less; with some, a card each, its name over its address', () => {
     const none = hubsCard(shown(state()), SETTINGS, NOW);
-    assert.deepEqual([none?.rows, none?.changes], [[], true]);
-    assert.match(
-      none?.text ?? '',
-      /^Agents reach this browser through a hub\. This computer is the first.*a Tabrika server you deploy/,
-    );
+    assert.deepEqual([none?.cards.length, none?.changes], [1, true]);
+    assert.match(none?.text ?? '', /a Tabrika server you deploy\. Its agents get less than those on this computer/);
     const bare = { ...B, name: B.host };
     const some = hubsCard(shown(state({ hubs: [A, bare] })), SETTINGS, NOW);
     assert.deepEqual(
-      some?.rows.map(({ name, text }) => [name, text]),
+      some?.cards.slice(1).map(({ name, text, about }) => [name, text, about]),
       [
-        ['Work', A.host],
-        [B.host, 'Off in this browser'],
+        ['Work', A.host, 'Work'],
+        [B.host, 'Off: its links are refused here', B.host],
       ],
     );
     assert.equal(some?.text, undefined);
     assert.equal(hubsCard(shown(state({ hubs: [A] })), '', NOW), undefined);
+  });
+
+  it("name the same things on every card, where a saved hub's agents always get less (0.32.0)", () => {
+    const cards = hubsCard(shown(state({ hubs: [A, B], every: true, ownTabs: true })), SETTINGS, NOW)?.cards ?? [];
+    const [here, saved, off] = cards.map(({ facts }) => facts);
+    assert.deepEqual(
+      here?.map(({ key, name }) => [key, name]),
+      saved?.map(({ key, name }) => [key, name]),
+    );
+    const said = (facts: typeof here) => Object.fromEntries((facts ?? []).map(({ key, text }) => [key, text]));
+    assert.match(String(said(here).sites), /^All of them/);
+    assert.match(String(said(saved).sites), /^Only those you allow, and read-only on each until you allow/);
+    assert.deepEqual([said(saved).tabs, saved?.some(({ own }) => own !== undefined)], ['Never', false]);
+    assert.match(String(said(saved).until), /7 days at most/);
+    assert.deepEqual(off, [], 'one that is off gives nothing');
   });
 });
 

@@ -7,7 +7,7 @@ browser (Chrome, Brave or Edge, 128 or later), with your sign-ins, in background
 
 ```sh
 brew install git node agent-browser
-npx --yes tabrika@0.31.0 install chrome
+npx --yes tabrika@0.32.0 install chrome
 ```
 
 **On Windows**, with [Node](https://nodejs.org) 24 or later and [Git for Windows](https://git-scm.com/download/win), in
@@ -15,15 +15,15 @@ Windows PowerShell from the Start menu (a plain click, never as administrator):
 
 ```powershell
 npm.cmd install --global agent-browser
-npx.cmd --yes tabrika@0.31.0 install chrome
+npx.cmd --yes tabrika@0.32.0 install chrome
 ```
 
 It checks the computer first and says at once all that is missing, then shows the clicks to make in the browser and waits
 for them. For another browser, write `brave` or `edge` in place of `chrome`. If it stops, it says what to do and the line
 to run again; running it again is always safe.
 
-After a new install, every agent on this computer may use that browser, in tabs of its own, without asking you. To be
-asked about each one first, click the Tabrika icon and switch off **This computer**.
+After a new install, every agent on this computer may use that browser, the tabs you opened too, without asking you. To
+be asked about each one first, click the Tabrika icon and switch off **This computer**.
 
 The full guide: [macOS](https://github.com/spiceopenlab/tabrika#install-macos),
 [Windows](https://github.com/spiceopenlab/tabrika#install-windows).
@@ -33,7 +33,7 @@ The full guide: [macOS](https://github.com/spiceopenlab/tabrika#install-macos),
 Run this first: it prints the steps for this computer, with its own folders, and installs nothing.
 
 ```sh
-npx --yes tabrika@0.31.0 guide
+npx --yes tabrika@0.32.0 guide
 ```
 
 In PowerShell write `npx.cmd`, `npm.cmd`, `agent-browser.cmd` and `tabrika.cmd`: it does not run the scripts npm puts under

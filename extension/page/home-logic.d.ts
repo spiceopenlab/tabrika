@@ -14,6 +14,7 @@ export type Action =
   | { kind: 'homeStopLocal'; agent: string }
   | { kind: 'homeStopAll' }
   | { kind: 'homeHub'; hub: string; on: boolean }
+  | { kind: 'homeOwnTabs'; on: boolean }
   | { kind: 'homeForget'; what: 'key' | 'asker' | 'local'; which: string }
   | { kind: 'homeCheck'; on: boolean }
   | { kind: 'homeName'; name: string };
@@ -82,7 +83,8 @@ export interface Logic {
   homeView(model: Model, now: number, when: (iso: string, now: Date) => string, address: string): View;
 }
 
-/** The parts of what the page draws of the hubs (hub-view.ts, `WhoView`, `HubsView`, `HubDialogView`). */
+/** The parts of what the page draws of the hubs (hub-view.ts, `WhoView`, `HubFact`, `HubCardView`, `HubsView`,
+ * `HubDialogView`). */
 export interface Who {
   key: string;
   name: string;
@@ -93,18 +95,21 @@ export interface Who {
   busy: boolean;
 }
 
-export interface Hub {
+export interface Fact {
   key: string;
-  hub: string;
   name: string;
   text: string;
-  about: string;
+  own?: { label: string; on: boolean; busy: boolean };
+}
+
+export interface Hub extends Who {
+  facts: Fact[];
+  about?: string;
 }
 
 export interface Hubs {
   text?: string;
-  local: Who;
-  rows: Hub[];
+  cards: Hub[];
   changes: boolean;
 }
 

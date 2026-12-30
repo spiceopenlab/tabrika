@@ -73,7 +73,7 @@ describe('the install guide an agent reads from npx tabrika', () => {
       // the person hears who may use the browser now, and where to change it, before the first page
       assert.match(
         guide,
-        /4\. Tell the person, in one sentence: [\s\S]*every agent on this computer may use that browser without asking\s+them[\s\S]*switch off This computer\. Then open a page:/,
+        /4\. Tell the person, in one sentence: [\s\S]*every agent on this computer may use that browser, the tabs they\s+opened too, without asking them[\s\S]*switch off This\s+computer\. Then open a page:/,
       );
       for (const line of ['open https://example.com', 'get title'])
         assert.ok(guide.includes(`\n     ${npx} --yes tabrika@${VERSION} ${line}\n`), line);

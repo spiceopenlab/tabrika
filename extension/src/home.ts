@@ -129,6 +129,8 @@ export interface HomeState {
   /** "This computer" is on (hubs.ts, `LOCAL_HUB`): every agent of it is allowed (0.30.0). Absent while it is off, and
    * never a hub of `hubs`. */
   every?: true;
+  /** And each of them may use the person's own tabs too (0.32.0): absent while `every` is. */
+  ownTabs?: true;
   /** Absent while no hub is saved. */
   devices?: HomeDevices;
   adding?: HomeAdding;
@@ -150,6 +152,8 @@ export interface HomeParts {
   standing: (pairing: string, site: string) => Exclude<AskStanding, 'open'> | undefined;
   /** The owners of the tabs an agent drives now. */
   atWork: readonly string[];
+  /** The agents of this computer connected now that see every tab (0.32.0): at work, in a tab of the person's or none. */
+  seeing?: readonly string[];
   local: LocalAgents;
   /** The tools and folders the person allowed (0.28.0), the names they stopped since, and the tool and folder a name asked
    * with last; each absent for none. */
@@ -158,6 +162,8 @@ export interface HomeParts {
   askerOf?: (agent: string) => Asker | undefined;
   /** Every agent of this computer is allowed (0.30.0): its hub is on. */
   every?: boolean;
+  /** With the person's own tabs (0.32.0); it counts while `every` does. */
+  ownTabs?: boolean;
   saved: readonly Pick<KnownAgent, 'fingerprint' | 'name' | 'since' | 'hub'>[];
   hubs: HomeHub[];
   devices: HomeDevices;
@@ -215,8 +221,10 @@ export function homeState(
   });
   // a pairing that just ended still owns its tabs while they close: its agent is not one of this computer's
   const ofPairings = new Set([...parts.pairings, ...parts.grants].map(({ agent }) => agent));
-  const local = up ? [...new Set(parts.atWork)].filter((agent) => !ofPairings.has(agent)).sort(byText) : [];
-  const { askers = [], stopped = [], every = false } = parts;
+  const { askers = [], stopped = [], every = false, seeing = [] } = parts;
+  const here = new Set([...parts.atWork, ...seeing]);
+  const local = up ? [...here].filter((agent) => !ofPairings.has(agent)).sort(byText) : [];
+  const ownTabs = every && parts.ownTabs === true;
   const keptLocal = (agent: string): { all: boolean } | undefined =>
     Object.hasOwn(parts.local, agent) ? parts.local[agent] : undefined;
   const known: HomeKnown[] = [
@@ -250,7 +258,7 @@ export function homeState(
         return {
           kind: 'local',
           agent,
-          all: keptLocal(agent)?.all === true,
+          all: keptLocal(agent)?.all === true || seeing.includes(agent),
           kept: !stopped.includes(agent) && (every || byAsker || keptLocal(agent) !== undefined),
           ...(asker === undefined ? {} : { asker }),
         };
@@ -258,6 +266,7 @@ export function homeState(
     ],
     known: known.sort((a, b) => byText(a.name, b.name) || byText(a.kind, b.kind)),
     ...(every ? { every: true } : {}),
+    ...(ownTabs ? { ownTabs: true } : {}),
     ...(hubs.length === 0 ? {} : { devices: parts.devices }),
     ...(parts.adding === undefined ? {} : { adding: parts.adding }),
     browser: { ...(more.typed === '' ? {} : { typed: more.typed }), own: parts.own },
@@ -315,6 +324,8 @@ export type HomeAction =
   /** Switches a hub on or off in this profile (0.20.0), this computer's own too (0.31.0): that allows every agent of it,
    * or takes that back. */
   | { kind: 'homeHub'; hub: string; on: boolean }
+  /** Gives every agent of this computer the person's own tabs too, or takes them back (0.32.0). */
+  | { kind: 'homeOwnTabs'; on: boolean }
   /** `which`: a known agent's key's fingerprint, a tool and folder's `askerId` (pairing.ts), or a name. */
   | { kind: 'homeForget'; what: HomeKnown['kind']; which: string }
   | { kind: 'homeCheck'; on: boolean }
@@ -393,6 +404,7 @@ export function homeMessage(message: unknown): HomeMessage | undefined {
         ? { kind, what, which }
         : undefined;
     case 'homeCheck':
+    case 'homeOwnTabs':
       return typeof on === 'boolean' ? { kind, on } : undefined;
     case 'homeName':
       return typeof name === 'string' ? { kind, name } : undefined;
@@ -410,6 +422,7 @@ export type HomeStep =
   | { forgetLocal: string }
   | { stopLocal: string }
   | { every: boolean }
+  | { ownTabs: boolean }
   | { check: boolean }
   | { hub: string; on: boolean }
   | { name: string };
@@ -444,6 +457,10 @@ export function homePlan(action: HomeAction, state: HomeState): HomeStep[] | Exc
     if (!state.hubs.some((each) => each.id === hub && hub !== '' && each.on !== on)) return 'gone';
     // off here first, so that no link of it is taken any more; then each of its pairings ends, as at its Stop
     return [{ hub, on }, ...(on ? [] : stopSteps(pairingsOf(state).filter((each) => each.hub === hub)))];
+  }
+  if (action.kind === 'homeOwnTabs') {
+    const { on } = action;
+    return state.every !== true || (state.ownTabs === true) === on ? 'gone' : [{ ownTabs: on }];
   }
   if (state.link !== 'up') return 'down';
   if (action.kind === 'homeCheck') {

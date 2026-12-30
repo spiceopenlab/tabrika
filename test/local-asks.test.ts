@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import type { HomeState } from '../extension/src/home.ts';
 import { LOCAL_HUB } from '../extension/src/hubs.ts';
 import type { PagePrompt } from '../extension/src/pairing.ts';
 import type { Asker } from '../extension/src/protocol.ts';
@@ -34,6 +35,8 @@ const CODEX: Asker = { tool: 'Codex', folder: '/w/app' };
 const MINUTE = 60_000;
 /** A click on the switch of This computer, the hub of this computer's own agents. */
 const turn = (on: boolean) => ({ kind: 'homeHub', hub: LOCAL_HUB, on }) as const;
+/** A click on the switch of the person's own tabs, on its card. */
+const ownTabs = (on: boolean) => ({ kind: 'homeOwnTabs', on }) as const;
 
 /** A browser profile with Tabrika, joined to a relay. */
 class Profile {
@@ -482,7 +485,7 @@ describe('once per tool and folder, the relay and the extension together', () =>
       assert.ok(typeof first !== 'number', 'the click answers the ask it was on');
       clients.push(first);
       const { state, every } = await profile.shows();
-      assert.deepEqual([state, every, profile.every], ['allowed', 'given', true]);
+      assert.deepEqual([state, every, profile.every], ['allowed', 'given-tabs', true]);
       assert.deepEqual(profile.kept, { names: {}, askers: [], stopped: [] }, 'neither the folder nor the name is kept');
       for (const [agent, asker] of [
         ['tabrika-a', OTHER],
@@ -491,21 +494,94 @@ describe('once per tool and folder, the relay and the extension together', () =>
         ['some-script', null],
       ] as const)
         await served(agent, asker);
+      await served('tabrika-c', OTHER, '?tabs=all'); // the page said that it gives those too (0.32.0)
       assert.equal(profile.pages.length, 1, 'no page for any of them');
     });
 
-    it("still asks about the person's own tabs, by name, on a page with no such click", async () => {
-      await start({ localEvery: true }, '0.30.0');
+    it("on since before 0.32.0, still asks about the person's own tabs, by name, until they give them there", async () => {
+      await start({ localEvery: true }, '0.32.0');
       await served('tabrika-a', CLAUDE);
       assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 503);
       const { state, agent, every } = await profile.shows();
-      assert.deepEqual([state, agent, every], ['local-all', 'tabrika-a', undefined]);
-      assert.equal(await profile.clicksEvery(), false, 'nor does its message count there');
-      assert.equal((await profile.shows()).state, 'local-all');
+      assert.deepEqual([state, agent, every], ['local-all', 'tabrika-a', 'offered']);
       await profile.clicks(false);
       await settled();
       assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 403);
       await served('tabrika-a', CLAUDE); // its own tabs still are
+      assert.equal(await works('tabrika-b', CLAUDE, '?tabs=all'), 503);
+      assert.equal(await profile.clicksEvery(), true);
+      await settled();
+      assert.deepEqual([(await profile.shows()).state, (await profile.shows()).every], ['allowed', 'given-tabs']);
+      await served('tabrika-b', CLAUDE, '?tabs=all');
+      await served('tabrika-a', CLAUDE, '?tabs=all'); // its Refuse is over, as every other one
+    });
+
+    it("gives the person's own tabs with it, takes back those alone, and ends who has them by nothing else", async () => {
+      const kept = { localAgents: { 'by-name': { all: true } }, localStopped: ['halted'] };
+      await start(kept, '0.32.0');
+      assert.equal(await profile.worker.ask(ownTabs(true)), 'gone', 'not while This computer is off');
+      assert.equal(await home(true), 'done');
+      const named = await served('by-name', null, '?tabs=all');
+      const wide = await served('tabrika-a', CLAUDE, '?tabs=all');
+      const narrow = await served('tabrika-b', OTHER);
+      assert.equal(await works('halted', null, '?tabs=all'), 503, 'one they stopped asks all the same');
+      await profile.clicks(false);
+      await settled();
+      const closed = ended(wide);
+      assert.equal(await profile.worker.ask(ownTabs(false)), 'done');
+      assert.match(await closed, /the person took back the use of their own tabs in .*; it asks again/);
+      for (const other of [named, narrow]) assert.ok(await other.run('Target.getTargets'), 'goes on');
+      assert.deepEqual([profile.every, await profile.worker.ask(ownTabs(false))], [true, 'gone']);
+      assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 503, 'asked, by its name');
+      await profile.clicks(false);
+      await settled();
+      assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 403);
+      // This computer off and on again keeps that choice; the switch itself drops the Refuse
+      for (const on of [false, true]) assert.equal(await home(on), 'done');
+      assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 403);
+      assert.equal(await profile.worker.ask(ownTabs(true)), 'done');
+      await settled();
+      await served('tabrika-a', CLAUDE, '?tabs=all');
+      assert.equal(await works('halted', null, '?tabs=all'), 403);
+    });
+
+    it('shows whoever sees every tab as at work, though no tab is its own, and a Stop there ends it', async () => {
+      await start({ localEvery: true, localOwnTabs: true }, '0.32.0');
+      const home = async (): Promise<unknown[]> => {
+        const { working } = (await profile.worker.ask({ kind: 'home' })) as HomeState;
+        return working.map((each) => each.kind === 'local' && [each.agent, each.all, each.kept]);
+      };
+      const lists = (...agents: string[]) =>
+        until(
+          async () => JSON.stringify(await home()) === JSON.stringify(agents.map((agent) => [agent, true, true])),
+          `${agents.join(', ') || 'nobody'} at work`,
+        );
+      await served('tabrika-b', OTHER);
+      assert.deepEqual(await home(), [], 'one that sees only its own tabs, and has none');
+      const first = await served('tabrika-a', CLAUDE, '?tabs=all');
+      const again = await served('tabrika-a', CLAUDE, '?tabs=all');
+      const script = await served('some-script', null, '?tabs=all');
+      await lists('some-script', 'tabrika-a');
+      first.close();
+      await settled();
+      await lists('some-script', 'tabrika-a');
+      const closed = ended(script);
+      assert.equal(await profile.worker.ask({ kind: 'homeStopLocal', agent: 'some-script' }), 'done');
+      await closed;
+      await lists('tabrika-a');
+      again.close();
+      await lists();
+    });
+
+    it("answers an open ask for the person's own tabs once they give them to every agent", async () => {
+      await start({ localEvery: true }, '0.32.0');
+      const waits = knock(relay, 'tabrika-a?tabs=all');
+      await until(() => profile.pages.length === 1 || undefined, 'its page');
+      assert.equal(await profile.worker.ask(ownTabs(true)), 'done');
+      const first = await waits;
+      assert.ok(typeof first !== 'number', 'the ask is answered');
+      clients.push(first);
+      assert.equal((await profile.shows()).every, 'given-tabs');
     });
 
     it('still asks about an agent the person stopped, before or since, and its own Allow works as before', async () => {
@@ -564,8 +640,8 @@ describe('once per tool and folder, the relay and the extension together', () =>
       await served('tabrika-a', CLAUDE);
       await served('codex-a', CODEX);
       assert.equal(await works('halted', null), 403, 'but one they stopped');
-      assert.equal(await works('tabrika-z', OTHER, '?tabs=all'), 403, 'and every tab');
-      assert.equal((await profile.shows()).state, 'local-all', 'whose page still waits');
+      await served('tabrika-z', OTHER, '?tabs=all'); // with the person's own tabs (0.32.0)
+      assert.deepEqual([(await profile.shows()).state, (await profile.shows()).every], ['allowed', 'given-tabs']);
       assert.equal(profile.pages.length, pages);
     });
 
@@ -697,9 +773,8 @@ describe('once per tool and folder, the relay and the extension together', () =>
       const other = await served('tabrika-a', CLAUDE);
       await served('codex-a', HOME_FOLDER);
       assert.equal(profile.pages.length, 1);
-      assert.equal(await works('tabrika-a', CLAUDE, '?tabs=all'), 503, "the person's own tabs still ask");
-      await profile.clicks(false);
-      await settled();
+      await served('tabrika-c', CLAUDE, '?tabs=all'); // the person's own tabs too (0.32.0)
+      assert.equal(profile.pages.length, 1);
       const closed = ended(other);
       assert.equal(await home(false), 'done');
       await closed;
