@@ -271,4 +271,6 @@ only reads or never reached the page. A click or a key that may have reached the
 never repeated: the agent is told to check the page. When the agent's tab was closed in the browser, by the person or by
 the page itself, its next command says so once, and one that needs the page does not run on an empty tab (exit code 3):
 `tabrika open <url>` opens a page again. While the agent has another tab, the command runs, with a line about it on
-stderr. An update restarts the relay only once no agent is at work (none connected, or all silent for 10 minutes).
+stderr. An update restarts the relay only once no agent is at work (none connected, or all silent
+for 10 minutes; for 2, once the update has waited 10, but not under a recording, intercepted requests or a download). An agent then takes
+a new snapshot, its console and request lists start again, and a HAR it was recording is lost.

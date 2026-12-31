@@ -5,6 +5,15 @@ Each version of Tabrika, newest first. A change that ships code (`src`, `extensi
 section it wrote. CI refuses a pull request that ships code with the version of main, and gives each new version on main
 its signed tag and its GitHub release.
 
+## 0.32.2 (2026-12-31)
+
+- **An update no longer waits for hours on a busy computer.** It was put in place only once no agent had sent anything for 10
+  minutes, which may not come while several take turns all day. Once an update has waited 10 minutes, a pause of 2 minutes is
+  enough. Each agent connects again on its next command, to the same tabs in the same format; it takes a new snapshot, and its
+  console and request lists start again.
+- **Not while the browser works for an agent:** a recording, requests it intercepts or a download still get the full 10
+  minutes of silence, and a file on its way to or from an agent is never cut off. A download counted as silence before.
+
 ## 0.32.1 (2026-12-30)
 
 - **A tab you open is yours, whatever tab is in front.** A new tab (Cmd+T or Ctrl+T), a link you click in another program, an

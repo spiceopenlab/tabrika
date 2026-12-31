@@ -914,6 +914,80 @@ describe('newer code in the folder', () => {
     }
   });
 
+  it('takes newer code in a shorter pause once it has waited, and never while the browser works for the agent', async () => {
+    const [idleMs, pauseMs] = [2000, 500];
+    let reads = 0;
+    const folderVersion = () => {
+      reads++;
+      if (reads <= 2) throw new Error('an update is writing it');
+      return '99.0.0';
+    };
+    const stale = await startRelay({ folderVersion, onStale: () => {}, idleMs, pauseMs });
+    const extension = await FakeExtension.connect(stale.config.socketPath);
+    const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    try {
+      await until(() => stale.relay.browserNames().length > 0, 'the extension to connect');
+      const tab = extension.addTab('https://a.example', 'a');
+      const agent = await AgentClient.connect(`ws://127.0.0.1:${stale.config.port}/devtools/browser/a`);
+      const closed = new Promise<number>((done) => agent.ws.once('close', () => done(performance.now())));
+      const sessionId = await agent.attach(tab.targetId);
+      await pause(pauseMs * 2);
+      assert.equal(agent.ws.readyState, WebSocket.OPEN, 'newer code just came: the long silence is wanted');
+      const long = performance.now() + idleMs;
+      while (performance.now() < long) {
+        await agent.call('Browser.getVersion');
+        await pause(100);
+      }
+      const { tabId } = tab;
+      const saving = (method: string, params: object) =>
+        extension.event({ tabId, method, params: { guid: 'g1', url: 'https://a.example/a.csv', ...params } });
+      const works: [string, () => unknown, () => unknown][] = [
+        [
+          'a recording',
+          () => agent.call('Page.startScreencast', {}, sessionId),
+          () => agent.call('Page.stopScreencast', {}, sessionId),
+        ],
+        [
+          'intercepted requests',
+          () => agent.call('Fetch.enable', {}, sessionId),
+          () => agent.call('Fetch.disable', {}, sessionId),
+        ],
+        [
+          'a download',
+          () => saving('Page.downloadWillBegin', { suggestedFilename: 'a.csv' }),
+          () => saving('Page.downloadProgress', { state: 'canceled' }),
+        ],
+      ];
+      for (const [what, starts, ends] of works) {
+        await starts();
+        await agent.call('Browser.getVersion');
+        await pause(pauseMs * 2);
+        assert.equal(agent.ws.readyState, WebSocket.OPEN, what);
+        await ends();
+        await agent.call('Browser.getVersion');
+      }
+      const listed = async (): Promise<string> => {
+        const asked = await fetch(`http://127.0.0.1:${stale.config.port}/downloads/a`, { headers: AUTH });
+        assert.equal(asked.status, 200);
+        return asked.text();
+      };
+      for (const end = performance.now() + pauseMs * 2; performance.now() < end; await pause(100)) await listed();
+      assert.equal(agent.ws.readyState, WebSocket.OPEN, 'it waits for its download, as `tabrika download` does');
+      saving('Page.downloadWillBegin', { guid: 'g2', suggestedFilename: 'a.csv' }); // its tab closed: no end is heard
+      await until(async () => (await listed()).includes('g2') || undefined, 'the download');
+      const now = Date.now;
+      mock.method(Date, 'now', () => now() + 10 * 60_000);
+      await agent.call('Browser.getVersion');
+      const last = performance.now();
+      const waited = (await closed) - last;
+      assert.ok(waited >= pauseMs - 50 && waited < idleMs - 500, `closed after ${Math.round(waited)} ms`);
+    } finally {
+      mock.restoreAll();
+      extension.close();
+      await stale.stop();
+    }
+  });
+
   it('never closes an agent whose command waits for its answer, however long', async () => {
     let restarts = 0;
     const stale = await startRelay({ folderVersion: () => '99.0.0', onStale: () => restarts++, idleMs: 200 });

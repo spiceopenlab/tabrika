@@ -245,6 +245,11 @@ export class Agent implements Client {
     return this.inFlight > 0;
   }
 
+  /** Whether the browser works for it while it says nothing (browser.ts). */
+  get worksOn(): boolean {
+    return this.browser.worksFor(this);
+  }
+
   private async receive(data: RawData): Promise<void> {
     const request = parseRequest(data);
     if (!request) return;

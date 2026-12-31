@@ -209,7 +209,7 @@ export interface RelayOptions {
   folderBuild?: () => string | undefined;
   /** The fingerprint of the relay's own code in the folder now: read when the relay starts and again to compare. */
   folderCode?: () => string;
-  /** Called once no agent is at work (none connected, or all silent for `IDLE_MS`) and the folder holds other code than
+  /** Called once no agent is at work (none connected, or all silent for `IDLE_MS`, or `PAUSE_MS`) and the folder holds other code than
    * the one running. */
   onStale?: () => void;
   /** Called while agents work: when one sent anything since the last call, at most once a minute (src/relay/main.ts: on
@@ -227,6 +227,8 @@ export interface RelayOptions {
   quietMs?: number;
   /** How long connected agents must have sent nothing before newer code is taken under them (`IDLE_MS`). */
   idleMs?: number;
+  /** The same, once newer code has waited that long (`PAUSE_MS`). */
+  pauseMs?: number;
   /** How long a command the relay sends itself may take (browser.ts, `OWN_COMMAND_MS`). */
   ownCommandMs?: number;
   /** Where remote pairings meet (tests pass one in memory); else the meeting point at each pairing's own host. */
@@ -268,6 +270,11 @@ export const QUIET_MS = 10_000;
  * it reconnects and resumes on its next command (src/cli/resume.ts). Without it, one idle agent's open connection would
  * hold every update back for good. Only what agents send counts: a page's events to an idle agent never do. */
 export const IDLE_MS = 10 * 60_000;
+
+/** The silence that is enough once newer code has waited `IDLE_MS`: where several agents take turns all day, none for ten
+ * minutes may not come for hours. A pause between two of an agent's steps; not under one the browser still works for
+ * (`worksOn`: a recording, intercepted requests, a download), which its next connection would not find again. */
+export const PAUSE_MS = 2 * 60_000;
 
 /** How long agents closed for an update may take to say goodbye before their connections are cut. */
 const CLOSE_GRACE_MS = 2_000;
@@ -318,7 +325,8 @@ export class Relay {
   private closing = false;
   /** Runs once no agent has been connected for `QUIET_MS`: the moment to take newer code. */
   private quiet: NodeJS.Timeout | undefined;
-  /** When an agent last sent the relay anything, or connected (a monotonic clock: the Mac's sleep never counts). */
+  /** When an agent last sent the relay anything, asked for its downloads, or connected (a monotonic clock: the Mac's sleep
+   * never counts). */
   private heard = performance.now();
   /** What `heard` was when `onWork` was last called. */
   private worked = this.heard;
@@ -326,11 +334,15 @@ export class Relay {
   private readonly agents = new Set<Agent>();
   /** Silent agents were closed for an update: new connections wait for it (503, the CLI tries again). */
   private updating = false;
+  /** Files on their way to or from agents, and asks for their downloads, now. */
+  private transfers = 0;
+  /** When newer code was first seen to wait for the agents at work (a monotonic clock). */
+  private waitingSince: number | undefined;
   /** The relay has called `onStale`: once. */
   private restarting = false;
   /** Browsers that kept their extension for this code when asked (a tab debugged): never a reason to close agents. */
   private readonly kept = new WeakMap<Browser, string>();
-  /** Looks, every so often, for newer code under agents that have been silent for `IDLE_MS`. */
+  /** Looks, every so often, for newer code under agents that have been silent for `IDLE_MS`, or `PAUSE_MS`. */
   private idle: NodeJS.Timeout | undefined;
   /** How fast agents load each site's pages, across every browser (pace.ts). */
   private readonly pacer = new Pacer();
@@ -484,13 +496,14 @@ export class Relay {
     this.extensions = await listenForExtensions(this.config, (socket) => void this.connectExtension(socket));
     log(`Tabrika relay on 127.0.0.1:${this.config.port}, extensions on ${this.extensions.where}`);
     const idleMs = this.options.idleMs ?? IDLE_MS;
+    const pauseMs = Math.min(idleMs, this.options.pauseMs ?? PAUSE_MS);
     const look = (): void => {
-      this.takeNewerCodeUnderIdleAgents(idleMs);
+      this.takeNewerCodeUnderIdleAgents(idleMs, pauseMs);
       if (this.heard === this.worked) return;
       this.worked = this.heard;
       this.options.onWork?.();
     };
-    this.idle = setInterval(look, Math.min(60_000, idleMs / 2));
+    this.idle = setInterval(look, Math.min(60_000, pauseMs / 2));
     this.idle.unref();
     this.sweeper = setInterval(() => {
       this.pairings.sweep();
@@ -502,20 +515,28 @@ export class Relay {
     for (const pairing of this.pairings.allowed()) if (pairing.remote !== undefined) this.startRemote(pairing);
   }
 
-  /** Newer code for this relay or an extension that can take it, and agents connected but silent for `idleMs` with no
-   * command waiting: closes their connections and holds new ones back (503) until the quiet rule has restarted the relay
+  /** Newer code for this relay or an extension that can take it, and agents connected but silent for `idleMs` (for
+   * `pauseMs`, once it has waited `idleMs`) with no command waiting: closes their connections and holds new ones back (503) until the quiet rule has restarted the relay
    * or asked the extensions to reload, as when the last agent leaves. Never while a person is adding a device. */
-  private takeNewerCodeUnderIdleAgents(idleMs: number): void {
-    if (this.closing || this.updating || this.wss.clients.size === 0 || this.devices.busy) return;
-    const agents = [...this.agents];
-    const lastWork = Math.max(this.heard, ...agents.map((agent) => agent.settledAt));
-    if (performance.now() - lastWork < idleMs || agents.some((agent) => agent.busy)) return;
+  private takeNewerCodeUnderIdleAgents(idleMs: number, pauseMs: number): void {
+    if (this.closing || this.updating) return;
     const reloadable = this.browsers.some(
       (browser) => !browser.needsReload && this.kept.get(browser) !== this.reloadKey() && this.extensionStale(browser),
     );
-    if (!this.relayStale() && !reloadable) return;
+    if (!this.relayStale() && !reloadable) {
+      this.waitingSince = undefined;
+      return;
+    }
+    const now = performance.now();
+    this.waitingSince ??= now;
+    if (this.wss.clients.size === 0 || this.devices.busy) return;
+    const agents = [...this.agents];
+    const waitedLong = now - this.waitingSince >= idleMs && !agents.some((agent) => agent.worksOn);
+    const silence = waitedLong ? pauseMs : idleMs;
+    const lastWork = Math.max(this.heard, ...agents.map((agent) => agent.settledAt));
+    if (now - lastWork < silence || this.transfers > 0 || agents.some((agent) => agent.busy)) return;
     log(
-      `no agent has sent anything for ${Math.round(idleMs / 60_000)} min: closing their connections to take newer code; each reconnects on its next command`,
+      `no agent has sent anything for ${Math.round(silence / 60_000)} min: closing their connections to take newer code; each reconnects on its next command`,
     );
     this.updating = true;
     const closed = [...this.wss.clients];
@@ -646,7 +667,7 @@ export class Relay {
 
   /** An extension that runs other code than the folder holds built (an older version, or the same version built from
    * other code) reloads itself from the folder and connects again, once per build. A reload cuts every connection to
-   * that browser, so it is asked only once no agent is at work (none connected, or all silent for `IDLE_MS`, each then
+   * that browser, so it is asked only once no agent is at work (none connected, or all silent for `IDLE_MS`, or `PAUSE_MS`, each then
    * reconnecting on its next command; an update never cuts a command off), and again each
    * time the last agent leaves. One that cannot reload itself (before 0.2.0, an early 0.2.0 build that does not know the
    * request, or one that reloaded for this build and still runs other code) is marked, and the person is told the one
@@ -708,7 +729,12 @@ export class Relay {
   private relayStale(): boolean {
     const { folderVersion, folderCode, onStale } = this.options;
     if (onStale === undefined) return false;
-    return (folderVersion?.() ?? VERSION) !== VERSION || (folderCode?.() ?? this.code) !== this.code;
+    try {
+      return (folderVersion?.() ?? VERSION) !== VERSION || (folderCode?.() ?? this.code) !== this.code;
+    } catch (error) {
+      log('the folder could not be read, the next look tries again:', error); // as while an update writes it
+      return false;
+    }
   }
 
   /** Whether the folder holds newer code for this browser's extension than it runs, which it can be asked to load. */
@@ -940,14 +966,14 @@ export class Relay {
   }
 
   /** Once nobody has worked for a while: the moment to take newer code, in this relay first (the new one asks the
-   * extensions as they connect again), else in the extensions. A person who is adding a device then is not cut off: it
-   * looks again a moment later. */
+   * extensions as they connect again), else in the extensions. A person who is adding a device then is not cut off, nor
+   * is a file on its way: it looks again a moment later. */
   private armQuiet(): void {
     if (this.wss.clients.size > 0) return;
     clearTimeout(this.quiet);
     this.quiet = setTimeout(() => {
       this.updating = false; // agents may connect again: to this relay, or to the new one it restarts as
-      if (this.devices.busy && !this.closing) return this.armQuiet();
+      if ((this.devices.busy || this.transfers > 0) && !this.closing) return this.armQuiet();
       if (this.wss.clients.size > 0 || this.closing || this.restartIfStale()) return;
       for (const browser of this.browsers) this.askToReload(browser);
     }, this.options.quietMs ?? QUIET_MS);
@@ -956,8 +982,12 @@ export class Relay {
   private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     let status = 200;
     let body: unknown;
+    let works = false;
     try {
       const route = this.route(req);
+      // An agent's files and its look at its downloads come outside its connection, and are its work all the same.
+      works = route?.kind === 'upload' || route?.kind === 'downloads' || route?.kind === 'downloadFile';
+      if (works) this.transfers++;
       const fileBytes =
         (route?.kind === 'upload' && req.method === 'PUT') || (route?.kind === 'downloadFile' && req.method === 'GET');
       if (!fileBytes) limitRequest(req, this.options.requestMs ?? REQUEST_MS);
@@ -1081,6 +1111,11 @@ export class Relay {
       else {
         log('request failed:', error);
         [status, body] = [500, { error: error instanceof Error ? error.message : String(error) }];
+      }
+    } finally {
+      if (works) {
+        this.transfers--;
+        this.heard = performance.now();
       }
     }
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));

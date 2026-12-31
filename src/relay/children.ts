@@ -189,6 +189,11 @@ export class Children {
     return [...(this.fetching.get(id) ?? [])].some((other) => other !== client);
   }
 
+  /** Whether this agent turned Fetch on in a frame or a worker. */
+  fetches(client: Client): boolean {
+    return [...this.fetching.values()].some((clients) => clients.has(client));
+  }
+
   /** A command of an agent's session on a tab as the tab must receive it: while the relay holds the tab's frames and
    * workers, the auto-attach of an agent with the relay token gives way to the relay's own; the agent still hears of
    * each one it asked for, and holds those the relay does not keep. */

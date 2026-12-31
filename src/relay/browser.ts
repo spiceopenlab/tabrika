@@ -14,6 +14,8 @@ import type { StoreCopy } from './store-copy.ts';
 
 /** Pages in an agent's tabs can open at most this many background tabs a minute (see guard.ts). */
 const GUARDED_OPENS_PER_MINUTE = 10;
+/** How long a download may still be on its way: what `tabrika download` waits for one (src/cli/main.ts). */
+const DOWNLOAD_LASTS_MS = 10 * 60_000;
 /** The downloads kept, newest first, across agents. */
 const MAX_DOWNLOADS = 100;
 /** How long the browser may take to list a finished download, and how often to ask. */
@@ -112,6 +114,8 @@ export class Browser {
   /** The agents' sessions that turned Fetch on, from the moment each asked: the browser pauses the requests of its tab
    * for each session on the tab, and only these may answer them. */
   private readonly fetching = new Set<string>();
+  /** The agents' sessions that record their page: the browser sends each its pictures until it stops. */
+  private readonly recording = new Set<string>();
   /** The child sessions of the tabs: their frames and workers (children.ts). */
   private readonly children: Children;
   /** When each agent's pages last opened tabs through the new-tab guard. */
@@ -397,6 +401,21 @@ export class Browser {
     );
   }
 
+  /** Whether the browser works for an agent that says nothing: it records its page, pauses its requests, or still saves a
+   * download of it. None of the three outlives the agent's connection, or the relay. A download's end is not heard once
+   * its tab closed: past the time `tabrika download` waits for one, it counts no more. */
+  worksFor(client: Client): boolean {
+    const saving = ({ download, started }: { download: Download; started: number }): boolean =>
+      download.agent === client.name && download.state === 'inProgress' && Date.now() - started < DOWNLOAD_LASTS_MS;
+    return (
+      this.children.fetches(client) ||
+      [...this.downloads.values()].some(saving) ||
+      [...this.sessions.values()].some(
+        ({ id, client: its }) => its === client && (this.fetching.has(id) || this.recording.has(id)),
+      )
+    );
+  }
+
   /** A command in an agent's session on a tab, recorded if it sets state. */
   private async sessionCommand(session: Session, method: string, params: Params): Promise<unknown> {
     const left = await this.restoring.get(session.tabId);
@@ -407,6 +426,8 @@ export class Browser {
     // before it runs: a request the browser pauses at once, ahead of the answer, is the session's to answer
     if (method === 'Fetch.enable') this.fetching.add(session.id);
     else if (method === 'Fetch.disable') this.fetching.delete(session.id);
+    else if (method === 'Page.startScreencast') this.recording.add(session.id);
+    else if (method === 'Page.stopScreencast') this.recording.delete(session.id);
     const sent = this.children.toTab(tabId, method, state.translate(method, params));
     const waited = this.watchNavigate(
       tabId,
@@ -572,6 +593,7 @@ export class Browser {
   private release(session: Session): void {
     this.sessions.delete(session.id);
     this.fetching.delete(session.id);
+    this.recording.delete(session.id);
     this.attachments.get(session.tabId)?.sessions.delete(session);
     this.children.left(session.client, session.tabId);
     this.detachIfUnused(session.tabId);
@@ -777,6 +799,7 @@ export class Browser {
     for (const session of attachment?.sessions ?? []) {
       this.sessions.delete(session.id);
       this.fetching.delete(session.id);
+      this.recording.delete(session.id);
       session.client.send({ method: 'Target.detachedFromTarget', params: { sessionId: session.id, targetId } });
     }
   }

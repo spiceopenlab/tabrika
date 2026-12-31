@@ -23,7 +23,8 @@ you saved into a new file (`hubs.json`): a folder you take back to 0.19.0 yourse
 The build gives the extension's code a fingerprint
 (`scripts/build-id.ts`), and the relay keeps the one of its own code. Whenever the folder holds other code than runs,
 the same version or a newer one, the relay restarts on it once no agent is at work (none connected, or every one
-connected but silent for 10 minutes: its connection is closed and it reconnects on its next command), and then each
+connected but silent for 10 minutes: its connection is closed and it reconnects on its next command; once the new code has
+waited 10 minutes, 2 minutes of silence are enough, but not while the browser records, intercepts requests or saves a download for an agent), and then each
 browser's extension reloads itself from the folder, also only then (`chrome.runtime.reload`, the same as its Reload button; a restart of the browser is
 not enough, as a browser keeps running an extension's cached code). An extension too old to reload itself (before
 0.2.0, or the first 0.2.0 builds) cannot be updated from outside: the relay refuses agents in that browser, says so to
